@@ -59,6 +59,7 @@ schema: no LLM, placeholder results.
 import asyncio
 import json
 import re
+from dataclasses import dataclass
 from difflib import get_close_matches
 from functools import partial
 from typing import (
@@ -67,10 +68,13 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Literal,
     Optional,
+    Sequence,
+    Tuple,
     TypeVar,
     Union,
 )
@@ -79,7 +83,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resources import FunctionResource
 from mcp.server.mcpserver.tools import Tool
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, Field
 
 from agent_framework import __version__
@@ -90,7 +95,7 @@ from agent_framework.interfaces.client.protocol import AsyncClient
 from agent_framework.workflow_guide import TOPICS, guide
 
 #: Who cancels a run or proposes a lesson through the MCP server, as the records say
-RESPONDER = "mcp"
+RESPONDER: Literal["mcp"] = "mcp"
 
 Run = Dict[str, Any]
 F = TypeVar("F", bound=Callable[..., Any])
@@ -424,6 +429,169 @@ class _StrictTool(Tool):
         return await super().run(arguments, *args, **kwargs)
 
 
+#: The sets of tools that ``agent-framework mcp --tools`` and the setting ``mcp_tools`` choose from
+TOOL_SETS: Dict[str, FrozenSet[str]] = {
+    "run": frozenset(
+        ("get_workflows", "get_workflow_definition", "execute_workflow", "get_execution_status")
+        + ("get_node_execution", "get_execution_events", "resume_execution", "cancel_execution")
+        + ("get_runs",)
+    ),
+    "author": frozenset(
+        ("get_workflows", "get_workflow_definition", "validate_workflow", "save_workflow")
+        + ("dry_run_workflow", "get_workflow_guide", "get_available_tools", "get_available_models")
+        + ("build_workflow", "get_execution_status", "get_execution_events", "get_node_execution")
+    ),
+    "improve": frozenset(
+        ("get_workflows", "get_workflow_definition", "get_runs", "get_execution_status")
+        + ("get_node_execution", "get_workflow_analytics", "get_recommendations", "get_lessons")
+        + ("get_decisions", "propose_lesson", "suggest_lesson_change", "propose_recommendation")
+        + ("get_improvement_targets", "get_improvement_evidence", "record_improvement_review")
+    ),
+}
+READ_ONLY = "read-only"
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What a client gets: the tool ``sets`` (none: all), ``read-only`` among them for only those
+    tools that change nothing, and ``workflows``, files that are tools of their own."""
+
+    sets: Sequence[str] = ()
+    workflows: Sequence[str] = ()
+
+    def has(self, tool: MCPTool) -> bool:
+        reads = tool.annotations is not None and bool(tool.annotations.read_only_hint)
+        sets = [s for s in self.sets if s != READ_ONLY]
+        return (reads or READ_ONLY not in self.sets) and (
+            not sets or any(tool.name in TOOL_SETS[s] for s in sets)
+        )
+
+
+class _Server(MCPServer):
+    """An MCP server that offers what ``offer()`` says at each request."""
+
+    def __init__(
+        self,
+        client: AsyncClient,
+        offer: Callable[[], Offer],
+        studio: Optional[str],
+        **options: Any,
+    ) -> None:
+        super().__init__(**options)
+        self._client, self._offer, self._studio = client, offer, studio
+
+    async def list_tools(self) -> List[MCPTool]:
+        """The tools of the offer, then its workflows that are valid now."""
+        offer = self._offer()
+        tools = [tool for tool in await super().list_tools() if offer.has(tool)]
+        return tools + [tool for _, tool in (await self._workflow_tools(offer)).values()]
+
+    async def _workflow_tools(self, offer: Offer) -> Dict[str, Tuple[str, MCPTool]]:
+        if READ_ONLY in offer.sets:
+            return {}
+        own = {tool.name for tool in await super().list_tools()}
+        found: Dict[str, Tuple[str, MCPTool]] = {}
+        for file in offer.workflows:
+            try:
+                workflow = dump(await self._client.get_workflow(file))
+            except ApplicationError:  # deleted since: a tool that isn't there is no error
+                continue
+            name = re.sub(
+                r"[^A-Za-z0-9_-]",
+                "_",
+                str((workflow.get("definition") or {}).get("workflow_id") or ""),
+            )[:60]
+            name = f"workflow_{name}" if name in own else name
+            if not workflow["valid"] or not name or name in found:
+                continue
+            found[name] = (file, _workflow_tool(name, workflow))
+        return found
+
+    async def call_tool(self, name: str, arguments: Dict[str, Any], context: Any = None) -> Any:
+        """A tool of the offer, or a workflow."""
+        offer = self._offer()
+        own = {tool.name: tool for tool in await super().list_tools()}
+        if name in own and offer.has(own[name]):
+            return await super().call_tool(name, arguments, context)
+        workflows = await self._workflow_tools(offer)
+        if name in workflows:
+            file, tool = workflows[name]
+            if "dry_run" in arguments and "dry_run" not in tool.input_schema["properties"]:
+                # Another tool's name for it: ignored, it would start a real run
+                raise ToolError(f"{name} has no argument 'dry_run': use '{DRY_RUN_ARGUMENT}'")
+            result = await self._run_workflow(file, arguments)
+            text = json.dumps(result, ensure_ascii=False, default=str)
+            content: List[Any] = [TextContent(type="text", text=text)]
+            return CallToolResult(content=content, structured_content=result)
+        reason = "isn't offered by this server's settings" if name in own else "doesn't exist"
+        raise ToolError(f"The tool {name} {reason}")
+
+    async def _run_workflow(self, file: str, arguments: Dict[str, Any]) -> Run:
+        """Start it, wait a while, and give its output, what it asks, or how to follow it."""
+        given = {key: value for key, value in arguments.items() if key != DRY_RUN_ARGUMENT}
+        dry_run = bool(arguments.get(DRY_RUN_ARGUMENT))
+        try:
+            started = await self._client.start_run(file, given, dry_run, None, RESPONDER)
+            deadline = asyncio.get_running_loop().time() + MAX_WAIT_SECONDS
+            while True:
+                run = dump(await self._client.get_run(started.run_id))
+                late = asyncio.get_running_loop().time() > deadline
+                if late or run["status"] not in ("queued", "running"):
+                    break
+                await asyncio.sleep(WAIT_POLL_SECONDS / 2)
+        except ApplicationError as e:
+            raise tool_error(e) from e
+        status = _status(run, None, self._studio)
+        if run["status"] in ("failed", "cancelled"):
+            raise ToolError(f"The run {run['run_id']} {run['status']}: {status['error']}")
+        keys = ("run_id", "status", "dry_run", *(k for k in status if k.startswith("output")))
+        result = {key: status[key] for key in keys if key in status}
+        if run["status"] == "suspended":
+            result["escalations"] = status["escalations"]
+        if run["status"] != "succeeded":
+            result["next"] = "Follow it with get_execution_events and get_execution_status"
+        return result
+
+
+#: The argument that every workflow tool has beside its input
+DRY_RUN_ARGUMENT = "_dry_run"
+
+
+def _arguments(schema: Run) -> Run:
+    """An input schema as that of a tool, which has to say ``"type": "object"`` itself, with the
+    argument for a dry run."""
+    for _ in range(20):  # a reference at the top: what it refers to
+        reference = schema.get("$ref")
+        if reference is None:
+            break
+        target: Any = schema
+        for part in str(reference).removeprefix("#/").split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        if not isinstance(target, dict):  # the start of the run checks the input in any case
+            target = {}
+        beside = {key: value for key, value in schema.items() if key != "$ref"}
+        schema = {**beside, **target}
+    schema = {**schema, "type": "object", "properties": dict(schema.get("properties") or {})}
+    if not any(key in schema for key in ("$ref", "allOf", "anyOf", "oneOf")):
+        # Beside these, an option that allows no other fields would refuse it
+        dry_run = {"type": "boolean", "description": PARAMETERS["dry_run"]}
+        schema["properties"][DRY_RUN_ARGUMENT] = dry_run
+    return schema
+
+
+def _workflow_tool(name: str, workflow: Run) -> MCPTool:
+    definition = workflow["definition"]
+    schema = _arguments(workflow.get("input_schema") or {})
+    return MCPTool(
+        name=name,
+        title=definition.get("workflow_name") or name,
+        description=f"{definition.get('description') or 'Runs this workflow.'}\n\nReturns its "
+        "output; a run that takes longer or waits for a person returns its run_id.",
+        input_schema=schema,
+        annotations=ACTS,
+    )
+
+
 def _similar(name: str, known: Iterable[str]) -> str:
     """The end of an error about an unknown ``name``: the closest known ones, else some."""
     known = sorted(set(known))
@@ -457,9 +625,14 @@ dry_run_workflow, save_workflow. Or have it built from a description: build_work
 If a run failed: get_execution_status, then get_node_execution of the failed node."""
 
 
-def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer:  # noqa: C901
+def build_server(  # noqa: C901
+    client: AsyncClient,
+    studio: Optional[str] = None,
+    offer: Callable[[], Offer] = Offer,
+) -> MCPServer:
     """An MCP server whose tools call ``client``; the caller closes the client. ``studio``: the
-    address of a Studio on the same runs, where people answer.
+    address of a Studio on the same runs, where people answer. ``offer``: which tools clients
+    get, asked at each request.
 
     An ``AsyncLocalClient`` never runs schedules: a Studio serving the same store does.
     """
@@ -1002,8 +1175,11 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
 
     # MCPServer configures the root logger, unless it has handlers (as in the Studio); at INFO
     # it would log every engine event
-    server = MCPServer(
-        "agent-framework",
+    server = _Server(
+        client,
+        offer,
+        studio,
+        name="agent-framework",
         title="Agent Framework",
         instructions=INSTRUCTIONS,
         version=__version__,

@@ -275,6 +275,8 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `model` | The default model, for task nodes that choose none | not set | `--model` |
 | `api_key_env` | Name of the environment variable that holds the API key; the key itself is never stored | `OPENAI_API_KEY` | none |
 | `mcp_server` | Whether the Studio serves its [MCP server](mcp.md#mcp-server) at `/mcp`, for MCP clients and for workflows that name the server `agent-framework`: `on` or `off` | `on` | none |
+| `mcp_tools` | What the Studio's MCP server offers its clients: `run`, `author` and `improve` ([tool sets](mcp.md#tool-sets)), and `read-only` to leave out tools that change something. Not a login: workflows that name the server `agent-framework` get every tool | all tools | none |
+| `mcp_workflows` | Workflows (files as in the list) that the Studio's MCP server offers as [tools of their own](mcp.md#workflows-as-tools) | none | none |
 | `mcp_disabled` | [MCP servers and tools](mcp.md#mcp-tools) switched off, so workflows can't use them, bundled ones included: `crm` (a server) or `crm/lookup_customer` (a tool); names of what isn't configured have no effect | none | none |
 | `unattended_tools` | Tools with side effects (`ledger/book`) that tool nodes call [without a question](mcp.md#mcp-tools). Set only here, never in a workflow: an imported one could allow itself the call | none | none |
 | `builder_workflows` | Workflows (`clarify.json`, `prebuilt:<file>`) that the workflow builder may [use as steps](building-workflows.md#existing-workflows-as-steps) | none | none |

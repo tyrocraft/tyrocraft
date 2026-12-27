@@ -26,7 +26,9 @@ agent-framework worker --store status.db                          # execute queu
 """
 
 import argparse
+import json
 import os
+import shlex
 import signal
 import sys
 import textwrap
@@ -129,6 +131,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --http on an address other machines reach: serve without "
         "AGENT_FRAMEWORK_MCP_TOKEN, the token clients otherwise have to send. Only for networks you trust",
     )
+    mcp.add_argument(
+        "--tools",
+        metavar="SETS",
+        help="Offer only these tools: run, author, improve, or several with commas (default: all)",
+    )
+    mcp.add_argument(
+        "--read-only", action="store_true", help="Offer only tools that change nothing"
+    )
+    mcp.add_argument(
+        "--workflow-tool",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Offer this workflow as a tool of its own (repeatable)",
+    )
     _add_server_option(mcp)
     assets = commands.add_parser(
         "assets", help="Copy workflows, schemas and prompts between directories and a store"
@@ -176,6 +193,14 @@ def build_parser() -> argparse.ArgumentParser:
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
     _add_store_options(copying)
+    init = commands.add_parser(
+        "init", help="Start a project: a folder with a workflow, an example input and settings"
+    )
+    init.add_argument(
+        "directory", nargs="?", type=Path, default=Path(), help="Where (default: this folder)"
+    )
+    init.add_argument("--base-url", metavar="URL", help="The model server, for the settings")
+    init.add_argument("--model", help="The model, for the settings (needs --base-url)")
     from .interfaces.commands import add_commands
 
     common = argparse.ArgumentParser(add_help=False)
@@ -211,6 +236,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if getattr(args, "client_command", None):
         _client_command(parser, args)
         return
+    if args.command == "init":
+        _init(parser, args)
+        return
     if args.command == "assets":
         _assets(parser, args)
         return
@@ -235,6 +263,50 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``init``: a project whose first dry run succeeds as it is."""
+    from .application.project_settings import (
+        SETTINGS_FILE,
+        StudioSettings,
+        save_settings,
+    )
+    from .core import PREBUILT_WORKFLOWS_DIR
+
+    root: Path = args.directory
+    workflow = PREBUILT_WORKFLOWS_DIR / "templates" / "single_task_summary.json"
+    text = workflow.read_text(encoding="utf-8")
+    example = json.dumps(json.loads(text)["workflow_input"]["examples"][0], indent=2)
+    files = {root / "workflows" / "summary.json": text, root / "input.json": f"{example}\n"}
+    taken = [p for p in (root / SETTINGS_FILE, *files) if p.exists()]
+    if taken:
+        parser.error(f"{', '.join(map(str, taken))} exists: choose another folder")
+    settings = StudioSettings(
+        store="runs.sqlite",
+        workflows="workflows",
+        schemas=["schemas"],
+        prompts=["prompts"],
+        base_url=args.base_url,
+        model=args.model,
+    )
+    given = StudioSettings(base_url=args.base_url, model=args.model)
+    if problems := given.problems(Path()):
+        parser.error("; ".join(f"{name}: {why}" for name, why in problems.items()))
+    try:
+        for folder in ("workflows", "schemas", "prompts"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        save_settings(root / SETTINGS_FILE, settings)
+        for path, content in files.items():
+            path.write_text(content, encoding="utf-8")
+    except OSError as e:
+        parser.error(f"can't create the project in {root}: {e}")
+    where = "" if root.resolve() == Path.cwd() else f"  cd {shlex.quote(str(root))}\n"
+    print(
+        f"Started a project in {root.resolve()}. Try its workflow without a model:\n{where}"
+        "  agent-framework runs start summary.json --input input.json --dry-run\n"
+        "Or open it in the browser:\n  agent-framework studio"
+    )
 
 
 def _add_no_worker(parser: argparse.ArgumentParser) -> None:
@@ -527,8 +599,12 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
     from .interfaces.client import AsyncHttpClient, AsyncLocalClient
     from .interfaces.guard import MCP_TOKEN_VARIABLE, is_loopback
-    from .mcp_server import build_server
+    from .mcp_server import READ_ONLY, TOOL_SETS, Offer, build_server
 
+    sets = [name.strip() for name in (args.tools or "").split(",") if name.strip()]
+    if unknown := [name for name in sets if name not in TOOL_SETS]:
+        parser.error(f"--tools: {', '.join(unknown)} is none of {', '.join(TOOL_SETS)}")
+    offer = Offer([*sets, *([READ_ONLY] if args.read_only else [])], args.workflow_tool)
     client: Any
     if args.server:
         client = AsyncHttpClient(args.server)
@@ -554,7 +630,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             if not args.server and not args.no_worker:
                 # Not only on its first run: a session that ended may have left runs behind
                 await anyio.to_thread.run_sync(client.ctx.worker)
-            server = build_server(client, args.server)
+            server = build_server(client, args.server, lambda: offer)
             if args.http:
                 await _serve_http(server, args.host, args.port, args.allowed_host, token)
             else:

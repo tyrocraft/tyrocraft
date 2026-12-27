@@ -7,13 +7,17 @@ becomes ``{"error", "errors"?, ...details}`` with its status
 (:func:`~.base.error_response`). The OpenAPI description is at ``/openapi.json``.
 """
 
+import logging
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from ...application.context import AppContext
 from ...application.errors import ApplicationError
+from ...core.nosql_engine import store_file
 from . import (
     analytics,
     escalations,
@@ -27,6 +31,8 @@ from . import (
     workflows,
 )
 from .base import application_error, error_response, validation_error
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["ROUTERS", "create_api", "error_response"]
 
@@ -60,6 +66,20 @@ def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None)
     app.state.ctx = ctx
     for router in ROUTERS:
         app.include_router(router)
+
+    @app.get("/health", include_in_schema=False)
+    def health() -> JSONResponse:
+        """Whether the store can be read, for a platform that watches the process."""
+        try:
+            ctx.run_store().list_collections()
+            file = store_file(ctx.store)
+            if file != ":memory:" and not Path(file).is_file():  # deleted while it is open
+                raise FileNotFoundError(file)
+        except Exception as e:  # whatever is wrong with it: a file that is gone, damaged, locked
+            logger.warning("The store can't be read: %s", e)
+            return JSONResponse({"status": "the store can't be read"}, status_code=503)
+        return JSONResponse({"status": "ok"})
+
     describe = app.openapi
 
     def openapi() -> Dict[str, Any]:

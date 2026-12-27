@@ -1,0 +1,8 @@
+*
+!agent_framework
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+**/__pycache__
+agent_framework/tests

@@ -547,7 +547,7 @@ def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch)
     clients = []
     monkeypatch.setattr(
         "agent_framework.mcp_server.build_server",
-        lambda client, studio: clients.append(client) or build_server(client),
+        lambda client, studio, offer: clients.append(client) or build_server(client),
     )
 
     cli.main(["mcp", "--server", "http://127.0.0.1:8765"])

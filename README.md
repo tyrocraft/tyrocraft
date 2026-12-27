@@ -118,7 +118,7 @@ else:
     print(f"Failed: {result.error}")
 ```
 
-**From the command line**, a workflow file runs without any Python, and its run is recorded for the [Workflow Studio](docs/guide/studio.md):
+**From the command line**, `agent-framework init` starts a project with a workflow to try, and a workflow file runs without any Python. Either way its runs are recorded for the [Workflow Studio](docs/guide/studio.md):
 
 ```bash
 agent-framework run ./flow.json --input input.json --base-url http://localhost:8000/v1 --model NAME
@@ -177,6 +177,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
 | [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `agent-framework` command. |
+| [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
 | [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
 | [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients. |
