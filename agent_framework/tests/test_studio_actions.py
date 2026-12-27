@@ -675,3 +675,31 @@ def test_saved_settings_are_not_drawn_over_another_page_or_a_new_change(
             """,
         )
     assert found == ["69", "71", 1, 0, "Your settings"]
+
+
+@needs_browser
+def test_a_missing_value_is_marked_in_a_schedule_and_an_answer_too(studio: TestClient) -> None:
+    asked = _asked(studio)
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            const marked = async () => {{
+                await until(async () => await page.locator('[aria-invalid="true"]').count() === 1);
+                return page.evaluate(() => document.activeElement.getAttribute("aria-invalid"));
+            }};
+            await open("#/schedules/new");
+            await page.getByLabel("Workflow", {{ exact: true }}).selectOption("single_task_summary.json");
+            await page.locator(".input-editor .run-input-form textarea").first().fill("");
+            await page.getByRole("button", {{ name: "Create schedule" }}).click();
+            const schedule = await marked();
+            await page.evaluate(() => localStorage.setItem("workflow-studio.responder", "Ann"));
+            await open("#/escalations/{asked["escalation_id"]}");
+            await page.reload();
+            await page.getByRole("button", {{ name: "Edit and approve" }}).click();
+            await page.locator(".answer textarea").first().fill("");
+            await page.locator(".answer").getByRole("button", {{ name: /^Submit/ }}).click();
+            return [schedule, await marked()];
+            """,
+        )
+    assert found == ["true", "true"]

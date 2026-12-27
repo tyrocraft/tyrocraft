@@ -23,6 +23,7 @@ Do this first: without a name you can't answer requests or cancel runs.
 2. Type it under **Your name**. It is saved as soon as you leave the field.
 
 <!-- screenshot: your-name | The settings under You, with a name filled in -->
+![The settings under You, with a name filled in](images/your-name.webp)
 
 Your name is recorded with everything you claim, answer or cancel. It is not a login: the Studio doesn't check who you are. It is kept in this browser only, so set it again when you use another browser or computer.
 

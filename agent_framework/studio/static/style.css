@@ -416,7 +416,7 @@ section.answer > :empty { display: none; }
 .field-error { margin: var(--space-1) 0 0; }
 /* A menu of actions (actionMenu) */
 details.menu { position: relative; }
-details.menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); width: 100%; height: var(--control-h); padding: 0 var(--space-5); border: var(--line) solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font-weight: var(--strong); cursor: pointer; list-style: none; }
+details.menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); width: 100%; height: var(--control-h); padding: 0 var(--space-5); border: var(--line) solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); font-size: var(--control-font); cursor: pointer; list-style: none; }
 details.menu > summary::before, details.menu > summary::-webkit-details-marker { display: none; content: none; }
 details.menu > summary:hover, details.menu[open] > summary { background: var(--surface-hover); }
 .menu-items { position: absolute; right: 0; top: calc(100% + var(--space-2)); z-index: 30; width: min(var(--w-l), 90vw); padding: var(--space-2); border: var(--line) solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-float); }
@@ -843,7 +843,7 @@ nav details.more > summary {
   height: var(--control-h); padding: 0 var(--space-4); border-radius: var(--radius-sm);
   color: var(--muted); font-weight: var(--medium);
 }
-nav details.more > summary svg { width: var(--icon); height: var(--icon); }
+nav details.more > summary svg, details.menu > summary svg.i, .menu-items svg.i { flex: none; width: var(--icon); height: var(--icon); }
 nav details.more > summary:hover, nav details.more[open] > summary { color: var(--fg); background: var(--surface-hover); }
 nav details.more.active > summary { color: var(--accent); background: var(--accent-soft); }
 .more-menu {

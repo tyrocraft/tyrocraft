@@ -11,6 +11,7 @@ How to start a workflow with your own input, follow it, read its result, and run
 5. Click **Run with …** (the name of the model; only **Run** if the workflow needs none) or **Start dry run**.
 
 <!-- screenshot: run-panel | The panel Run this workflow, with its input filled in -->
+![The panel Run this workflow, with its input filled in](images/run-panel.webp)
 
 You don't have to type everything:
 
@@ -26,6 +27,7 @@ If the run can't start, the reasons are listed under the button. **Run (needs a 
 The run's page opens by itself, and the run goes on if you close it. To come back, open **Runs**.
 
 <!-- screenshot: runs | The Runs page with a waiting, a failed and a succeeded run -->
+![The Runs page with a waiting, a failed and a succeeded run](images/runs.webp)
 
 | Status | Meaning |
 |---|---|
@@ -42,6 +44,7 @@ The buttons above the list show one group at a time: **Running** includes queued
 ## Read the result
 
 <!-- screenshot: run-result | The page of a run that succeeded, with its graph -->
+![The page of a run that succeeded, with its graph](images/run-result.webp)
 
 The box at the top of the run's page says what happened. Below it:
 
@@ -65,6 +68,7 @@ A schedule starts a real run by itself, such as every weekday at 9:00.
 6. Click **Create schedule**.
 
 <!-- screenshot: schedule | The form of a new schedule for every weekday at 9:00 -->
+![The form of a new schedule for every weekday at 9:00](images/schedule.webp)
 
 For other times choose **Custom (cron)**. Its five parts are minute, hour, day of the month, month and day of the week; `*` means every:
 

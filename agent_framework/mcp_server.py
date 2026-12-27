@@ -771,6 +771,8 @@ def build_server(  # noqa: C901
             return {"file": file, **_limited("schema", detail["output_schema"], path)}
         keys = ("file", "prebuilt", "revision", "content_version", "valid", "errors")
         about = {key: detail[key] for key in keys}
+        if detail.get("revision"):
+            about |= {key: detail.get(key) for key in ("saved_at", "saved_by")}
         definition = _limited("definition", detail["definition"], path)
         whole = not path and not definition["definition_truncated"]
         return {**about, **definition, **({"plan": detail["plan"]} if whole else {})}

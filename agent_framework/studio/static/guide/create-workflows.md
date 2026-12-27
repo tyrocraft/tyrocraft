@@ -3,6 +3,7 @@
 How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Open **Workflows** and click **New workflow** to begin.
 
 <!-- screenshot: new-workflow | The ways to start a new workflow -->
+![The ways to start a new workflow](images/new-workflow.webp)
 
 | Start with | When |
 |---|---|
@@ -64,6 +65,7 @@ To get a good result:
 The editor shows the steps as a graph. Everything you change is checked at once: **valid** at the top means that the workflow can run, **problems** are listed on the right. Click one to go to its step.
 
 <!-- screenshot: editor | The editor with a workflow's graph -->
+![The editor with a workflow's graph](images/editor.webp)
 
 | To | Do this |
 |---|---|

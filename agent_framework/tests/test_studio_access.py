@@ -195,7 +195,7 @@ def test_the_focus_stays_on_every_page_that_updates_itself(
             const here = () => page.evaluate(() => {{
                 const e = document.activeElement;
                 const row = e.closest("tr");
-                return e === document.body ? "lost" : row ? row.dataset.id ?? row.querySelector("a").getAttribute("href") : e.textContent;
+                return e === document.body ? "lost" : row ? row.dataset.id : e.textContent;
             }});
             const stays = async (hash, control, kind, changed) => {{
                 await open(hash);

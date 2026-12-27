@@ -23,6 +23,7 @@ An arrow beside a rate means that it moved clearly in the newest 10 runs compare
 Click a workflow to see how it developed. Beside the heading **Workflow** you choose how many runs the charts cover.
 
 <!-- screenshot: analytics | The Analytics page of one workflow, with its charts -->
+![The Analytics page of one workflow, with its charts](images/analytics.webp)
 
 - Each point in a chart sums up 10 runs. A chart is red while its value is getting worse, and a dashed line marks a new version of the workflow. If a rate drops right after one, that change is the likely cause.
 - **First-pass rate** shows how often the model's answers were usable at the first attempt. When it falls, runs may still succeed, but they take longer and cost more.

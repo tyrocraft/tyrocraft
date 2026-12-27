@@ -14,7 +14,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **`--workflows`, `--schemas` and `--prompts`** imply `--assets files`; together with `--assets store` they are an error.
 - **Rejections by a person** aren't failures any more: `success_rate` leaves them out, `failure_rate` doesn't count them, and `rejection_rate` is new. The stored status stays `failed`, with `rejected: true`.
 - **Dependencies:** `openai` 1.90 to 3 (before: 1.x), `mcp` from 2.4.
-- **Limits of `WorkflowEngine`** are one argument, `limits=RunLimits(...)`. The seven arguments with the names of its fields still work, with a `DeprecationWarning`.
+- **Limits of `WorkflowEngine`** are one argument, `limits=RunLimits(...)`. The seven arguments with the names of its fields still work, with a `DeprecationWarning`. So do arguments after `llm_client` that are given by position: give them by name.
 
 ### Added
 
@@ -31,6 +31,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - Before a run: fields that an `input_mapping` reads and its source can't have are errors, undeclared ones warnings. Schema errors and wrong references are reported together.
 - `agent-framework init` starts a project with a workflow, an example input and settings.
 - MCP server: tool sets (`--tools`, `--read-only`, settings `mcp_tools`) and chosen workflows as tools of their own (`--workflow-tool`, `mcp_workflows`).
+- `settings set --send-key` lets the API key go to a new server from the command line.
+- Studio: the editor suggests the fields of schemas in files too, and a stored workflow says who saved it and when. The guide has pictures.
 - A container image for the Studio and its workers, `GET /health`, and a page on [running it as a service](docs/guide/deployment.md).
 - Studio: the Runs page searches all runs (`search`, `since`, `dry_runs` and several `status` in `GET /api/runs`) and loads more; a run's page starts with its result; requests show what they are about, when they time out, and lead to the next one. A node is called *step*, and a suspended run *waiting*.
 - Studio: schedules without cron, first steps on an empty Studio, settings in two pages (*You* and *Project*), the workflow's other actions in a *More* menu, and only possible dependencies in the editor.

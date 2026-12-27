@@ -797,6 +797,9 @@ def test_a_saved_workflow_is_corrected_but_no_change_is_lost(session: Session, a
         assert "'r.json' exists" in await _error(client, "save_workflow", **again)
         second = await _call(client, "save_workflow", replaces=first["content_version"], **again)
         assert second["content_version"] != first["content_version"]
+        if assets == "store":  # the Studio says who saved a revision
+            shown = await _call(client, "get_workflow_definition", file="r.json")
+            assert (shown["revision"], shown["saved_by"]) == (2, "mcp") and shown["saved_at"]
         refused = await _error(client, "save_workflow", replaces=first["content_version"], **again)
         assert "was changed meanwhile" in refused
         kept = await _call(client, "get_workflow_definition", file="r.json", path="workflow_name")

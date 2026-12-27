@@ -1556,7 +1556,7 @@ function renderWorkflows(data) {
     const open = () => { location.hash = href; };
     const stat = stats[workflow.workflow_id] || null;
     const last = stat?.last;
-    return el("tr", { class: "clickable", tabindex: "0", onclick: open,
+    return el("tr", { class: "clickable", tabindex: "0", "data-id": workflow.file, onclick: open,
       onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
     el("td", { class: "workflow-cell" },
       el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
@@ -1601,6 +1601,7 @@ function renderWorkflows(data) {
         } }, "Clear filters"))
         : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
     restore();
+    watchTables(body);
   }
 
   show(

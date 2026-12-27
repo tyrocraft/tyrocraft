@@ -67,7 +67,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework schedules delete` | `schedule_id` | all | Delete a schedule |
 | `agent-framework schedules check` | `file` `cron` `--timezone TIMEZONE` | all | Check a cron expression and show the next times |
 | `agent-framework settings get` |  | all | Show the project's settings |
-| `agent-framework settings set` | `JSON` | all | Change settings of the project; the others stay as they are |
+| `agent-framework settings set` | `JSON` `--send-key` | all | Change settings of the project; the others stay as they are |
 | `agent-framework recommendations list` | `--status STATUS` | all | List the recommendations of all workflows |
 | `agent-framework recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | Suggest a new prompt or output schema for a step |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | Mark a workflow's recommendations as seen |
