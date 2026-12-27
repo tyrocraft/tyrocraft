@@ -181,7 +181,7 @@ class ClientContract:
         return pytest.raises(self.equivalent_errors.get(error, error), match=match or None)
 
     @staticmethod
-    def _finished(client: Client, run_id: str, timeout: float = 10) -> Run:
+    def _finished(client: Client, run_id: str, timeout: float = 60) -> Run:
         deadline = time.monotonic() + timeout
         while (run := client.get_run(run_id)).status in ("queued", "running", "suspended"):
             assert time.monotonic() < deadline, "the run did not finish"

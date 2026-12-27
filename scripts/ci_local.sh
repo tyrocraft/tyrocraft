@@ -44,7 +44,7 @@ fi
 run "ruff check"  ruff check agent_framework examples
 run "ruff format" ruff format --check agent_framework examples
 run "mypy"        mypy agent_framework
-run "pytest"      pytest -q -p no:cacheprovider --no-cov -n auto --dist loadgroup -rs
+run "pytest"      pytest -q -p no:cacheprovider --no-cov -n auto --dist loadgroup -rsfE --show-capture=no
 tests="$(tail -n 1 "$logs/pytest" | tr -d '=' | xargs)"
 seed="$(grep -om1 -- '--randomly-seed=[0-9]*' "$logs/pytest")"
 skipped="$(grep '^SKIPPED' "$logs/pytest" | cut -c1-200)"
@@ -59,6 +59,7 @@ skipped="$(grep '^SKIPPED' "$logs/pytest" | cut -c1-200)"
   echo
   echo "pytest: \`$tests\` (\`$seed\`)"
   [ -z "$remarks" ] || printf '\n%s' "$remarks"
+  grep -E '^(FAILED|ERROR) ' "$logs/pytest" | cut -c1-250 | sed 's/^/- /'
   printf '%s' "$fails"
 } >"$out"
 cat "$out"
