@@ -122,7 +122,8 @@ def _alternatives(schema: Any, root: Any, depth: int = 0) -> Iterator[Dict[str, 
         return
     reference = schema.get("$ref")
     if reference is not None:
-        target: Any = root if str(reference).startswith("#") else None
+        # "#name" is an anchor, which isn't looked up
+        target: Any = root if reference == "#" or str(reference).startswith("#/") else None
         for part in str(reference).lstrip("#").split("/")[1:]:
             target = target.get(part) if isinstance(target, dict) else None
         yield from _alternatives(target, root, depth + 1)
@@ -131,7 +132,12 @@ def _alternatives(schema: Any, root: Any, depth: int = 0) -> Iterator[Dict[str, 
     if not options:
         yield schema
         return
+    beside = {k: v for k, v in schema.items() if k not in ("anyOf", "oneOf")}
     for option in options:
         if isinstance(option, dict) and option.get("type") == "null":
             continue
-        yield from _alternatives(option, root, depth + 1)
+        for found in _alternatives(option, root, depth + 1):
+            if found and beside.get("properties"):  # what is declared beside the options holds too
+                properties = {**beside["properties"], **(found.get("properties") or {})}
+                found = {**beside, **found, "properties": properties}
+            yield found

@@ -73,6 +73,12 @@ TEXT = {"type": "string"}
         ({**_object(a=TEXT), "additionalProperties": _object(closed=True, b=TEXT)}, "z.b", 0, 0),
         ({**_object(a=TEXT), "additionalProperties": _object(closed=True, b=TEXT)}, "z.c", 1, 0),
         ({"anyOf": [_object(closed=True, a=TEXT), _object(closed=True, b=TEXT)]}, "b", 0, 0),
+        # What is declared beside the options
+        ({**_object(kind=TEXT, text=TEXT), "oneOf": [_object(kind=TEXT)]}, "text", 0, 0),
+        ({**_object(closed=True, kind=TEXT), "oneOf": [_object(a=TEXT)]}, "b", 1, 0),
+        # An anchor isn't looked up
+        (_object(closed=True, o={"$ref": "#o"}), "o.x", 0, 0),
+        (_object(closed=True, o={"$ref": "#"}), "o.x", 1, 0),
         ({"anyOf": [_object(closed=True, a=TEXT), {"type": "null"}]}, "b", 1, 0),
         ({"allOf": [_object(closed=True, a=TEXT)]}, "b", 0, 0),
         ({**_object(a={"$ref": "#/$defs/A"}), "$defs": {"A": _object(True, b=TEXT)}}, "a.c", 1, 0),

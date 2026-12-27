@@ -31,6 +31,7 @@ from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.recommendations import refresh_recommendations  # noqa: E402
 from agent_framework.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
 from agent_framework.mcp_server import (  # noqa: E402
+    _at,
     _limited,
     _page,
     _question,
@@ -848,3 +849,31 @@ def test_a_request_with_a_key_starts_one_run(session: Session) -> None:
         assert first["run_id"] == second["run_id"] and second["repeated"]
 
     session(scenario, llm_client=SchemaClient(), default_model="m")
+
+
+def test_a_key_with_a_dot_is_a_part_too() -> None:
+    value = {"report.md": {"a": [1, 2]}, "report": {"md": 3, "x": 4}}
+    assert _at(value, "report.md.a[1]") == 2
+    assert _at(value, "report.x") == 4
+    assert _at({"deep": value}, "deep.report.md") == {"a": [1, 2]}
+
+
+def test_long_lists_are_read_on_from_their_offset(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        started = [
+            await _call(
+                client,
+                "execute_workflow",
+                file=SUMMARY,
+                workflow_input=_example(SUMMARY),
+                dry_run=True,
+            )
+            for _ in range(3)
+        ]
+        for run in started:
+            await _status(client, run["run_id"], _done)
+        rest = await _call(client, "get_runs", limit=2, offset=1)
+        assert [r["run_id"] for r in rest["runs"]] == [r["run_id"] for r in started[1::-1]]
+        assert (await _call(client, "get_decisions", offset=5))["decisions"] == []
+
+    session(scenario)
