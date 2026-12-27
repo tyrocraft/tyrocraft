@@ -390,6 +390,7 @@ class WorkflowEngine:
         #: The runs whose workflow nodes run this one, nearest first
         self._ancestors: Tuple[str, ...] = ()
         self._max_parallel = max_parallel
+        self._node_limit = max_parallel  # of the run, which may set its own
         #: The running run's event loop (nested parallel groups run on it)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._scope_token: Optional[contextvars.Token[Any]] = None
@@ -834,7 +835,32 @@ class WorkflowEngine:
             WorkflowValidationError: If validation fails
             WorkflowTimeoutError: If execution times out
             NodeExecutionError: If a node fails
+
+        An engine can execute several runs at the same time, in threads or tasks: each
+        works on its own copy of the engine, which holds the run's state.
         """
+        return await self._for_run()._execute_here(
+            workflow_definition, workflow_input, timeout_seconds, run_id, available
+        )
+
+    def _for_run(self) -> "WorkflowEngine":
+        """A copy of the engine with its configuration, for the state of one run."""
+        run = copy.copy(self)
+        run._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
+        run._restored, run._choices = {}, {}
+        # A parent run's: a child that fails before it has its own must not touch them
+        run._scope_token, run._mcp_tools, run._node_executor = None, None, None
+        return run
+
+    async def _execute_here(
+        self,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        timeout_seconds: Optional[float],
+        run_id: Optional[str],
+        available: Optional[Available],
+    ) -> WorkflowExecutionResult:
+        """:meth:`execute_async` on this engine, the run's own."""
         run_id = run_id or uuid.uuid4().hex
         self._run_id = run_id
         run_token = current_run_id.set(run_id)
@@ -1372,9 +1398,8 @@ class WorkflowEngine:
         # Extract and store lifecycle hooks
         self._hooks = workflow_definition.get("hooks", {})
 
-        # Apply max_parallel_nodes if specified in global_config
-        if "max_parallel_nodes" in self._global_config:
-            self._max_parallel = self._global_config["max_parallel_nodes"]
+        # For this run only: a child run's workflow doesn't inherit it
+        self._node_limit = self._global_config.get("max_parallel_nodes", self._max_parallel)
 
         # Store current workflow
         self._current_workflow = workflow_definition
@@ -1596,7 +1621,7 @@ class WorkflowEngine:
                 ]
                 if ready_nodes and self._token_budget_exhausted(ready_nodes[0]):
                     starting, ready_nodes = False, []
-                free = self._max_parallel - len(tasks)
+                free = self._node_limit - len(tasks)
                 for node_id in self._by_remaining_chain(ready_nodes, chains)[:free]:
                     started.add(node_id)
                     tasks[asyncio.create_task(self._run_top_level_node(node_id))] = node_id
@@ -1749,9 +1774,7 @@ class WorkflowEngine:
         node_run_id = current_node_run_id.get()
         if status is not None and node_run_id:
             await report_status_async(status.node_child_run, node_run_id, run_id)
-        child = copy.copy(self)
-        child._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
-        child._restored, child._choices = {}, {}
+        child = self._for_run()
         child._parent = (self._run_id, node_id)
         child._ancestors = (self._run_id, *self._ancestors)
         run = child.execute_async(
@@ -2081,7 +2104,7 @@ class WorkflowEngine:
         """Run the members of a nested parallel group as tasks, at most
         ``max_parallel`` at a time; return each one's result or error, in order. When
         the group is retried, those that finished keep their result."""
-        limit = asyncio.Semaphore(self._max_parallel)
+        limit = asyncio.Semaphore(self._node_limit)
         members = _finished_members.get()
         finished = {} if members is None else members
 

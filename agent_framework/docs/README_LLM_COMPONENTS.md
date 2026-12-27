@@ -582,7 +582,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
-| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive: `execute_conversation()` in a terminal, or the studio's prebuilt *Clarify a task*) |
+| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (one turn of the conversation per call; the studio's prebuilt *Clarify a task* holds it) |
 | `WorkflowRecommender` | `workflow_recommender` | Finds the [existing workflows](../../docs/guide/building-workflows.md#existing-workflows-as-steps) that do a part of a task |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs each subtask's input/output contracts and orchestration hints |
@@ -606,7 +606,7 @@ Each component's input is the output of the previous builder step, so the easies
 
 | Component (`agent_framework.components`) | Required input | Produces |
 |---|---|---|
-| `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open), `without_model` and `available_tools`; run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
+| `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open), `without_model` and `available_tools` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
 | `WorkflowRecommender` | `task_description` (as for the decomposer), `available_workflows` (name, description and fields of each) | `recommendations` (`workflow`, `reason`), possibly none |
 | `TaskDecomposer` | `task_description` (optional `available_tools`, `available_workflows` (the recommended ones, with their schemas), `without_model`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
 | `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`, `available_workflows`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans); `previous_answer` and `problems` to correct an answer) | `workflow_id`, `enriched_subtasks`, `validation_report`, for control flow also `control_flow` |
