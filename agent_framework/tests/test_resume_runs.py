@@ -446,3 +446,16 @@ def test_a_queued_run_whose_model_is_gone_fails(ctx: AppContext) -> None:
 
     run = uc.get_run(ctx, "queued")
     assert run.status == "failed" and "No model configured" in str(run.error)
+
+
+def test_a_dry_run_stays_one_however_often_it_is_resumed(
+    ctx: AppContext, model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with a changed file, which doesn't say that the run is a dry run."""
+    monkeypatch.setattr(uc, "DryRunClient", lambda: model)
+    model.down = True
+    run_id = uc.start_run(ctx, "w.json", {}, dry_run=True)
+    for file in ("w.json", None):
+        assert "dry-run" in _status(ctx, run_id, "failed").tags
+        run_id = uc.resume_run(ctx, run_id, file).run_id
+    assert "dry-run" in _status(ctx, run_id, "failed").tags

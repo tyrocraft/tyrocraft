@@ -537,6 +537,13 @@ class _Connection:
             self._task.cancel()
 
 
+def _config_error(error: BaseException) -> Optional[MCPConfigError]:
+    """The ``MCPConfigError`` that ``error`` is or, from the SDK's task group, contains."""
+    if isinstance(error, BaseExceptionGroup):
+        return next(filter(None, map(_config_error, error.exceptions)), None)
+    return error if isinstance(error, MCPConfigError) else None
+
+
 def _merged_env(env: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
     """The subprocess environment: the MCP SDK defaults (PATH, HOME, ...) plus ``env``.
 
@@ -628,6 +635,8 @@ class MCPToolManager:
                 raise
             except BaseException as e:
                 self._connections.pop(server, None)
+                if (wrong := _config_error(e)) is not None:
+                    raise wrong from e
                 raise ToolConnectionError(
                     f"Cannot connect to MCP server '{server}': {_describe_error(e)}"
                 ) from e
