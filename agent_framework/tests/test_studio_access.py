@@ -12,7 +12,7 @@ pytest.importorskip("fastapi")
 from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework.tests.helpers import in_browser, needs_browser  # noqa: E402
-from agent_framework.tests.test_studio import _wait_for  # noqa: E402
+from agent_framework.tests.studio_helpers import _wait_for  # noqa: E402
 from agent_framework.tests.test_studio_actions import (  # noqa: E402
     _asked,
     _record,

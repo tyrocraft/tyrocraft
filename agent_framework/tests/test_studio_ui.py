@@ -31,8 +31,7 @@ from agent_framework.core.schema_validator import SchemaValidator  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.helpers import needs_browser  # noqa: E402
-from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
-from agent_framework.tests.test_studio import (  # noqa: E402
+from agent_framework.tests.studio_helpers import (  # noqa: E402
     _finished,
     _inbox_app,
     _open_escalation,
@@ -40,6 +39,7 @@ from agent_framework.tests.test_studio import (  # noqa: E402
     _start_approval,
     _wait_for,
 )
+from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "workflows" / "templates"

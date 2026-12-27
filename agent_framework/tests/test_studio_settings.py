@@ -183,7 +183,7 @@ def test_store_locations_resolve_against_the_file(project: Path) -> None:
 
 def test_the_settings_store_is_used_and_a_new_one_applies_after_restart(project: Path) -> None:
     from agent_framework.core.nosql_engine import SQLiteEngine, open_store
-    from agent_framework.tests.test_studio import _finished, _start
+    from agent_framework.tests.studio_helpers import _finished, _start
 
     save_settings(project / "studio.json", StudioSettings(store="runs.sqlite", workflows="flows"))
     example = json.loads((project / "flows" / "single_task_summary.json").read_text())
@@ -499,7 +499,7 @@ def test_log_level_is_a_logging_level_or_off(tmp_path: Path) -> None:
 def test_a_runs_page_has_its_log_from_the_log_level_up(client: TestClient, project: Path) -> None:
     import logging
 
-    from agent_framework.tests.test_studio import _finished, _load, _start
+    from agent_framework.tests.studio_helpers import _finished, _load, _start
 
     workflow = _load("single_task_summary")
     example = workflow["workflow_input"]["examples"][0]

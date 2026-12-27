@@ -394,3 +394,7 @@ def test_a_stalled_leader_does_not_start_a_run_the_new_leader_started(
     resume.set()
     thread.join(5)
     assert result == [[]] and len(runs.started) == 1  # started exactly once
+
+
+def test_a_step_of_one_is_every_value() -> None:
+    assert Cron("*/1 * * * *").minutes == frozenset(range(60))

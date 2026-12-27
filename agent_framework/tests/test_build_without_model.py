@@ -24,6 +24,7 @@ from agent_framework.core.functions import (  # noqa: E402
 )
 from agent_framework.core.workflow_validator import WorkflowValidator  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.studio_helpers import _built, _say, _start  # noqa: E402
 from agent_framework.tests.test_bpmn import element, flows, process  # noqa: E402
 from agent_framework.tests.test_control_flow import (  # noqa: E402
     NUMBER,
@@ -35,7 +36,6 @@ from agent_framework.tests.test_control_flow import (  # noqa: E402
     subtask,
 )
 from agent_framework.tests.test_mappings import CONVERT, reading  # noqa: E402
-from agent_framework.tests.test_studio import _built, _say, _start  # noqa: E402
 from agent_framework.tests.test_workflow_build import (  # noqa: E402
     CLARIFIER_OUTPUT,
     MODELS,
