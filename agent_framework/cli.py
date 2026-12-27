@@ -365,8 +365,13 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
 
 
 def _stop_on_sigterm() -> None:
-    """Treat SIGTERM like Ctrl-C, so that the process cleans up."""
-    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    """Treat SIGTERM like Ctrl-C, so that the process cleans up. Not by way of SIGINT: that is
+    ignored in a process that a script started in the background."""
+
+    def stop(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 def _exit_on_signals(close: Callable[[], None]) -> None:
