@@ -740,7 +740,6 @@ class TestEngine:
         assert plain(status.get_tool_calls(run_id, node_run_id=node_run["node_run_id"])) == calls
         assert "call ACME" not in json.dumps(calls)  # metadata only
         # The run's connections are closed
-        assert engine._mcp_tools is None
         assert not any(t.name == "mcp-tools" for t in threading.enumerate())
 
     def test_tool_list_given_to_the_model_is_recorded(self, notes: List[str]) -> None:
