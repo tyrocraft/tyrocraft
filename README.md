@@ -90,7 +90,6 @@ llm_client = OpenAI(
 engine = WorkflowEngine(
     llm_client=llm_client,
     default_model="Qwen/Qwen2.5-7B-Instruct",  # the model your server serves
-    model_registry_path="./data/model_registry.db"  # optional
 )
 
 # Load and execute a workflow
@@ -107,8 +106,10 @@ workflow_input = {
 }
 
 result = engine.execute(workflow_def, workflow_input)
-print(f"Workflow completed: {result.success}")
-print(f"Output: {json.dumps(result.output, indent=2)}")
+if result.success:
+    print(json.dumps(result.output, indent=2))
+else:
+    print(f"Failed: {result.error}")
 ```
 
 **Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.

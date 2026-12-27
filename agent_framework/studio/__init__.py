@@ -6,7 +6,7 @@ with filters and, per run, its workflow graph coloured by node status (see
 :mod:`agent_framework.visualization`) plus its node executions and tool calls.
 It also shows the workflow definitions in a directory: each one's validation
 result, graph and execution plan; and the JSON schemas workflows use.
-Needs the ``studio`` extra (``pip install "agent-framework[studio]"``)::
+Needs the ``studio`` extra (``pip install -e ".[studio]"`` in a checkout)::
 
     agent-framework studio --store ./data/status.json --workflows ./workflows
 

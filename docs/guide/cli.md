@@ -8,10 +8,10 @@ The project options, which choose the project (or a running Studio) to work on; 
 | Option | Does |
 |---|---|
 | `--store STORE` | Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing; default: the settings' store |
-| `--workflows WORKFLOWS` | Directory with workflow definitions, to draw run graphs |
+| `--workflows WORKFLOWS` | Directory with your workflow definitions (as the next two, it implies --assets files) |
 | `--schemas DIR` | Your schema directory, searched before the bundled schemas (repeatable) |
 | `--prompts DIR` | Your prompt directory, searched before the bundled prompts (repeatable) |
-| `--assets {files,store}` | Where your workflows, schemas and prompts live: 'files' (the directories above; default) or 'store' (in --store, every save a new version) |
+| `--assets {files,store}` | Where your workflows, schemas and prompts live: 'files' (the directories above) or 'store' (in --store, every save a new version); default: the settings', else files |
 | `--base-url URL` | OpenAI-compatible endpoint for runs started in the studio (API key: the variable api_key_env names in the settings, OPENAI_API_KEY by default); without it only dry runs and workflows without task nodes can be started |
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
 | `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the bundled ones; calls to side-effecting tools wait for approval in the Inbox |
@@ -28,7 +28,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 |---|---|---|---|
 | `agent-framework studio` | `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` | all but `--server`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
 | `agent-framework worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
-| `agent-framework mcp` | `--http` `--host HOST` `--port PORT` `--allowed-host NAME` `--no-token` | all but `--json` | Serve the framework as an MCP server (stdio): list, build, save, validate and run workflows, with the studio's settings, store and runs |
+| `agent-framework mcp` | `--http` `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` `--no-token` | all but `--json` | Serve the framework as an MCP server (stdio): list, build, save, validate and run workflows, with the studio's settings, store and runs |
 | `agent-framework assets import` | `[store]` `--author AUTHOR` `--dry-run` | all but `--assets`, `--base-url`, `--model`, `--mcp`, `--model-registry`, `--json` | Save the files of the directories given in the store, as new versions |
 | `agent-framework assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
 | `agent-framework store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
@@ -41,18 +41,18 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework schemas list` |  | all | GET /api/schemas: every schema, and where it's used. |
 | `agent-framework schemas get` | `name` | all | GET /api/schemas/{name}: one schema. Raises NotFound. |
 | `agent-framework runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | GET /api/runs: {"runs", "workflow_ids"}, most recent first (finished_after: only runs that ended after this UTC ISO time). |
-| `agent-framework runs get` | `run_id` | all | GET /api/runs/{run_id}: a run with its nodes. Raises NotFound. |
+| `agent-framework runs get` | `run_id` `--output-only` | all | GET /api/runs/{run_id}: a run with its nodes. Raises NotFound. |
 | `agent-framework runs node` | `run_id` `node_run_id` | all | GET /api/runs/{run_id}/nodes/{node_run_id}. Raises NotFound. |
-| `agent-framework runs start` | `file` `--input JSON` `--dry-run` `--wait` | all | POST /api/runs: {"run_id"} of a run started in the background. Raises Unavailable, NotFound, Invalid. |
-| `agent-framework runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--wait` | all | POST /api/runs/{run_id}/resume: {"run_id", "resumed_from", "warnings"} of a new run that goes on where a failed, cancelled or abandoned one ended, with the workflow it ran or a changed version of it (a listed file); from_node (one of the plan's from_nodes) and everything after it run again. Raises NotFound, Conflict, Unavailable, Invalid. |
+| `agent-framework runs start` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | POST /api/runs: {"run_id"} of a run started in the background. Raises Unavailable, NotFound, Invalid. |
+| `agent-framework runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--wait` `--output-only` | all | POST /api/runs/{run_id}/resume: {"run_id", "resumed_from", "warnings"} of a new run that goes on where a failed, cancelled or abandoned one ended, with the workflow it ran or a changed version of it (a listed file); from_node (one of the plan's from_nodes) and everything after it run again. Raises NotFound, Conflict, Unavailable, Invalid. |
 | `agent-framework runs resume-plan` | `run_id` `--file FILE` `--from-node FROM_NODE` | all | GET /api/runs/{run_id}/resume: what resume_run would reuse and run again, and the workflow files (files) and earlier nodes (from_nodes) it can go on with. Raises NotFound, Conflict, Invalid. |
 | `agent-framework runs cancel` | `run_id` `--responder RESPONDER` | all | POST /api/runs/{run_id}/cancel. Raises NotFound, Conflict, Invalid. |
 | `agent-framework runs events` | `run_id` `--after AFTER` `--follow` | all | GET /api/runs/{run_id}/event-log: the run's events after after: {"run_id", "events", "next_after", "finished"}. Raises NotFound. |
 | `agent-framework events` | `--after AFTER` `--limit LIMIT` | all | GET /api/event-log: every run's events after after, oldest first, at most limit: {"events", "next_after"} (the next page's after). |
 | `agent-framework logs` | `--before BEFORE` `--after AFTER` `--level LEVEL` `--source SOURCE` `--workflow-id WORKFLOW_ID` `--q Q` `--limit LIMIT` | all | GET /api/logs: the latest log records, or those before or after a cursor, oldest first, at most limit (up to 200): from level up, written in runs or outside them (source process), of a workflow's runs, containing q. |
-| `agent-framework build` | `JSON` `--dry-run` `--without-model` `--wait` | all | POST /api/builds: {"run_id"} of a build from a clarified task. without_model: it fails unless the workflow can run without a model. Raises Unavailable, Invalid. |
+| `agent-framework build` | `JSON` `--dry-run` `--without-model` `--wait` `--output-only` | all | POST /api/builds: {"run_id"} of a build from a clarified task. without_model: it fails unless the workflow can run without a model. Raises Unavailable, Invalid. |
 | `agent-framework bpmn read` | `FILE` `--calls JSON` | all | POST /api/bpmn: the steps a workflow built from a BPMN file will have, and what it will lack. calls: the workflow file that a call activity runs, by its ID (None: leave it out), if not the offered one with the called ID. Raises Invalid. |
-| `agent-framework bpmn build` | `FILE` `--leave-out` `--clarify` `--dry-run` `--without-model` `--calls JSON` `--wait` | all | POST /api/bpmn/builds: {"run_id"} of a build from a BPMN file, which must have no elements that can't be converted unless leave_out. clarify asks for what the file leaves open in a conversation first. without_model: it fails unless the workflow can run without a model. calls: as for read_bpmn. Raises Unavailable, Invalid. |
+| `agent-framework bpmn build` | `FILE` `--leave-out` `--clarify` `--dry-run` `--without-model` `--calls JSON` `--wait` `--output-only` | all | POST /api/bpmn/builds: {"run_id"} of a build from a BPMN file, which must have no elements that can't be converted unless leave_out. clarify asks for what the file leaves open in a conversation first. without_model: it fails unless the workflow can run without a model. calls: as for read_bpmn. Raises Unavailable, Invalid. |
 | `agent-framework escalations list` | `--status STATUS` `--run-id RUN_ID` `--claimed-by CLAIMED_BY` `--unclaimed` `--limit LIMIT` | all | GET /api/escalations: {"escalations", "open_count"}. |
 | `agent-framework escalations get` | `escalation_id` | all | GET /api/escalations/{id}: with events, run and graph. Raises NotFound. |
 | `agent-framework escalations claim` | `escalation_id` `--responder RESPONDER` | all | POST /api/escalations/{id}/{verb}: claim, release or resolve. Raises NotFound, Invalid, Conflict. |
@@ -97,7 +97,32 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework analytics` | `[workflow_id]` `--node NODE` `--last LAST` | all | Workflow analytics as JSON: every workflow, one workflow (KPIs, history, recommendations) or one node (segments, top errors); exit code 1 when a workflow degrades or has recommendations. |
 <!-- END GENERATED: cli-commands -->
 
-`JSON` arguments take a file, `-` for stdin, or JSON text. A run started in-process lives in the command's process, so `runs start` and `build` wait for it to finish (or be suspended) and print it; with `--server` they print the `run_id` unless `--wait` is given. The exit code is 0 on success, 1 for a waited run that failed, and otherwise depends on the error: 2 bad request (also for wrong arguments), 3 not found, 4 conflict or unavailable (e.g. no model configured), 5 forbidden, 6 invalid.
+`JSON` arguments take a file, `-` for stdin, or JSON text. A run started in-process lives in the command's process, so `runs start` and `build` wait for it to finish (or be suspended) and print it; with `--server` they print the `run_id` unless `--wait` is given. A command executes only the run it starts, or the one it is told to resume, never one that another process left behind; `agent-framework worker` and the Studio do. `--output-only` prints just the run's output.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | A waited run failed, or `analytics` found something |
+| 2 | Bad request, also wrong arguments |
+| 3 | Not found |
+| 4 | Conflict or unavailable, e.g. no model configured, no Studio at `--server`, or MCP servers that can't be reached (`tools`) |
+| 5 | Forbidden |
+| 6 | Invalid, e.g. what `workflows validate` finds |
+| 7 | A waited run waits for a person |
+| 130 | Ctrl-C: the run was cancelled |
+
+A run that waits for a person ends the command. It prints the commands that answer the request and go on:
+
+```console
+$ agent-framework runs start expense_approval.json --input input.json
+...
+Approve the reimbursement (approve or reject):
+  agent-framework escalations resolve ESC_ID --responder YOU --action approve
+Then go on:
+  agent-framework runs resume RUN_ID
+```
+
+With `--workflows`, `--schemas` or `--prompts`, a command uses the directories (`--assets files`), also in a project that keeps its assets in the store. The kinds you don't give come from the settings' directories and the bundled files, not from the store.
 
 ```bash
 agent-framework workflows list --settings ./studio.json

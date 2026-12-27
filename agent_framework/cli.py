@@ -33,6 +33,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
 
+#: Not from PyPI: agent-framework there is another project
+NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" in a checkout'
+
 
 def main(argv: Optional[List[str]] = None) -> None:
     """Parse the command line and run the chosen command."""
@@ -212,7 +215,9 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
         "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
     )
     parser.add_argument(
-        "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
+        "--workflows",
+        type=Path,
+        help="Directory with your workflow definitions (as the next two, it implies --assets files)",
     )
     parser.add_argument(
         "--schemas",
@@ -231,8 +236,8 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--assets",
         choices=("files", "store"),
-        help="Where your workflows, schemas and prompts live: 'files' (the directories above; "
-        "default) or 'store' (in --store, every save a new version)",
+        help="Where your workflows, schemas and prompts live: 'files' (the directories above) or "
+        "'store' (in --store, every save a new version); default: the settings', else files",
     )
     parser.add_argument(
         "--base-url",
@@ -333,7 +338,7 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
 
         from .studio import create_app
     except ImportError as e:
-        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[studio]"\n')
+        parser.exit(1, f"{e}\n{NEEDS_STUDIO}\n")
     app = _from_studio_options(
         parser,
         args,

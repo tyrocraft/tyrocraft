@@ -257,6 +257,12 @@ def add_commands(
                 help="Wait for the run to finish and print it (always so without --server: "
                 "the run lives in this process)",
             )
+        if command.method in (*STARTS, "get_run"):
+            parser.add_argument(
+                "--output-only",
+                action="store_true",
+                help="Print just the run's output as JSON, for scripts (waits for the run)",
+            )
         if command.method == "run_events":
             parser.add_argument(
                 "--follow",
@@ -354,23 +360,106 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
         result = getattr(client, command.method)(**command.fixed, **kwargs)
         for warning in getattr(result, "warnings", []) if command.method in STARTS else []:
             print(f"warning: {warning}", file=sys.stderr)
-        if command.method in STARTS and (local or args.wait):
+        if command.method in STARTS and (local or args.wait or args.output_only):
             started = result.run_id
             result = _wait(client, started)
     except KeyboardInterrupt:
         _interrupted(client, started, local)
     except ApplicationError as e:
         fail(e)
+    if getattr(args, "output_only", False):
+        _print_output(dump(result))
     if isinstance(result, WorkflowExport) and not args.json:
         sys.stdout.write(result.content)  # the file itself, e.g. to redirect into one
         return
     data = dump(result)
-    print(json.dumps(data, indent=2, default=str) if args.json else render(data))
+    text = RENDER.get(command.method, render)
+    print(json.dumps(data, indent=2, default=str) if args.json else text(data))
+    if code := _problem(command, data):
+        sys.exit(code)
     if command.method in STARTS and data.get("status") == "failed":
         sys.exit(1)
     if command.method in STARTS and data.get("status") == "suspended":
         print(_how_to_go_on(data, args, local), file=sys.stderr)
         sys.exit(EXIT_SUSPENDED)
+
+
+def _problem(command: Command, data: Dict[str, Any]) -> int:
+    """The exit code of a result that reports a problem in a field, 0 for none."""
+    if command.method == "validate_workflow" and not data["valid"]:
+        return EXIT_CODES[Invalid]
+    if command.method == "get_schema" and data.get("error"):
+        return EXIT_CODES[Invalid]
+    if command.method in ("list_tools", "list_mcp_servers") and data.get("error"):
+        return EXIT_CODES[Unavailable]
+    return 0
+
+
+def _output(run: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The payload with the run's output, None if it has none (yet); a build's is the workflow."""
+    build = run.get("build") or {}
+    if build.get("workflow_definition"):
+        return {"data": build["workflow_definition"]}
+    for payload in run.get("payloads") or []:
+        if payload["kind"] == "output" and payload.get("node_id") is None:
+            return dict(payload)
+    return None
+
+
+def _print_output(run: Dict[str, Any]) -> NoReturn:
+    """``--output-only``: just the run's output on stdout, or on stderr why there is none."""
+    output = _output(run)
+    if run.get("status") == "succeeded" and output and not output.get("truncated"):
+        print(json.dumps(output["data"], indent=2, default=str))
+        sys.exit(0)
+    if run.get("status") == "succeeded":
+        error = "its output is too large to be stored whole" if output else "it stored no output"
+    else:
+        error = run.get("error") or "it has no output yet"
+    print(f"run {run['run_id']} is {run.get('status') or 'started'}: {error}", file=sys.stderr)
+    sys.exit(EXIT_SUSPENDED if run.get("status") == "suspended" else 1)
+
+
+def _render_run(run: Dict[str, Any]) -> str:
+    """A run as text: how it went, a line per node, then its output."""
+    if "nodes" not in run:  # started on a server, not waited for
+        return render(run)
+    facts = {
+        "run_id": run["run_id"],
+        "workflow": f"{run.get('workflow_id')} {run.get('version') or ''}".rstrip(),
+        "status": run.get("status"),
+        "error": run.get("error"),
+        "duration": _seconds(run.get("duration_ms")),
+        "tags": ", ".join(run.get("tags") or []),
+    }
+    lines = [f"{key}: {value}" for key, value in facts.items() if value]
+    if run["nodes"]:
+        lines.append("nodes:")
+    for node in run["nodes"]:
+        parts = (node["node_id"], node.get("status"), _seconds(node.get("duration_ms")))
+        error = f"  {node['error']}" if node.get("error") else ""
+        lines.append("  " + "  ".join(p for p in parts if p) + error)
+    if output := _output(run):
+        if output.get("truncated"):
+            lines += ["output (too large to be stored whole):", str(output.get("preview"))]
+        else:
+            lines += ["output:", json.dumps(output["data"], indent=2, default=str)]
+    return "\n".join(lines)
+
+
+def _seconds(duration_ms: Any) -> str:
+    return "" if duration_ms is None else f"{duration_ms / 1000:.1f} s"
+
+
+def _render_validation(result: Dict[str, Any]) -> str:
+    return "\n".join(result["errors"]) if not result["valid"] else "valid"
+
+
+#: How the text form of a method's result differs from :func:`render`
+RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    "validate_workflow": _render_validation,
+    **dict.fromkeys((*STARTS, "get_run"), _render_run),
+}
 
 
 def _interrupted(client: Client, run_id: Optional[str], local: bool) -> NoReturn:
