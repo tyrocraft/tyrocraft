@@ -177,6 +177,19 @@ flowchart TB
 | `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
 | `NodeMemory` | Optional agent memory. The executor records lessons from each task node's LLM run (the rules of the output schema that outputs broke) per `workflow_id` and node, and appends the most relevant ones to the node's next system prompt. |
 
+## Studio UI
+
+What the [Workflow Studio](guide/studio.md)'s pages are made of, in `agent_framework/studio/static/`.
+
+- **Look.** Every size, space, line width, corner, font weight, column and colour is a token in the block at the top of `static/style.css` (the colours once per theme); the rules below it only use tokens, which the tests check.
+  Every icon is defined once in `static/icons.js` in the same way: scripts draw it with `icon("name")`, `index.html` with `<svg data-icon="name">`. The logo is the Workflows icon.
+- **Graphs.** `graph.js` draws the API's `graph` as SVG, without dependencies.
+- **Forms.** `schemaForm` in `app.js` is the one component behind the Studio's [forms](guide/studio.md#forms).
+- **Tests.** Its helpers without the DOM (`lib.js`, `graph.js`, `edit.js`) are tested in Node.
+- **Help.** The [user guide](guide/studio.md#help) is in `guide/`. `help.js` shows them: `HELP_PAGES` lists them in order, `HELP_FOR` says which page (and heading) **?** opens from each part of the Studio, and a run that failed, was cancelled or abandoned opens *When a Run Fails*.
+  Its parser knows headings, paragraphs, flat lists, tables, bold, italics, code, links and images, each on one line; the tests check that the pages use nothing else.
+  Links to pages outside the guide show as plain text there.
+
 ## Executing a workflow
 
 ```mermaid

@@ -1,10 +1,12 @@
 """Tests for the documentation generator (agent_framework/scripts/generate_docs.py)."""
 
 import json
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
+from agent_framework.application.project_settings import StudioSettings
 from agent_framework.interfaces.commands import COMMANDS
 from agent_framework.scripts import generate_docs as gen
 
@@ -29,6 +31,11 @@ class TestCommittedDocs:
     @pytest.mark.parametrize("path", gen.doc_files(), ids=lambda p: str(p.relative_to(gen.ROOT)))
     def test_relative_links_resolve(self, path: Path) -> None:
         assert gen.broken_links(path) == []
+
+    def test_studio_page_has_no_long_lines(self) -> None:
+        text = (gen.ROOT / "docs/guide/studio.md").read_text(encoding="utf-8")
+        long = [line[:80] for line in gen.MARKER.sub("", text).splitlines() if len(line) > 1000]
+        assert long == []
 
     def test_check_passes(self) -> None:
         assert gen.main(["--check"]) == 0
@@ -129,6 +136,13 @@ class TestFromCode:
         table = gen.mcp_tools(gen.ROOT / "README.md", gen.ROOT)
         assert "| `execute_workflow(file, workflow_input, dry_run)` | acts | Start a run" in table
         assert table.count("\n| `") == 21
+
+    def test_studio_settings_list_every_field_with_a_meaning(self) -> None:
+        table = gen.studio_settings(gen.ROOT / "README.md", gen.ROOT)
+        rows = {r.split("`")[1]: r.split(" | ") for r in table.splitlines()[2:]}
+        assert list(rows) == [f.name for f in fields(StudioSettings)]
+        assert all(cells[1].strip() for cells in rows.values())
+        assert rows["base_url"][-1] == "`--base-url` |"
 
     def test_schema_enums_follow_enums_json(self) -> None:
         defs = json.loads((gen.PACKAGE / "schemas/common/enums.json").read_text())["$defs"]
