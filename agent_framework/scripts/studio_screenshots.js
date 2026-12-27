@@ -16,6 +16,7 @@ const steady = (text) => text
     DEMO_START + Math.floor((Date.parse(iso) - job.seededAt) / STEP) * STEP).toISOString())
   .replace(/"duration_ms":\s*[\d.]+/g, '"duration_ms":2400')
   .replace(/"duration_ms":\s*\{[^{}]*\}/g, (spread) => spread.replace(/:\s*[\d.]+/g, ":2400"))
+  .replace(/"p95_ms":\s*[\d.]+/g, '"p95_ms":2400')
   .replace(/"duration_p95":\s*[\d.]+/g, '"duration_p95":2400')
   .replace(/\[[^[\]]*"duration_ms"[^[\]]*\]/g, "[]") // marked as slower than usual
   .replace(/"p95_seconds":\s*[\d.]+/g, '"p95_seconds":2.4')
