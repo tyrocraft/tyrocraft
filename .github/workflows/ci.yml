@@ -36,7 +36,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Everything but the pages that no test reads and no package contains
-          if [ -n "$BASE" ] && [ -z "$(git diff --name-only "$BASE...HEAD" -- . ':!docs' ':!README.md' ':!CLAUDE.md' ':!CHANGELOG.md')" ]; then
+          if [ -n "$BASE" ] && [ -z "$(git diff --name-only "$BASE...HEAD" -- . ':!docs' ':!README.md' ':!CLAUDE.md' ':!CHANGELOG.md' ':!CONTRIBUTING.md' ':!SECURITY.md')" ]; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
