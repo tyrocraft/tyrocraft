@@ -562,7 +562,9 @@ def _selected_tools(
 
 
 def _mapping_entry(source: Dict[str, Any]) -> Dict[str, Any]:
-    entry = {key: source[key] for key in ("from", "value", "transform") if key in source}
+    entry: Dict[str, Any] = {
+        key: source[key] for key in ("from", "value", "transform") if key in source
+    }
     if source.get("optional"):
         entry["optional"] = True
     return entry

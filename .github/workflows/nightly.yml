@@ -30,3 +30,37 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked --extra dev
       - run: uv run --no-sync pytest -q --no-cov -n auto --dist loadgroup -m "not browser"
+
+  # Users get the ranges of pyproject.toml, not uv.lock: both ends have to work. The lowest is
+  # openai 1, the newest its latest major version
+  ranges:
+    name: Tests (${{ matrix.resolution }} dependencies)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        resolution: [lowest-direct, highest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: |
+          uv venv
+          uv pip install --resolution ${{ matrix.resolution }} -e ".[dev]"
+          uv pip list
+      - run: uv run --no-sync pytest -q --no-cov -n auto --dist loadgroup -m "not browser"
+
+  vulnerabilities:
+    name: Known vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: |
+          uv export --locked --extra dev --no-emit-project --format requirements-txt > requirements.txt
+          uvx pip-audit --require-hashes --disable-pip -r requirements.txt

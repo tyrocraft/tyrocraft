@@ -2,9 +2,11 @@
 
 import json
 from typing import Any, Callable, Dict, List
+from unittest.mock import Mock
 
 import httpx
 import pytest
+from openai import OpenAI
 
 from agent_framework.core import model_discovery
 from agent_framework.core.llm_client import openai_client
@@ -308,4 +310,5 @@ def test_client_endpoint() -> None:
         "key",
     )
     assert client_endpoint(DryRunClient()) is None
+    assert client_endpoint(Mock(spec=OpenAI)) is None
     assert client_endpoint(object()) is None

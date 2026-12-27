@@ -17,7 +17,7 @@ python -m agent_framework.scripts.generate_docs --check   # generated docs curre
 CI runs in two parts:
 
 - **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; the tests marked `browser` in a real browser. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that branch protection requires.
-- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that.
+- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
 
 A test in a browser takes `@needs_browser` from `agent_framework/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
 
