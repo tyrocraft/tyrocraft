@@ -2384,8 +2384,8 @@ def test_connect_and_disconnect_edit_dependencies(edit_client: TestClient) -> No
         None,
         None,
         "'task_1' already depends on 'first_task'",
-        "A node can't depend on itself",
-        "No such node",
+        "A step can't depend on itself",
+        "No such step",
     ]
     assert edit_client.post("/api/validate", json=definition).json()["valid"]
 
@@ -2634,7 +2634,7 @@ def test_moving_nodes_into_and_out_of_containers(edit_client: TestClient, contai
         None,
         None,
         f"'task_1' is already in '{box}'",
-        "A node can't contain itself",
+        "A step can't contain itself",
         "'first_task' is not a group or loop",
         box,
         None,
