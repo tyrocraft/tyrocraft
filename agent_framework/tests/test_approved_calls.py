@@ -358,20 +358,22 @@ def test_a_resumed_run_asks_again_after_a_failed_call() -> None:
 
 
 @pytest.mark.parametrize("answered", [True, False])
-def test_an_approval_survives_a_takeover(tmp_path: Path, answered: bool) -> None:
+def test_an_approval_survives_a_takeover(
+    tmp_path: Path, answered: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Another worker goes on with the store as the first one left it when it died: right
     after the answer, or while it waited for it."""
     file, left = tmp_path / "status.json", tmp_path / "left.json"
     definition = workflow(human(), book())
     first = Office(TinyDBEngine(str(file)))
-    save = first.engine._save_checkpoint
+    save = WorkflowEngine._save_checkpoint
 
     def leave() -> None:
         with first.store.transaction():  # not while another thread writes the file
             shutil.copy(file, left)
 
-    async def die(result: Any, path: str) -> None:
-        await save(result, path)
+    async def die(self: WorkflowEngine, result: Any, path: str) -> None:
+        await save(self, result, path)
         if answered and path == "approve":
             leave()
 
@@ -380,8 +382,9 @@ def test_an_approval_survives_a_takeover(tmp_path: Path, answered: bool) -> None
             leave()
         return "yes"
 
-    first.engine._save_checkpoint = die  # type: ignore[method-assign]
-    first.run(definition, answers, run_id="r")
+    with monkeypatch.context() as patch:  # the class: each run has its own engine
+        patch.setattr(WorkflowEngine, "_save_checkpoint", die)
+        first.run(definition, answers, run_id="r")
 
     second = Office(TinyDBEngine(str(left)))
     waiting = [n.node_run_id for n in second.status.get_node_runs("r") if n.status != "succeeded"]
