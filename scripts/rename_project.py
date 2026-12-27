@@ -24,17 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: What has the old name on purpose, whatever the project is called
 KEEP = (
-    r"\.agent-framework\b",  # ~/.agent-framework, the home project
-    r"github\.com/[\w-]+/agent-framework\b",
-    r"repos/[\w-]+/agent-framework\b",
-    # The framework's own MCP server, as saved workflows and settings name it
-    r"(?<=\"server\": \")agent-framework(?=\")",
-    r"(?<=\")agent-framework(?=\": \{)",
-    r"(?<=OWN_MCP_SERVER = \")agent-framework(?=\")",
-    r"(?<=server `)agent-framework(?=`)",
-    r"(?<=server ``)agent-framework(?=``)",
-    r"(?<=switch off `)agent-framework(?=`)",
-    r"\bagent-framework/[a-z_]+",
+    r"(?!)",  # nothing: there are no other users whose data has the old name
 )
 
 #: Where the old name stays: this script, what is history, and what is generated
