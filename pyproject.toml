@@ -74,10 +74,10 @@ dev = [
 tyrocraft = "tyrocraft.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/mn567250/tyrocraft"
-Documentation = "https://github.com/mn567250/tyrocraft/blob/main/README.md"
-Repository = "https://github.com/mn567250/tyrocraft"
-Issues = "https://github.com/mn567250/tyrocraft/issues"
+Homepage = "https://github.com/tyrocraft/tyrocraft"
+Documentation = "https://github.com/tyrocraft/tyrocraft/blob/main/README.md"
+Repository = "https://github.com/tyrocraft/tyrocraft"
+Issues = "https://github.com/tyrocraft/tyrocraft/issues"
 
 [tool.hatch.version]
 path = "tyrocraft/__init__.py"
@@ -89,7 +89,7 @@ content-type = "text/markdown"
 path = "README.md"
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '\]\((?!https?://|#)(?:\./)?([^)]+)\)'
-replacement = '](https://github.com/mn567250/tyrocraft/blob/main/\1)'
+replacement = '](https://github.com/tyrocraft/tyrocraft/blob/main/\1)'
 
 [tool.hatch.build.targets.sdist]
 exclude = ["tyrocraft/tests", "HANDOVER.md", ".github"]

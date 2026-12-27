@@ -4,11 +4,11 @@ Planned work and [smaller ideas](#smaller-ideas), each with its GitHub issue; wh
 
 ## Vision Nodes
 
-Images as input to a workflow step, for example a scanned invoice or a screenshot ([#5](https://github.com/mn567250/tyrocraft/issues/5)). Model discovery already records which models accept images (`vision_understanding`).
+Images as input to a workflow step, for example a scanned invoice or a screenshot ([#5](https://github.com/tyrocraft/tyrocraft/issues/5)). Model discovery already records which models accept images (`vision_understanding`).
 
 ## Data Retrieval Nodes
 
-Data can already be retrieved through [MCP tools](guide/mcp.md#mcp-tools) (for example a database or filesystem MCP server). Native SQL and NoSQL data retrieval nodes for workflow integration ([#1](https://github.com/mn567250/tyrocraft/issues/1)):
+Data can already be retrieved through [MCP tools](guide/mcp.md#mcp-tools) (for example a database or filesystem MCP server). Native SQL and NoSQL data retrieval nodes for workflow integration ([#1](https://github.com/tyrocraft/tyrocraft/issues/1)):
 
 ```python
 # Planned node types
@@ -36,7 +36,7 @@ Data can already be retrieved through [MCP tools](guide/mcp.md#mcp-tools) (for e
 
 ## Python Code Execution Nodes
 
-Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by a sandboxed Python MCP server, with calls approved through `tool_approval_handler`. Secure Python execution in disposable Docker sandboxes ([#2](https://github.com/mn567250/tyrocraft/issues/2)):
+Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by a sandboxed Python MCP server, with calls approved through `tool_approval_handler`. Secure Python execution in disposable Docker sandboxes ([#2](https://github.com/tyrocraft/tyrocraft/issues/2)):
 
 ```python
 # Planned node type
@@ -70,7 +70,7 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 
 ## Smaller ideas
 
-- **Logins and roles for the Studio** ([#10](https://github.com/mn567250/tyrocraft/issues/10)). The [Workflow Studio](guide/studio.md) has no login; a name entered in the browser is recorded with claims, answers and cancels.
-- **Tool calls side by side** ([#7](https://github.com/mn567250/tyrocraft/issues/7)). Those of one model message run one after another. Only for tools without side effects.
-- **Compact input** ([#8](https://github.com/mn567250/tyrocraft/issues/8)). Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
-- **Fewer store writes** ([#9](https://github.com/mn567250/tyrocraft/issues/9)). SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.
+- **Logins and roles for the Studio** ([#10](https://github.com/tyrocraft/tyrocraft/issues/10)). The [Workflow Studio](guide/studio.md) has no login; a name entered in the browser is recorded with claims, answers and cancels.
+- **Tool calls side by side** ([#7](https://github.com/tyrocraft/tyrocraft/issues/7)). Those of one model message run one after another. Only for tools without side effects.
+- **Compact input** ([#8](https://github.com/tyrocraft/tyrocraft/issues/8)). Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
+- **Fewer store writes** ([#9](https://github.com/tyrocraft/tyrocraft/issues/9)). SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.

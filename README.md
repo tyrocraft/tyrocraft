@@ -72,7 +72,7 @@ uv pip install "tyrocraft[openapi]"
 To run the examples or work on Tyrocraft itself, install from a clone:
 
 ```bash
-git clone https://github.com/mn567250/tyrocraft.git
+git clone https://github.com/tyrocraft/tyrocraft.git
 cd tyrocraft
 uv venv
 source .venv/bin/activate
