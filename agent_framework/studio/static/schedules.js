@@ -114,6 +114,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
   const every = select("How often", [["hour", "Every hour"], ["day", "Every day"], ["weekdays", "Weekdays"], ["week", "Every week"], ["custom", "Custom (cron)"]], first.every);
   const day = select("Day of the week", ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, i) => [String(i), name]), first.day);
   const at = el("input", { type: "time", "aria-label": "Time", value: first.time });
+  let lastTime = first.time;
   const minute = el("input", { type: "number", min: "0", max: "59", "aria-label": "Minute of the hour", value: String(Number(first.time.split(":")[1])) });
   const offer = () => {
     day.hidden = every.value !== "week";
@@ -124,6 +125,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
   offer();
   for (const control of [every, day, at, minute]) control.addEventListener("change", () => {
     offer();
+    if (at.value) lastTime = at.value; else at.value = lastTime; // cleared: not another time unasked
     const time = every.value === "hour" ? `0:${Math.min(59, Math.max(0, Number(minute.value) || 0))}` : at.value;
     if (every.value !== "custom") cron.value = lib.cronOf({ every: every.value, time, day: day.value });
     say();
