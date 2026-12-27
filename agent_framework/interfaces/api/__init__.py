@@ -8,6 +8,7 @@ becomes ``{"error", "errors"?, ...details}`` with its status
 """
 
 import logging
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from ...application.context import AppContext
 from ...application.errors import ApplicationError
+from ...core.nosql_engine import store_file
 from . import (
     analytics,
     escalations,
@@ -70,6 +72,9 @@ def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None)
         """Whether the store can be read, for a platform that watches the process."""
         try:
             ctx.run_store().list_collections()
+            file = store_file(ctx.store)
+            if file != ":memory:" and not Path(file).is_file():  # deleted while it is open
+                raise FileNotFoundError(file)
         except Exception as e:  # whatever is wrong with it: a file that is gone, damaged, locked
             logger.warning("The store can't be read: %s", e)
             return JSONResponse({"status": "the store can't be read"}, status_code=503)

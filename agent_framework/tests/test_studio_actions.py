@@ -603,8 +603,15 @@ def test_run_is_above_the_graph_on_a_phone_and_the_menu_works_by_keyboard(
     assert found == [True, 5, True, True]
 
 
-def test_health_is_that_of_the_store(studio: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_is_that_of_the_store(
+    studio: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert studio.get("/health").json() == {"status": "ok"}
+    file = tmp_path / "s.sqlite"
+    file.rename(tmp_path / "elsewhere")
+    assert studio.get("/health").status_code == 503
+    (tmp_path / "elsewhere").rename(file)
+    assert studio.get("/health").status_code == 200
 
     def broken() -> Any:
         raise OSError("disk I/O error in /secret/place")
