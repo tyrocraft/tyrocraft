@@ -5,37 +5,29 @@ This module provides the main workflow orchestration engine.
 
 import asyncio
 import contextvars
-import copy
 import functools
 import inspect
-import itertools
 import logging
-import time
-import uuid
 import warnings
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
-    Awaitable,
     Callable,
     Dict,
     Iterable,
     List,
     Optional,
     Sequence,
-    Set,
     Tuple,
-    TypeVar,
     Union,
 )
 
 from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
-from .assets import AssetCatalog, used_assets
+from .assets import AssetCatalog
 from .availability import (
     Available,
 )
@@ -43,104 +35,47 @@ from .builder_workflows import (
     MAX_BUILDER_WORKFLOWS,
 )
 from .building import WorkflowBuilding
-from .checkpoints import CheckpointStore, Restored, current_path, path_key
-from .data_router import DataRouter
+from .checkpoints import CheckpointStore
 from .dependency_graph import (
-    DependencyGraph,
-    collect_child_node_ids,
     execution_plan,
-    get_child_node_ids,
-    upstream_node_ids,
 )
 from .escalations import EscalationStore
-from .functions import BUILTIN_FUNCTIONS, FunctionError, NodeFunction
+from .functions import BUILTIN_FUNCTIONS, NodeFunction
 from .limits import RunLimits
-from .llm_client import as_sync_client, request_scope
+from .llm_client import as_sync_client
 from .mapping_fields import field_problems, source_schemas
 from .mcp_tools import (
     ApprovalHandler,
     MCPServerConfig,
-    MCPToolManager,
     load_mcp_config,
     resolve_approval_handler,
 )
 from .node_executor import (
     HookFunction,
-    NodeExecutionResult,
-    NodeExecutor,
-    call_hook,
-    timeout_to_seconds,
 )
-from .nodes.base import _STOP_ERRORS, _finished_members
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .resume import Resumption
+from .run import Run, WorkflowExecutionResult
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import (
-    QUEUED,
-    RUNNING,
-    SUSPENDED,
     WorkflowStatusLogger,
-    current_node_run_id,
-    current_run_id,
-    report_status_async,
 )
 from .subworkflows import (
-    ChildRunError,
     check_pins,
-    child_run_id,
     load_workflow_file,
     pinned_config,
     task_node_paths,
 )
 from .workflow_exceptions import (
-    TokenBudgetExhaustedError,
-    WorkflowCancelledError,
     WorkflowError,
-    WorkflowTimeoutError,
     WorkflowValidationError,
-    is_rejection,
-    root_cause,
 )
 from .workflow_validator import WorkflowValidator
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T")
-
-#: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
-CANCEL_POLL_SECONDS = 1.0
-
-
-@dataclass
-class WorkflowExecutionResult:
-    """Result of executing a workflow.
-
-    Attributes:
-        workflow_id: The workflow ID
-        success: Whether execution completed successfully
-        output: The workflow output data
-        error: Error message if execution failed
-        execution_time_ms: Total execution time in milliseconds
-        node_results: Dictionary of individual node results
-        nodes_executed: Number of nodes successfully executed
-        nodes_failed: Number of nodes that failed
-        metadata: Additional execution metadata
-        tags: Workflow tags for categorization and search
-    """
-
-    workflow_id: str
-    success: bool = True
-    output: Dict[str, Any] = field(default_factory=dict)
-    error: Optional[str] = None
-    execution_time_ms: float = 0.0
-    node_results: Dict[str, NodeExecutionResult] = field(default_factory=dict)
-    nodes_executed: int = 0
-    nodes_failed: int = 0
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    tags: List[str] = field(default_factory=list)
 
 
 def _check_argument(valid: bool, name: str, got: Any, expected: str) -> None:
@@ -406,13 +341,8 @@ class WorkflowEngine:
         self._escalations = escalations
         self._recommendations = recommendations
         self._checkpoints = checkpoints
-        self._restored: Dict[str, Restored] = {}
-        # Kept branch decisions of conditionals/switches by path (#306)
-        self._choices: Dict[str, Dict[str, Any]] = {}
-
         self._status_logger = status_logger
         self._memory = memory
-        self._run_id = ""
         if schema_loader is not None and schema_dirs is not None:
             raise ValueError("Pass schema_loader or schema_dirs, not both")
         if prompt_loader is not None and prompt_dirs is not None:
@@ -425,15 +355,10 @@ class WorkflowEngine:
         self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs, assets=assets)
         self._assets = assets
         self._workflows_dir = workflows_dir
-        #: The run and node ID of the workflow node running this engine's run (a child run)
-        self._parent: Optional[Tuple[str, str]] = None
-        #: The runs whose workflow nodes run this one, nearest first
-        self._ancestors: Tuple[str, ...] = ()
+        #: Only on the copy that starts a child run: the runs whose workflow nodes run it,
+        #: nearest first, and the workflow node's ID
+        self._caller: Optional[Tuple[Tuple[str, ...], str]] = None
         self._max_parallel = max_parallel
-        self._node_limit = max_parallel  # of the run, which may set its own
-        #: The running run's event loop (nested parallel groups run on it)
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._scope_token: Optional[contextvars.Token[Any]] = None
         self._default_timeout_seconds = default_timeout_seconds
         self._limits = limits
         self._model_registry_path = model_registry_path
@@ -448,54 +373,13 @@ class WorkflowEngine:
         self._unattended_tools = frozenset(unattended_tools)
         self._builder_workflows = list(dict.fromkeys(builder_workflows))
         self._max_builder_workflows = max_builder_workflows
-        self._mcp_tools: Optional[MCPToolManager] = None
-        # Initialize validators and resolvers
+        # Initialize validators
         self._validator = WorkflowValidator(self._schema_loader)
-        self._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
         self._result_aggregator = ResultAggregator()
-        # Execution state
-        self._current_workflow: Optional[Dict[str, Any]] = None
-        self._dependency_graph: Optional[DependencyGraph] = None
-        self._data_router: Optional[DataRouter] = None
-        self._node_executor: Optional[NodeExecutor] = None
-        self._global_config: Dict[str, Any] = {}
-        self._inherited_constraints: Dict[str, Any] = {}
-        self._hooks: Dict[str, str] = {}
         self._allow_import_hooks = allow_import_hooks
         self._hook_functions: Dict[str, HookFunction] = {}
         self._functions: Dict[str, NodeFunction] = {}
         self._escalation_handlers: Dict[str, HookFunction] = {}
-        # Node IDs that are executed by a parent (group/loop/conditional/switch)
-        # node and must therefore not be scheduled at the top level.
-        self._child_node_ids: Set[str] = set()
-
-    # ------------------------------------------------------------------
-    # Execution state accessors (only valid while a workflow is executing)
-    # ------------------------------------------------------------------
-
-    @property
-    def _graph(self) -> DependencyGraph:
-        if self._dependency_graph is None:
-            raise RuntimeError("No workflow is being executed")
-        return self._dependency_graph
-
-    @property
-    def _router(self) -> DataRouter:
-        if self._data_router is None:
-            raise RuntimeError("No workflow is being executed")
-        return self._data_router
-
-    @property
-    def _executor(self) -> NodeExecutor:
-        if self._node_executor is None:
-            raise RuntimeError("No workflow is being executed")
-        return self._node_executor
-
-    @property
-    def _workflow(self) -> Dict[str, Any]:
-        if self._current_workflow is None:
-            raise RuntimeError("No workflow is being executed")
-        return self._current_workflow
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
@@ -542,7 +426,7 @@ class WorkflowEngine:
             self._validate_tool_servers(workflow_definition)
             self._validate_escalations(workflow_definition)
             self._validate_llm_client(workflow_definition)
-            self._validate_workflow_input(workflow_definition, workflow_input)
+            self._validate_workflow_input(workflow_definition, workflow_input, resolver)
         except WorkflowValidationError as e:
             return list(e.errors)
         return []
@@ -771,350 +655,11 @@ class WorkflowEngine:
             WorkflowTimeoutError: If execution times out
             NodeExecutionError: If a node fails
 
-        An engine can execute several runs at the same time, in threads or tasks: each
-        works on its own copy of the engine, which holds the run's state.
+        An engine can execute several runs at the same time, in threads or tasks: the
+        state of each is in a :class:`~tyrocraft.core.run.Run` of its own.
         """
-        return await self._for_run()._execute_here(
-            workflow_definition, workflow_input, timeout_seconds, run_id, available
-        )
-
-    def _for_run(self) -> "WorkflowEngine":
-        """A copy of the engine with its configuration, for the state of one run."""
-        run = copy.copy(self)
-        run._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
-        run._restored, run._choices = {}, {}
-        # A parent run's: a child that fails before it has its own must not touch them
-        run._scope_token, run._mcp_tools, run._node_executor = None, None, None
-        return run
-
-    async def _execute_here(
-        self,
-        workflow_definition: Dict[str, Any],
-        workflow_input: Dict[str, Any],
-        timeout_seconds: Optional[float],
-        run_id: Optional[str],
-        available: Optional[Available],
-    ) -> WorkflowExecutionResult:
-        """:meth:`execute_async` on this engine, the run's own."""
-        run_id = run_id or uuid.uuid4().hex
-        self._run_id = run_id
-        run_token = current_run_id.set(run_id)
-        self._loop = asyncio.get_running_loop()
-        try:
-            return await self._execute_run(
-                run_id, workflow_definition, workflow_input, timeout_seconds, available
-            )
-        finally:
-            current_run_id.reset(run_token)
-            self._loop = None
-
-    async def _execute_run(
-        self,
-        run_id: str,
-        workflow_definition: Dict[str, Any],
-        workflow_input: Dict[str, Any],
-        timeout_seconds: Optional[float],
-        available: Optional[Available] = None,
-    ) -> WorkflowExecutionResult:
-        """execute() for one run, with its status recorded."""
-        status = self._status_logger
-        capture = bool(status and status.capture_payloads)
-        if status:
-            # Only a child run passes its parent (status loggers may predate it)
-            parent = {"parent": self._parent} if self._parent else {}
-            await report_status_async(
-                status.workflow_started, run_id, workflow_definition, **parent
-            )
-            if status.record_assets:
-                await report_status_async(self._record_assets, status, run_id, workflow_definition)
-            if capture:
-                await report_status_async(status.record_payload, run_id, "input", workflow_input)
-        if self._checkpoints is not None:
-            start = await report_status_async(self._checkpoints.start, run_id)
-            if start and start.get("finished"):  # executed again after it ended: start over
-                await report_status_async(self._checkpoints.clear, run_id)
-        try:
-            result = await self._execute(
-                workflow_definition, workflow_input, timeout_seconds, available
-            )
-        except BaseException as e:
-            if status:
-                cancelled = isinstance(e, asyncio.CancelledError)
-                await report_status_async(
-                    status.workflow_finished,
-                    run_id,
-                    success=False,
-                    error="Cancelled: the run's task was cancelled"
-                    if cancelled
-                    else f"{type(e).__name__}: {e}",
-                    cancelled=cancelled,
-                )
-            if not isinstance(e, asyncio.CancelledError):
-                # A cancelled task (e.g. its worker lost the job) may resume elsewhere
-                await self._finish_checkpoints(run_id, success=False)
-            raise
-        result.metadata["run_id"] = run_id
-        # The run has ended, whatever happens to its task: half recorded, it would run again
-        end = asyncio.ensure_future(self._record_end(run_id, workflow_definition, result, capture))
-        try:
-            await asyncio.shield(end)
-        except asyncio.CancelledError:
-            await end
-            raise
-        return result
-
-    async def _record_end(
-        self,
-        run_id: str,
-        workflow_definition: Dict[str, Any],
-        result: WorkflowExecutionResult,
-        capture: bool,
-    ) -> None:
-        """Record the output and the end of a run, then let go of its checkpoints."""
-        status = self._status_logger
-        if status:
-            if capture:
-                await report_status_async(status.record_payload, run_id, "output", result.output)
-            await report_status_async(
-                status.workflow_finished,
-                run_id,
-                success=result.success,
-                error=result.error,
-                nodes_executed=result.nodes_executed,
-                nodes_failed=result.nodes_failed,
-                cancelled=bool(result.metadata.get("cancelled")),
-            )
-        await self._finish_checkpoints(run_id, result.success)
-        if not status:
-            return
-        if (
-            self._recommendations is not False
-            and self._escalations is not None
-            and not isinstance(self._llm_client, DryRunClient)
-        ):
-            from .recommendations import refresh_recommendations  # only if switched on
-
-            options = (
-                dict(self._recommendations) if isinstance(self._recommendations, Mapping) else {}
-            )
-            await report_status_async(
-                refresh_recommendations,
-                status,
-                workflow_definition.get("workflow_id", "unknown"),
-                definition=workflow_definition,
-                **options,
-            )
-
-    def _record_assets(
-        self, status: WorkflowStatusLogger, run_id: str, workflow_definition: Dict[str, Any]
-    ) -> None:
-        """Record the workflow, schema and prompt versions the run uses."""
-        used = used_assets(
-            workflow_definition, self._schema_loader.assets, self._prompt_loader.assets
-        )
-        status.assets_used(run_id, used)
-
-    async def _execute(
-        self,
-        workflow_definition: Dict[str, Any],
-        workflow_input: Dict[str, Any],
-        timeout_seconds: Optional[float] = None,
-        available: Optional[Available] = None,
-    ) -> WorkflowExecutionResult:
-        """Execute a workflow (see execute); failures are returned as a result."""
-        start_time = time.time()
-        workflow_id = workflow_definition.get("workflow_id", "unknown")
-
-        # Determine timeout: parameter > override > global_config > default
-        timeout = (
-            timeout_seconds
-            if timeout_seconds is not None
-            else self._limits.timeout_override_seconds
-        )
-        if timeout is None:
-            global_config = workflow_definition.get("global_config", {})
-            workflow_timeout_config = global_config.get("workflow_timeout", {})
-            if isinstance(workflow_timeout_config, dict):
-                timeout = workflow_timeout_config.get("timeout_seconds") or timeout_to_seconds(
-                    workflow_timeout_config
-                )
-            if timeout is None:
-                timeout = self._default_timeout_seconds
-
-        try:
-            # Step 1: Validate workflow definition
-            self._validate_workflow(workflow_definition)
-            self._validate_tool_servers(workflow_definition)
-            self._validate_escalations(workflow_definition)
-            if workflow_errors := self._workflow_node_errors(workflow_definition):
-                raise WorkflowValidationError(workflow_errors, workflow_id)
-            self._validate_llm_client(workflow_definition)
-            # The models and tools the run chooses from, kept with it (x-available)
-            self._schema_resolver.available = await self._builder.run_available(
-                workflow_definition, available
-            )
-            # Step 2: Validate workflow input
-            typed_input = self._validate_workflow_input(workflow_definition, workflow_input)
-            # Step 3: Initialize execution context
-            self._initialize_execution(workflow_definition, typed_input)
-            resumes = await self._restore_checkpoints()
-            self._executor.set_workflow_deadline(timeout, start_time)
-
-            # Call on_start hook (once per run: not again when it resumes)
-            if not resumes:
-                await self._call_hook(
-                    "on_start",
-                    {
-                        "workflow_id": workflow_id,
-                        "workflow_input": typed_input,
-                        "timestamp": time.time(),
-                    },
-                )
-                # As given: a resumed run converts it again and compares it with this one
-                await self._mark_started(workflow_definition, workflow_input)
-
-            # Step 4: Execute nodes based on strategy
-            strategy = workflow_definition.get("execution_strategy", "sequential")
-            node_results = await self._watching_cancel_requests(
-                self._execute_with_strategy(strategy, timeout, start_time)
-            )
-            # Step 5: Build workflow output
-            output = self._build_workflow_output(workflow_definition)
-            elapsed_ms = (time.time() - start_time) * 1000
-
-            # Extract metadata and tags from workflow definition
-            workflow_metadata = workflow_definition.get("metadata", {})
-            workflow_tags = workflow_definition.get("tags", [])
-
-            # Merge workflow metadata with execution metadata
-            combined_metadata = {
-                **workflow_metadata,
-                "execution_strategy": strategy,
-                "total_nodes": len(node_results),
-            }
-            self._apply_intermediate_output_policy(node_results, combined_metadata)
-
-            # The workflow fails if any node failed that may not fail gracefully,
-            # or if a node was not started because the token budget was used up
-            budget_error = self._executor.token_budget_error
-            if self._executor.token_budget is not None:
-                combined_metadata["tokens_used"] = self._executor.tokens_used
-            if budget_error:
-                combined_metadata["token_budget_exhausted"] = True
-            critical_failures = [
-                r
-                for r in node_results.values()
-                if not r.success
-                and not r.metadata.get("can_fail_gracefully", False)
-                and not r.metadata.get("token_budget_exhausted")
-            ]
-            errors = [str(budget_error)] if budget_error else []
-            errors += [f"Node '{r.node_id}' failed: {r.error}" for r in critical_failures]
-            error = "; ".join(errors) or None
-
-            result = WorkflowExecutionResult(
-                workflow_id=workflow_id,
-                success=error is None,
-                error=error,
-                output=output,
-                execution_time_ms=elapsed_ms,
-                node_results=node_results,
-                nodes_executed=len([r for r in node_results.values() if r.success]),
-                nodes_failed=len([r for r in node_results.values() if not r.success]),
-                metadata=combined_metadata,
-                tags=workflow_tags,
-            )
-
-            if error:
-                await self._call_hook(
-                    "on_error",
-                    {
-                        "workflow_id": workflow_id,
-                        "error": error,
-                        "error_type": (
-                            "TokenBudgetExhaustedError" if budget_error else "NodeExecutionError"
-                        ),
-                        "execution_time_ms": elapsed_ms,
-                        "timestamp": time.time(),
-                    },
-                )
-                return result
-
-            # Call on_complete hook
-            await self._call_hook(
-                "on_complete",
-                {
-                    "workflow_id": workflow_id,
-                    "result": output,
-                    "execution_time_ms": elapsed_ms,
-                    "nodes_executed": result.nodes_executed,
-                    "nodes_failed": result.nodes_failed,
-                    "timestamp": time.time(),
-                },
-            )
-
-            return result
-        except WorkflowError as e:
-            elapsed_ms = (time.time() - start_time) * 1000
-
-            # Call on_error hook
-            await self._call_hook(
-                "on_error",
-                {
-                    "workflow_id": workflow_id,
-                    "error": str(e),
-                    "error_type": type(e).__name__,
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                },
-            )
-
-            # Extract metadata and tags from workflow definition
-            workflow_metadata = dict(workflow_definition.get("metadata", {}))
-            workflow_tags = workflow_definition.get("tags", [])
-            if isinstance(e, WorkflowCancelledError):
-                workflow_metadata["cancelled"] = True
-
-            return WorkflowExecutionResult(
-                workflow_id=workflow_id,
-                success=False,
-                error=str(e),
-                execution_time_ms=elapsed_ms,
-                metadata=workflow_metadata,
-                tags=workflow_tags,
-            )
-        except Exception as e:
-            elapsed_ms = (time.time() - start_time) * 1000
-
-            # Call on_error hook
-            await self._call_hook(
-                "on_error",
-                {
-                    "workflow_id": workflow_id,
-                    "error": str(e),
-                    "error_type": type(e).__name__,
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                },
-            )
-
-            # Extract metadata and tags from workflow definition
-            workflow_metadata = workflow_definition.get("metadata", {})
-            workflow_tags = workflow_definition.get("tags", [])
-
-            return WorkflowExecutionResult(
-                workflow_id=workflow_id,
-                success=False,
-                error=f"Unexpected error: {e}",
-                execution_time_ms=elapsed_ms,
-                metadata=workflow_metadata,
-                tags=workflow_tags,
-            )
-        finally:
-            # Clean up execution state
-            if self._mcp_tools is not None:
-                await self._mcp_tools.aclose()
-            self._cleanup_execution()
+        run = Run(self, workflow_definition, run_id)
+        return await run.execute(workflow_input, timeout_seconds, available)
 
     def _validate_workflow(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate the workflow definition before it runs.
@@ -1280,19 +825,23 @@ class WorkflowEngine:
             )
 
     def _validate_workflow_input(
-        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
+        self,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        resolver: SchemaResolver,
     ) -> Dict[str, Any]:
         """Validate the workflow input against the input schema.
 
         Args:
             workflow_definition: The workflow definition
             workflow_input: The workflow input data (not modified)
+            resolver: Resolves the input schema
         Returns:
             The input for the nodes: with ``validation.coerce_types`` a converted copy
         Raises:
             WorkflowValidationError: If input validation fails
         """
-        workflow_schemas = self._schema_resolver.resolve_workflow_schemas(workflow_definition)
+        workflow_schemas = resolver.resolve_workflow_schemas(workflow_definition)
         input_schema = workflow_schemas.get("input_schema")
         if input_schema:
             input_settings = workflow_definition["workflow_input"].get("validation") or {}
@@ -1306,462 +855,6 @@ class WorkflowEngine:
                 )
         return workflow_input
 
-    async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if the workflow has it (see call_hook)."""
-        if ref := self._hooks.get(hook_name):
-            functions, allow_import = self._hook_functions, self._allow_import_hooks
-            await call_hook(hook_name, ref, functions, allow_import, context, logger)
-
-    def _initialize_execution(
-        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
-        """Initialize the execution context.
-
-        Creates the dependency graph, data router, and node executor.
-
-        Args:
-            workflow_definition: The workflow definition
-            workflow_input: The workflow input data
-        """
-        workflow_id = workflow_definition.get("workflow_id", "unknown")
-        # Extract and store global configuration
-        self._global_config = workflow_definition.get("global_config", {})
-
-        # Extract and store inherited constraints
-        self._inherited_constraints = workflow_definition.get("inherited_constraints", {})
-
-        # Extract and store lifecycle hooks
-        self._hooks = workflow_definition.get("hooks", {})
-
-        # For this run only: a child run's workflow doesn't inherit it
-        self._node_limit = self._global_config.get("max_parallel_nodes", self._max_parallel)
-
-        # Store current workflow
-        self._current_workflow = workflow_definition
-        # Build dependency graph
-        self._dependency_graph = DependencyGraph(workflow_definition)
-        self._child_node_ids = collect_child_node_ids(workflow_definition)
-        # Initialize data router
-        self._data_router = DataRouter(
-            workflow_input, workflow_id, available=self._schema_resolver.available
-        )
-        # MCP connections of this run: opened on first use, closed at the end
-        # (on the run's event loop, where the nodes await the tools)
-        self._mcp_tools = (
-            MCPToolManager(self._mcp_servers, loop=asyncio.get_running_loop())
-            if self._mcp_servers
-            else None
-        )
-        # Initialize node executor
-        self._node_executor = NodeExecutor(
-            schema_resolver=self._schema_resolver,
-            llm_client=self._llm_client,
-            data_router=self._data_router,
-            result_aggregator=self._result_aggregator,
-            workflow_id=workflow_id,
-            global_config=self._global_config,
-            inherited_constraints=self._inherited_constraints,
-            hooks=self._hooks,
-            hook_functions=self._hook_functions,
-            escalation_handlers=self._escalation_handlers,
-            allow_import_hooks=self._allow_import_hooks,
-            model_registry_path=self._model_registry_path,
-            status_logger=self._status_logger,
-            run_id=self._run_id,
-            mcp_tools=self._mcp_tools,
-            tool_approval_handler=self._tool_approval_handler,
-            default_model=self._default_model,
-            model_endpoints=self._model_endpoints,
-            memory=self._memory,
-            workflow_version=workflow_definition.get("version"),
-            escalations=self._escalations,
-            functions=self._functions,
-            ancestors=self._ancestors,
-            limits=self._limits,
-            unattended_tools=self._unattended_tools,
-            definition=workflow_definition,
-            resumed_runs=self._resumed_runs,
-        )
-        # Set up callbacks for group/conditional execution
-        self._executor.set_group_executor(self._execute_group)
-        self._executor.set_node_executor_callback(self._execute_single_node)
-        self._executor.set_branch_runner(self._run_branch)
-        self._executor.set_workflow_runner(self._run_workflow)
-        self._executor.set_upstream_resolver(self._upstream_nodes)
-        self._executor.set_retry_callback(self._set_attempt_aside)
-        # The run's LLM requests and tool calls wait in the executor's scope
-        self._scope_token = request_scope.set(self._executor.requests)
-
-    def _upstream_nodes(self, node_id: str) -> List[str]:
-        """The nodes upstream of a node, nearest first (see ``upstream_node_ids``)."""
-        assert self._current_workflow is not None
-        return upstream_node_ids(self._current_workflow.get("nodes", []), node_id)
-
-    def _resumed_runs(self) -> List[str]:
-        """The runs this one resumes, the latest first."""
-        found: List[str] = []
-        checkpoints, run_id = self._checkpoints, self._run_id
-        while checkpoints and (resumes := checkpoints.resumes(run_id)):
-            run_id = resumes["resumed_from"]
-            found.append(run_id)
-        return found
-
-    def _cleanup_execution(self) -> None:
-        """Clean up execution state."""
-        if self._scope_token is not None:
-            request_scope.reset(self._scope_token)
-            self._scope_token = None
-        if self._mcp_tools is not None:
-            self._mcp_tools.close()
-            self._mcp_tools = None
-        self._current_workflow = None
-        self._dependency_graph = None
-        self._data_router = None
-        self._node_executor = None
-        self._global_config = {}
-        self._inherited_constraints = {}
-        self._hooks = {}
-        self._child_node_ids = set()
-        self._restored = {}
-        self._choices = {}
-        self._schema_resolver.available = None
-
-    def _is_graceful_failure(self, node_id: str) -> bool:
-        """Whether a failure of this node may be tolerated (orchestration hint).
-
-        Args:
-            node_id: The node ID
-        Returns:
-            True if the node's orchestration_hints set can_fail_gracefully and not
-            critical_for_success (which overrides it)
-        """
-        hints = self._graph.get_node(node_id).get("orchestration_hints", {})
-        return bool(hints.get("can_fail_gracefully")) and not hints.get("critical_for_success")
-
-    def _check_timeout(
-        self, timeout: float, start_time: float, current_node: Optional[str] = None
-    ) -> None:
-        """Raise WorkflowTimeoutError if the workflow exceeded its time budget.
-
-        Args:
-            timeout: Timeout in seconds
-            start_time: Execution start time
-            current_node: Node being executed (for the error message)
-        Raises:
-            WorkflowTimeoutError: If the timeout was exceeded
-        """
-        # The run's clock, which stands still while people are asked
-        now = self._node_executor.clock.now() if self._node_executor is not None else time.time()
-        if now - start_time > timeout:
-            raise WorkflowTimeoutError(
-                timeout_seconds=timeout,
-                current_node=current_node,
-                workflow_id=self._workflow.get("workflow_id"),
-            )
-
-    def _token_budget_exhausted(self, node_id: str) -> bool:
-        """Whether the token budget is used up, so that node_id and later nodes must not start."""
-        try:
-            self._executor.check_token_budget(node_id)
-        except TokenBudgetExhaustedError:
-            return True
-        return False
-
-    async def _execute_with_strategy(
-        self, strategy: str, time_limit: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
-        """Execute nodes according to the specified strategy.
-
-        Args:
-            strategy: Execution strategy name
-            time_limit: Timeout in seconds
-            start_time: Execution start time
-        Returns:
-            Dictionary of node results
-        Raises:
-            WorkflowTimeoutError: If execution times out
-        """
-        if strategy == "sequential":
-            return await self._execute_sequential(time_limit, start_time)
-        elif strategy == "parallel":
-            return await self._execute_parallel(time_limit, start_time)
-        elif strategy == "dag":
-            return await self._execute_dag(time_limit, start_time)
-        elif strategy == "single_task":
-            return await self._execute_single_task(time_limit, start_time)
-        else:
-            # Default to DAG execution
-            return await self._execute_dag(time_limit, start_time)
-
-    async def _execute_sequential(
-        self, time_limit: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
-        """Execute nodes sequentially in dependency order.
-
-        Args:
-            time_limit: Timeout in seconds
-            start_time: Execution start time
-        Returns:
-            Dictionary of node results
-        """
-        results: Dict[str, NodeExecutionResult] = {}
-        for node_id in self._graph.get_execution_order():
-            # Child nodes are executed by their container node
-            if node_id in self._child_node_ids:
-                continue
-            self._check_timeout(time_limit, start_time, current_node=node_id)
-            if self._token_budget_exhausted(node_id):
-                break
-            # Execute node
-            result = await self._run_top_level_node(node_id)
-            results[node_id] = result
-            self._check_timeout(time_limit, start_time, current_node=node_id)
-            # Store output for downstream nodes
-            if result.success:
-                self._router.store_output(node_id, result.output)
-            elif not result.metadata["can_fail_gracefully"]:
-                # Stop execution for critical nodes
-                break
-            # Otherwise continue with next node
-        return results
-
-    async def _execute_parallel(
-        self, time_limit: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
-        """Execute nodes in parallel, each as soon as the nodes it waits for are done.
-
-        When more nodes are ready than ``max_parallel`` allows, those with the longest
-        chain of nodes after them start first (:meth:`_by_remaining_chain`).
-
-        Args:
-            time_limit: Timeout in seconds
-            start_time: Execution start time
-        Returns:
-            Dictionary of node results
-        """
-        results: Dict[str, NodeExecutionResult] = {}
-        graph = self._graph.scheduling_graph()  # children run via their container
-        chains = graph.get_remaining_chains()
-        tasks: Dict[asyncio.Task[NodeExecutionResult], str] = {}  # in flight, as started
-        started: Set[str] = set()
-        starting = True  # False: in-flight nodes finish, nothing new starts
-
-        try:
-            while True:
-                self._check_timeout(time_limit, start_time)
-                ready_nodes = [
-                    node_id
-                    for node_id in graph.get_ready_nodes(set(results))
-                    if starting and node_id not in started
-                ]
-                if ready_nodes and self._token_budget_exhausted(ready_nodes[0]):
-                    starting, ready_nodes = False, []
-                free = self._node_limit - len(tasks)
-                for node_id in self._by_remaining_chain(ready_nodes, chains)[:free]:
-                    started.add(node_id)
-                    tasks[asyncio.create_task(self._run_top_level_node(node_id))] = node_id
-                if not tasks:
-                    return results  # No more nodes to execute
-
-                finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in [task for task in tasks if task in finished]:
-                    node_id = tasks.pop(task)
-                    done = results[node_id] = task.result()
-                    if done.success:
-                        self._router.store_output(node_id, done.output)
-                    elif not done.metadata["can_fail_gracefully"]:
-                        # Let in-flight nodes finish, but schedule nothing new
-                        starting = False
-        except asyncio.CancelledError:
-            for task in tasks:
-                task.cancel()
-            # They still use the run's state, which the caller clears
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        except BaseException:
-            # In-flight nodes finish before the error propagates
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-
-    async def _execute_dag(
-        self, time_limit: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
-        """Execute nodes respecting the dependency DAG.
-
-        Similar to parallel execution but respects dependencies.
-
-        Args:
-            time_limit: Timeout in seconds
-            start_time: Execution start time
-        Returns:
-            Dictionary of node results
-        """
-        return await self._execute_parallel(time_limit, start_time)
-
-    async def _execute_single_task(
-        self, time_limit: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
-        """Execute a single task node.
-
-        Used for workflows with only one top-level node (the validator rejects more).
-
-        Args:
-            time_limit: Timeout in seconds
-            start_time: Execution start time
-        Returns:
-            Dictionary with single node result
-        """
-        nodes = [
-            node_id
-            for node_id in self._graph.get_execution_order()
-            if node_id not in self._child_node_ids
-        ]
-        if not nodes:
-            return {}
-        node_id = nodes[0]
-        result = await self._run_top_level_node(node_id)
-        self._check_timeout(time_limit, start_time, current_node=node_id)
-        if result.success:
-            self._router.store_output(node_id, result.output)
-        return {node_id: result}
-
-    async def _run_top_level_node(self, node_id: str) -> NodeExecutionResult:
-        """Run a top-level node, or restore it from its checkpoint.
-
-        A node restored from a checkpoint (:meth:`_restore_checkpoints`) is not
-        executed again; any other node is (:meth:`_execute_top_level_node_async`)
-        and its result checkpointed.
-        """
-        return await self._checkpointed(node_id, self._execute_top_level_node_async)
-
-    async def _run_child_node(self, node_id: str) -> NodeExecutionResult:
-        """Run a member of a group or loop body, or restore it from its checkpoint
-        (keyed by its path: a container's children are checkpointed too, #294)."""
-        return await self._checkpointed(node_id, self._execute_member)
-
-    async def _run_branch(
-        self, decide: Callable[[], Dict[str, Any]]
-    ) -> Tuple[Dict[str, Any], Optional[NodeExecutionResult]]:
-        """Choose the branch of the conditional or switch now running (``decide``)
-        and run it, checkpointed under the container's path plus its node ID.
-
-        The decision is kept before the branch runs: a resumed container takes it
-        instead of deciding again (#306).
-        """
-        key = path_key(current_path.get())
-        decision = self._choices.pop(key, None)
-        if decision is None:
-            decision = decide()
-            if decision["branch"] and self._checkpoints is not None:
-                await report_status_async(
-                    self._checkpoints.save_choice, self._run_id, key, decision
-                )
-        if not decision["branch"]:
-            return decision, None
-        return decision, await self._checkpointed(
-            decision["branch"], self._execute_single_node_by_id
-        )
-
-    async def _checkpointed(
-        self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]
-    ) -> NodeExecutionResult:
-        """Restore the node at the current path plus ``node_id`` from its checkpoint,
-        or execute it (nested nodes see that path) and checkpoint its result."""
-        path = (*current_path.get(), node_id)
-        key = path_key(path)
-        restored = self._restored.pop(key, None)
-        if restored is not None:
-            result, outputs = restored
-            for output_node_id, output in outputs.items():
-                self._router.store_output(output_node_id, output)
-            return result
-        token = current_path.set(path)
-        try:
-            result = await execute(node_id)
-        finally:
-            current_path.reset(token)
-        await self._save_checkpoint(result, key)
-        return result
-
-    # ------------------------------------------------------------ workflow nodes
-
-    async def _run_workflow(
-        self, node_id: str, config: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> Tuple[Dict[str, Any], str]:
-        """Run a workflow node's workflow as a child run (see
-        :mod:`~tyrocraft.core.subworkflows`).
-
-        The child runs on a copy of this engine, with its own run state and
-        status record; this run's clock stops meanwhile (the child keeps its
-        own timeout). While it waits for a person, this run is suspended too.
-
-        Returns:
-            The child run's output and its run ID
-        Raises:
-            ChildRunError: The child run failed (or couldn't start)
-        """
-        file = str(config.get("workflow"))
-        definition = await asyncio.to_thread(self._load_workflow, config, True)
-        path = path_key(current_path.get()) or node_id
-        run_id = await asyncio.to_thread(self._child_run_id, path)
-        await report_status_async(self._resume_child_run, run_id, path, definition, workflow_input)
-        status = self._status_logger
-        node_run_id = current_node_run_id.get()
-        if status is not None and node_run_id:
-            await report_status_async(status.node_child_run, node_run_id, run_id)
-        child = self._for_run()
-        child._parent = (self._run_id, node_id)
-        child._ancestors = (self._run_id, *self._ancestors)
-        run = child.execute_async(
-            definition, workflow_input, run_id=run_id, available=self._schema_resolver.available
-        )
-        try:
-            with self._executor.clock.paused():
-                # A fresh context: the child's nodes are not nested in this node
-                result = await asyncio.create_task(run, context=contextvars.Context())
-        except WorkflowError as e:
-            raise ChildRunError(f"Workflow '{file}' (run {run_id}) failed: {e}", run_id) from e
-        finally:
-            await self._executor.resume_if_idle((self._run_id, *self._ancestors))
-        if not result.success:
-            raise ChildRunError(
-                f"Workflow '{file}' (run {run_id}) failed: {result.error}",
-                run_id,
-                result.output,
-                rejected=any(
-                    r.metadata.get("rejected") and not r.metadata["can_fail_gracefully"]
-                    for r in result.node_results.values()
-                ),
-            )
-        return result.output, run_id
-
-    def _child_run_id(self, path: str) -> str:
-        """The run ID for the workflow node at ``path``: derived from this run's, so a
-        resumed run resumes its child run; the next one if that run already finished
-        (e.g. the node is retried)."""
-        for attempt in itertools.count(1):
-            run_id = child_run_id(self._run_id, path, attempt)
-            status = self._status_logger
-            record = status.get_run(run_id, include_nodes=False) if status is not None else None
-            if record is None or record.status in (QUEUED, RUNNING, SUSPENDED):
-                break
-        return run_id
-
-    def _resume_child_run(
-        self, run_id: str, path: str, definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
-        """If this run resumes another one, let the child run of the workflow node at
-        ``path`` resume the one that got furthest there with the same input, as
-        :mod:`~tyrocraft.core.resume` plans it."""
-        checkpoints = self._checkpoints
-        if checkpoints is None or checkpoints.started(run_id) or checkpoints.resumes(run_id):
-            return
-        resumption = self.resumption(checkpoints, self._status_logger)
-        child = resumption.child_to_resume(self._run_id, path, definition, workflow_input)
-        if child is not None:
-            plan = resumption.plan(child, definition)
-            checkpoints.resume(child, run_id, plan.docs, plan.fresh, plan.repeated[child])
-
     def resumption(
         self, checkpoints: CheckpointStore, status: Optional[WorkflowStatusLogger]
     ) -> Resumption:
@@ -1773,351 +866,6 @@ class WorkflowEngine:
             self._schema_loader.assets,
             self._prompt_loader.assets,
         )
-
-    # ------------------------------------------------------------ checkpoints
-
-    async def _restore_checkpoints(self) -> bool:
-        """Load the run's checkpoints (none unless it is executing again) and count
-        on from their token count; whether the run resumes (it had started)."""
-        checkpoints = self._checkpoints
-        if checkpoints is None:
-            return False
-        self._restored = await report_status_async(checkpoints.load, self._run_id) or {}
-        self._choices = await report_status_async(checkpoints.choices, self._run_id) or {}
-        tokens = await report_status_async(checkpoints.tokens_used, self._run_id)
-        self._executor.count_tokens(tokens or 0)
-        resumes = bool(await report_status_async(checkpoints.started, self._run_id))
-        if resumes:
-            logger.info(
-                "Run %s resumes: %d finished node(s) restored from checkpoints",
-                self._run_id,
-                len(self._restored),
-            )
-        return resumes
-
-    async def _mark_started(
-        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
-        """Checkpoint that the run started (its on_start hooks ran) and what it runs."""
-        if self._checkpoints is not None:
-            await report_status_async(
-                self._checkpoints.mark_started, self._run_id, workflow_definition, workflow_input
-            )
-
-    async def _set_attempt_aside(self, node: Dict[str, Any]) -> None:
-        """Before a container is retried: it runs its children again, so what its failed
-        attempt checkpointed is no longer the run's state (a parallel group keeps the
-        members that finished, see :meth:`_run_parallel_group`)."""
-        children = get_child_node_ids(node)
-        if self._checkpoints is None or not children:
-            return
-        path = path_key(current_path.get())
-        paths = [path]
-        if node.get("node_type") == "group" and node.get("group_execution") == "parallel":
-            finished = _finished_members.get() or {}
-            paths = [f"{path}/{child}" for child in children if child not in finished]
-        for path in paths:
-            for restored in (self._restored, self._choices):
-                for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
-                    del restored[key]
-            await report_status_async(self._checkpoints.new_attempt, self._run_id, path)
-
-    async def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
-        """Checkpoint a finished node under its path: its result and the outputs it
-        stored in the data router (its own and its child nodes')."""
-        if self._checkpoints is None:
-            return
-        node_ids = {result.node_id} | self._graph.get_contained_node_ids(result.node_id)
-        outputs = {
-            node_id: output
-            for node_id, output in self._router.node_outputs.items()
-            if node_id in node_ids
-        }
-        if result.success:
-            outputs[result.node_id] = result.output
-        await report_status_async(
-            self._checkpoints.save, self._run_id, result, outputs, self._executor.tokens_used, path
-        )
-
-    async def _finish_checkpoints(self, run_id: str, success: bool) -> None:
-        """Delete the checkpoints of a finished run (kept for a run that resumes it
-        unless it succeeded), and cancel the escalations kept for its resumed nodes
-        that they didn't ask again."""
-        if self._checkpoints is not None:
-            finish = self._checkpoints.clear if success else self._checkpoints.finish
-            await report_status_async(finish, run_id)
-            if self._escalations is not None:
-                await report_status_async(self._escalations.drop_resumable, run_id)
-
-    async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
-        """Run _execute_top_level_node (in this task).
-
-        If the awaiting task is cancelled, the run is cancelled: the node's
-        in-flight LLM requests, tool calls and waits are cancelled with it, and
-        nodes that start from then on raise WorkflowCancelledError.
-        """
-        try:
-            return await self._execute_top_level_node(node_id)
-        except asyncio.CancelledError:
-            self._executor.cancel("task cancelled", stop_nodes=False)
-            raise
-
-    async def _watching_cancel_requests(self, work: Awaitable[T]) -> T:
-        """Await ``work`` while checking for a cancel request of the run every
-        ``CANCEL_POLL_SECONDS``; one cancels the executor (``NodeExecutor.cancel``),
-        which aborts in-flight requests: their nodes raise WorkflowCancelledError."""
-        escalations, executor, run_id = self._escalations, self._executor, self._run_id
-        if escalations is None:
-            return await work
-
-        async def watch() -> None:
-            while executor.cancelled_by is None:
-                await asyncio.sleep(CANCEL_POLL_SECONDS)
-                cancelled_by = await report_status_async(escalations.cancel_requested, run_id)
-                if cancelled_by is not None:
-                    executor.cancel(cancelled_by)
-
-        watcher = asyncio.create_task(watch())
-        try:
-            return await work
-        finally:
-            watcher.cancel()
-
-    async def _execute_top_level_node(self, node_id: str) -> NodeExecutionResult:
-        """Execute a top-level node and turn node failures into failed results.
-
-        A node whose error handling is exhausted raises NodeExecutionError. At the
-        top level that must not abort the whole workflow: the failure is recorded
-        as a result so that orchestration hints (can_fail_gracefully) can decide
-        whether execution continues.
-
-        Args:
-            node_id: The node ID
-        Returns:
-            NodeExecutionResult (failed if the node raised); its metadata always
-            contains "can_fail_gracefully"
-        """
-        try:
-            result = await self._execute_single_node_by_id(node_id)
-        except (WorkflowTimeoutError, WorkflowValidationError, WorkflowCancelledError):
-            raise
-        except TokenBudgetExhaustedError as e:
-            # Raised by a task node inside this (container) node: it did not finish
-            result = NodeExecutionResult(
-                node_id=node_id,
-                node_type=self._graph.get_node_type(node_id),
-                success=False,
-                error=str(e),
-                metadata={"token_budget_exhausted": True},
-            )
-        except Exception as e:
-            result = self._failed_result(node_id, e)
-        result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
-        return result
-
-    def _failed_result(self, node_id: str, error: Exception) -> NodeExecutionResult:
-        """The failed result of a node that raised ``error``."""
-        cause = root_cause(error)
-        return NodeExecutionResult(
-            node_id=node_id,
-            node_type=self._graph.get_node_type(node_id),
-            success=False,
-            error=str(error),
-            # A function's or child run's failure may keep an output to inspect
-            output=(
-                (cause.output or {}) if isinstance(cause, (FunctionError, ChildRunError)) else {}
-            ),
-            # Tells a workflow node that this run (its child) must not be retried
-            metadata={"rejected": True} if is_rejection(error) else {},
-        )
-
-    async def _execute_member(self, node_id: str) -> NodeExecutionResult:
-        """Execute a member of a group or loop body. As at the top level, the failure of
-        one that may fail gracefully is a failed result; any other is raised."""
-        try:
-            return await self._execute_single_node_by_id(node_id)
-        except (*_STOP_ERRORS, WorkflowValidationError):
-            raise
-        except Exception as e:
-            if not self._is_graceful_failure(node_id):
-                raise
-            logger.warning("Node '%s' failed, its container goes on without it: %s", node_id, e)
-            result = self._failed_result(node_id, e)
-            result.metadata["can_fail_gracefully"] = True
-            return result
-
-    async def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
-        """Execute a single node by its ID.
-
-        Args:
-            node_id: The node ID
-        Returns:
-            NodeExecutionResult
-        """
-        node = self._graph.get_node(node_id)
-        return await self._executor.execute_node_async(node)
-
-    async def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-        """Execute a single node definition.
-
-        Used as callback for conditional/loop nodes.
-
-        Args:
-            node: Node definition or node reference
-        Returns:
-            NodeExecutionResult
-        """
-        if "node_id" in node and len(node) == 1:
-            # This is a reference, look up the actual node
-            return await self._execute_single_node_by_id(node["node_id"])
-        else:
-            # This is a full node definition
-            return await self._executor.execute_node_async(node)
-
-    async def _execute_group(self, node_ids: List[str], strategy: str) -> List[NodeExecutionResult]:
-        """Execute a group of nodes.
-
-        Args:
-            node_ids: List of node IDs to execute; nodes that another listed
-                container executes itself are skipped here
-            strategy: Execution strategy (sequential or parallel); a sequential
-                group stops at the first failure that is not can_fail_gracefully
-        Returns:
-            List of NodeExecutionResults of the nodes that ran. A failed one has
-            ``can_fail_gracefully`` in its metadata if the group goes on without it
-        Raises:
-            Exception: The error of the member that failed (of several in a parallel
-                group: one that stops the run, else a person's rejection, else none:
-                they are failed results)
-        """
-        results: List[NodeExecutionResult] = []
-        # As at the top level, nodes run by another container in the same body
-        # (e.g. the cases of a switch inside a loop body) are left to it.
-        nested: Set[str] = set()
-        for node_id in node_ids:
-            nested.update(self._graph.get_contained_node_ids(node_id))
-        node_ids = [node_id for node_id in node_ids if node_id not in nested]
-        if strategy == "parallel":
-            # The members run as tasks of their own (with this task's context:
-            # nested nodes keep their parent for status logging)
-            outcomes = await self._run_parallel_group(node_ids)
-            for node_id, outcome in zip(node_ids, outcomes, strict=True):
-                if isinstance(outcome, BaseException):
-                    outcome = NodeExecutionResult(
-                        node_id=node_id, node_type="unknown", success=False, error=str(outcome)
-                    )
-                else:
-                    self._store_member_output(outcome)
-                results.append(outcome)
-            errors = [o for o in outcomes if isinstance(o, BaseException)]
-            stops = [e for e in errors if isinstance(e, _STOP_ERRORS)]
-            final: List[BaseException] = [*stops, *(e for e in errors if is_rejection(e))]
-            if final or len(errors) == 1:
-                raise (final or errors)[0]
-        else:
-            # Sequential (also the default). A member that raises (its error handling is
-            # exhausted) fails the group or loop: later members don't run.
-            for node_id in node_ids:
-                result = await self._run_child_node(node_id)
-                results.append(result)
-                self._store_member_output(result)
-                if not result.success and not result.metadata.get("can_fail_gracefully"):
-                    break
-        return results
-
-    def _store_member_output(self, result: NodeExecutionResult) -> None:
-        """Store a member's output; a failed one has none (nor that of an earlier loop
-        iteration)."""
-        if result.success:
-            self._router.store_output(result.node_id, result.output)
-        else:
-            self._router.clear_node_output(result.node_id)
-
-    async def _run_parallel_group(
-        self, node_ids: List[str]
-    ) -> List[Union[NodeExecutionResult, BaseException]]:
-        """Run the members of a nested parallel group as tasks, at most
-        ``max_parallel`` at a time; return each one's result or error, in order. When
-        the group is retried, those that finished keep their result."""
-        limit = asyncio.Semaphore(self._node_limit)
-        members = _finished_members.get()
-        finished = {} if members is None else members
-
-        async def run(node_id: str) -> NodeExecutionResult:
-            async with limit:
-                if node_id not in finished:
-                    finished[node_id] = await self._run_child_node(node_id)
-                return finished[node_id]
-
-        return await asyncio.gather(*(run(node_id) for node_id in node_ids), return_exceptions=True)
-
-    def _apply_intermediate_output_policy(
-        self,
-        node_results: Dict[str, NodeExecutionResult],
-        metadata: Dict[str, Any],
-    ) -> None:
-        """Apply global_config.preserve_intermediate_outputs (default: true).
-
-        - true: every stored node output, including nodes run inside groups,
-          loops and branches, is returned in metadata["intermediate_outputs"]
-          (keyed by node_id).
-        - false: intermediate outputs are dropped; only nodes that feed the
-          workflow output (output_mapping.is_workflow_output) keep their
-          output in node_results.
-
-        Outputs cannot be freed while the workflow runs, because conditions,
-        template strings and parameter injection may read any earlier output.
-
-        Args:
-            node_results: Top-level node results (modified in place)
-            metadata: Execution metadata (modified in place)
-        """
-        if self._global_config.get("preserve_intermediate_outputs", True):
-            metadata["intermediate_outputs"] = {
-                node_id: output
-                for node_id, output in self._router.node_outputs.items()
-                # Skip virtual entries such as a for_each loop's current item
-                if node_id in self._graph
-            }
-            return
-
-        output_node_ids = set(self._output_node_ids())
-        for node_id, result in node_results.items():
-            if node_id not in output_node_ids:
-                result.output = {}
-
-    def _by_remaining_chain(self, ready_nodes: List[str], chains: Dict[str, int]) -> List[str]:
-        """Ready nodes in the order to start them: the longest chain of nodes that starts
-        with the node first (its recorded duration would take a store query per run); of
-        equal ones, those with the ``parallel_candidate`` hint, then as in the definition.
-
-        Args:
-            ready_nodes: Node IDs ready for execution, in definition order
-            chains: How many nodes each one's chain has (get_remaining_chains)
-        Returns:
-            Reordered list
-        """
-
-        def rank(node_id: str) -> Tuple[int, bool]:
-            hints = self._graph.get_node(node_id).get("orchestration_hints", {})
-            return -chains[node_id], not hints.get("parallel_candidate", False)
-
-        return sorted(ready_nodes, key=rank)
-
-    def _build_workflow_output(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
-        """Build the final workflow output.
-
-        Args:
-            workflow_definition: The workflow definition
-        Returns:
-            Workflow output dictionary
-        """
-        output_nodes = [self._graph.get_node(node_id) for node_id in self._output_node_ids()]
-        return self._router.build_workflow_output(output_nodes)
-
-    def _output_node_ids(self) -> List[str]:
-        """The workflow's output nodes: the marked ones, else the top-level leaf nodes."""
-        return self._graph.get_workflow_output_nodes(exclude=self._child_node_ids)
 
     def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.

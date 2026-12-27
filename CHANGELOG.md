@@ -4,6 +4,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+- **Fixed:** a child workflow that failed before its first node, for example because of an invalid input, called the `on_error` hook of the workflow that runs it.
+
 ## 0.1.1 (2026-12-27)
 
 - **Verifiable packages.** The files on PyPI have attestations: they show that this repository's release workflow built them.

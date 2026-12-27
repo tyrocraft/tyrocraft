@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from .availability import Available, available_models, available_tools, uses_available
 from .builder_workflows import check_offer, has_tools, workflow_record
+from .run_checkpoints import RunCheckpoints
 from .schema_resolver import SchemaResolver
-from .status_logger import report_status_async
 from .workflow_exceptions import WorkflowError
 
 if TYPE_CHECKING:
@@ -123,7 +123,10 @@ class WorkflowBuilding:
         return None
 
     async def run_available(
-        self, workflow_definition: Dict[str, Any], given: Optional[Available]
+        self,
+        workflow_definition: Dict[str, Any],
+        given: Optional[Available],
+        checkpoints: RunCheckpoints,
     ) -> Optional[Available]:
         """The models, tools and workflows a run that uses them chooses from (None for one
         that doesn't): those it kept when it started, if it resumes; else ``given``, and
@@ -133,16 +136,15 @@ class WorkflowBuilding:
             WorkflowError: The run uses the models and there are none, or the tools or
                 workflows cannot be discovered
         """
-        kinds = uses_available(workflow_definition, self._engine._schema_resolver.resolve_schema)
+        resolver = SchemaResolver(self._engine._schema_loader, self._engine._prompt_loader)
+        kinds = uses_available(workflow_definition, resolver.resolve_schema)
         if not kinds:
             return None
-        checkpoints = self._engine._checkpoints
-        if checkpoints is not None:
-            kept = await report_status_async(checkpoints.available, self._engine._run_id)
-            if kept is not None and kinds <= kept.keys():
-                return cast(Available, kept)
-            # A changed workflow that resumes a run may use a kind that one didn't
-            given = cast(Available, {**(given or {}), **(kept or {})})
+        kept = await checkpoints.available()
+        if kept is not None and kinds <= kept.keys():
+            return cast(Available, kept)
+        # A changed workflow that resumes a run may use a kind that one didn't
+        given = cast(Available, {**(given or {}), **(kept or {})})
         result: Available = {kind: list(records) for kind, records in (given or {}).items()}
         if "models" in kinds and "models" not in result:
             result["models"] = await asyncio.to_thread(self.models)
@@ -155,6 +157,5 @@ class WorkflowBuilding:
                 "No models available: set a default model, a model registry or a base URL "
                 "that serves models"
             )
-        if checkpoints is not None:
-            await report_status_async(checkpoints.save_available, self._engine._run_id, result)
+        await checkpoints.save_available(cast(Dict[str, Any], result))
         return result

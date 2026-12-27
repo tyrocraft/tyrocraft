@@ -16,6 +16,7 @@ from openai import OpenAI
 
 from tyrocraft.core.limits import RunLimits
 from tyrocraft.core.prompt_loader import PromptLoader
+from tyrocraft.core.run import Run
 from tyrocraft.core.schema_loader import SchemaLoader
 from tyrocraft.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
 from tyrocraft.tests.records import plain
@@ -984,10 +985,11 @@ class TestGlobalConfiguration:
 
         # Initialize execution (this should update max_parallel)
         engine._validate_workflow(workflow)
-        engine._initialize_execution(workflow, workflow_input)
+        run = Run(engine, workflow)
+        run._initialize(workflow_input)
 
         # For this run only
-        assert (engine._node_limit, engine._max_parallel) == (15, 5)
+        assert (run._node_limit, engine._max_parallel) == (15, 5)
 
     def test_global_config_workflow_timeout(self, temp_dirs, mock_llm_client):
         """Test that workflow_timeout in global_config is used."""
@@ -1332,60 +1334,6 @@ class TestInheritedConstraints:
         client.chat.completions.create.return_value = response
         return client
 
-    def test_inherited_constraints_tracking(self, temp_dirs, mock_llm_client):
-        """Test that inherited_constraints are tracked in WorkflowEngine."""
-        schema_dir, prompt_dir = temp_dirs
-
-        engine = WorkflowEngine(
-            default_model="gpt-4",
-            schema_loader=SchemaLoader(schema_dir),
-            prompt_loader=PromptLoader(prompt_dir),
-            llm_client=mock_llm_client,
-        )
-
-        workflow = {
-            "workflow_id": "test_constraints",
-            "workflow_name": "Test Constraints",
-            "version": "1.0.0",
-            "execution_strategy": "sequential",
-            "inherited_constraints": {
-                "domain": "technical",
-                "tone": "formal",
-                "audience": "developers",
-                "token_budget": "moderate",
-                "other_constraints": [
-                    "max_node_execution_time_seconds: 30",
-                    "maintain consistency across outputs",
-                ],
-            },
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-            "nodes": [
-                {
-                    "node_id": "task1",
-                    "node_type": "task",
-                    "dependencies": [],
-                    "agent_component": {
-                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                    },
-                    "input_mapping": {},
-                }
-            ],
-        }
-
-        workflow_input = {"text": "test"}
-
-        # Initialize execution
-        engine._validate_workflow(workflow)
-        engine._initialize_execution(workflow, workflow_input)
-
-        # Verify constraints were stored
-        assert engine._inherited_constraints == workflow["inherited_constraints"]
-        assert engine._inherited_constraints["domain"] == "technical"
-        assert engine._inherited_constraints["tone"] == "formal"
-
     def test_inherited_constraints_passed_to_node_executor(self, temp_dirs, mock_llm_client):
         """Test that inherited_constraints are passed to NodeExecutor."""
         schema_dir, prompt_dir = temp_dirs
@@ -1430,10 +1378,11 @@ class TestInheritedConstraints:
 
         # Initialize execution
         engine._validate_workflow(workflow)
-        engine._initialize_execution(workflow, workflow_input)
+        run = Run(engine, workflow)
+        run._initialize(workflow_input)
 
         # Verify NodeExecutor has constraints
-        assert engine._node_executor._inherited_constraints == workflow["inherited_constraints"]
+        assert run._executor._inherited_constraints == workflow["inherited_constraints"]
 
     def test_node_execution_with_constraints_metadata(self, temp_dirs, mock_llm_client):
         """Test that node execution includes constraint metadata."""
@@ -1528,53 +1477,6 @@ class TestInheritedConstraints:
         task1_result = result.node_results.get("task1")
         assert task1_result is not None
         assert "inherited_constraints_applied" not in task1_result.metadata
-
-    def test_constraints_cleanup(self, temp_dirs, mock_llm_client):
-        """Test that constraints are cleaned up after execution."""
-        schema_dir, prompt_dir = temp_dirs
-
-        engine = WorkflowEngine(
-            default_model="gpt-4",
-            schema_loader=SchemaLoader(schema_dir),
-            prompt_loader=PromptLoader(prompt_dir),
-            llm_client=mock_llm_client,
-        )
-
-        workflow = {
-            "workflow_id": "test_cleanup",
-            "workflow_name": "Test Cleanup",
-            "version": "1.0.0",
-            "execution_strategy": "sequential",
-            "inherited_constraints": {
-                "domain": "technical",
-                "tone": "casual",
-                "audience": "students",
-                "token_budget": "moderate",
-                "other_constraints": [],
-            },
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-            "nodes": [
-                {
-                    "node_id": "task1",
-                    "node_type": "task",
-                    "dependencies": [],
-                    "agent_component": {
-                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                    },
-                    "input_mapping": {},
-                }
-            ],
-        }
-
-        workflow_input = {"text": "test"}
-        result = engine.execute(workflow, workflow_input)
-
-        assert result.success
-        # Verify constraints were cleaned up after execution
-        assert engine._inherited_constraints == {}
 
 
 class TestLifecycleHooks:
@@ -2199,40 +2101,6 @@ class TestLifecycleHooks:
         assert ("tyrocraft.core.workflow_engine", "Hook 'on_start' failed") in warnings
         assert ("tyrocraft.core.node_executor", "Hook 'on_node_start' failed") in warnings
         assert "Hook" not in capsys.readouterr().out
-
-    def test_hooks_cleanup_after_execution(self, engine):
-        """Test that hooks are cleaned up after workflow execution."""
-        workflow = {
-            "workflow_id": "test_workflow",
-            "workflow_name": "Test Workflow",
-            "version": "1.0.0",
-            "execution_strategy": "sequential",
-            "hooks": {
-                "on_start": "tyrocraft.tests.test_hooks.on_start",
-            },
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-            "nodes": [
-                {
-                    "node_id": "task1",
-                    "node_type": "task",
-                    "dependencies": [],
-                    "agent_component": {
-                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                    },
-                    "input_mapping": {},
-                }
-            ],
-        }
-
-        workflow_input = {"text": "test"}
-        result = engine.execute(workflow, workflow_input)
-
-        assert result.success
-        # Verify hooks were cleaned up after execution
-        assert engine._hooks == {}
 
 
 class TestErrorHandlingStrategies:

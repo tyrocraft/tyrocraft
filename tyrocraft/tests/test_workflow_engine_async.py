@@ -20,6 +20,7 @@ from tyrocraft.core.llm_client import (
 )
 from tyrocraft.core.nosql_engine import TinyDBEngine
 from tyrocraft.core.prompt_loader import PromptLoader
+from tyrocraft.core.run import Run
 from tyrocraft.core.schema_loader import SchemaLoader
 from tyrocraft.core.status_logger import WorkflowStatusLogger
 from tyrocraft.core.workflow_engine import WorkflowEngine
@@ -176,14 +177,14 @@ def test_the_longest_remaining_chain_starts_first(make_engine, strategy, monkeyp
     def order(max_parallel: int, *hinted: str) -> List[str]:
         started: List[str] = []
         engine = make_engine(SlowAsyncClient(delay=0.01), max_parallel=max_parallel)
-        run = type(engine)._run_top_level_node
+        run = Run._run_top_level_node
 
         async def record(self: Any, node_id: str) -> Any:
             started.append(node_id)
             return await run(self, node_id)
 
-        with monkeypatch.context() as patch:  # the class: each run has its own engine
-            patch.setattr(type(engine), "_run_top_level_node", record)
+        with monkeypatch.context() as patch:  # the class: each run has its own
+            patch.setattr(Run, "_run_top_level_node", record)
             result = engine.execute(_workflow(strategy, nodes(*hinted)), {})
         assert result.success, result.error
         return started
@@ -382,11 +383,10 @@ def test_cancelling_the_task_aborts_the_in_flight_request(make_engine):
 
 
 def test_a_cancel_request_aborts_the_in_flight_request(make_engine, tmp_path, monkeypatch):
-    from tyrocraft.core import workflow_engine
     from tyrocraft.core.escalations import EscalationStore
     from tyrocraft.core.nosql_engine import TinyDBEngine
 
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.05)
     escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
     escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
     client = HangingAsyncClient()
@@ -424,11 +424,11 @@ class FailingAsyncClient:
 
 
 def test_a_cancel_request_ends_a_retry_backoff(make_engine, tmp_path, monkeypatch):
-    from tyrocraft.core import node_executor, workflow_engine
+    from tyrocraft.core import node_executor
     from tyrocraft.core.escalations import EscalationStore
     from tyrocraft.core.nosql_engine import TinyDBEngine
 
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.05)
     monkeypatch.setattr(node_executor, "RETRY_BACKOFF_SECONDS", 60)
     escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
     escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
@@ -633,11 +633,10 @@ def test_node_logic_runs_on_the_loop_with_async_hooks(make_engine):
 
 
 def test_a_cancel_request_does_not_wait_for_a_blocking_hook(make_engine, tmp_path, monkeypatch):
-    from tyrocraft.core import workflow_engine
     from tyrocraft.core.escalations import EscalationStore
     from tyrocraft.core.nosql_engine import TinyDBEngine
 
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.05)
     escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
     escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
     client = SlowAsyncClient(delay=0.05)
@@ -686,12 +685,11 @@ def _first_open(escalations):
 
 
 def test_a_cancel_request_ends_a_wait_for_a_person(make_engine, tmp_path, monkeypatch):
-    from tyrocraft.core import workflow_engine
     from tyrocraft.core.escalations import EscalationStore
     from tyrocraft.core.nosql_engine import TinyDBEngine
     from tyrocraft.core.status_logger import WorkflowStatusLogger
 
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.05)
     store = TinyDBEngine(str(tmp_path / "status.json"))
     status = WorkflowStatusLogger(store=store)
     escalations = EscalationStore(store, poll_seconds=30)  # only the cancel can end the wait

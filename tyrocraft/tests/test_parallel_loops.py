@@ -12,12 +12,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import pytest
 
-from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger, workflow_engine
+from tyrocraft.core import WorkflowStatusLogger
 from tyrocraft.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
 from tyrocraft.core.data_router import DataRouter
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.node_executor import NodeExecutionResult, NodeExecutor
 from tyrocraft.core.nosql_engine import TinyDBEngine
+from tyrocraft.core.run import Run
 from tyrocraft.core.schema_resolver import SchemaResolver
 from tyrocraft.tests.records import plain
 from tyrocraft.tests.test_checkpoints import _changed, _engine, _lose_worker, _node
@@ -454,11 +455,11 @@ def test_no_iteration_starts_once_the_time_is_up(
         return {}
 
     engine.register_function("f", use_up_the_time)
-    running: List[WorkflowEngine] = []  # the run's own copy of the engine
-    initialize = WorkflowEngine._initialize_execution
+    running: List[Run] = []
+    initialize = Run._initialize
     monkeypatch.setattr(
-        WorkflowEngine,
-        "_initialize_execution",
+        Run,
+        "_initialize",
         lambda self, *args: (running.append(self), initialize(self, *args))[1],
     )
 
@@ -536,7 +537,7 @@ def test_a_retried_loop_starts_over(tmp_path: Path, store: TinyDBEngine) -> None
 def test_a_cancel_request_stops_all_running_iterations(
     tmp_path: Path, store: TinyDBEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.05)
     client = ItemClient(hang=["b0", "a1", "a2"])
     escalations = EscalationStore(store)
     engine = _engine(tmp_path, client, store)  # type: ignore[arg-type]
@@ -570,7 +571,7 @@ def test_a_cancel_request_waits_until_the_iterations_ends_are_recorded(
     tmp_path: Path, store: TinyDBEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The loop doesn't cancel iterations again that the request already stopped (#470)."""
-    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.01)
+    monkeypatch.setattr("tyrocraft.core.run.CANCEL_POLL_SECONDS", 0.01)
     iterations: List[Any] = []  # their tasks
     all_run, may_write = threading.Event(), threading.Event()
     writing = threading.Semaphore(0)

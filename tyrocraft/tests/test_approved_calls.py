@@ -25,6 +25,7 @@ from tyrocraft.core.checkpoints import CheckpointStore  # noqa: E402
 from tyrocraft.core.dependency_graph import DependencyGraph, finished_before  # noqa: E402
 from tyrocraft.core.escalations import EscalationStore  # noqa: E402
 from tyrocraft.core.nosql_engine import TinyDBEngine  # noqa: E402
+from tyrocraft.core.run_checkpoints import RunCheckpoints  # noqa: E402
 from tyrocraft.core.workflow_assembly import assemble_workflow  # noqa: E402
 from tyrocraft.core.workflow_validator import WorkflowValidator  # noqa: E402
 from tyrocraft.tests.test_control_flow import STRING, branch, control, subtask  # noqa: E402
@@ -366,14 +367,14 @@ def test_an_approval_survives_a_takeover(
     file, left = tmp_path / "status.json", tmp_path / "left.json"
     definition = workflow(human(), book())
     first = Office(TinyDBEngine(str(file)))
-    save = WorkflowEngine._save_checkpoint
+    save = RunCheckpoints.save
 
     def leave() -> None:
         with first.store.transaction():  # not while another thread writes the file
             shutil.copy(file, left)
 
-    async def die(self: WorkflowEngine, result: Any, path: str) -> None:
-        await save(self, result, path)
+    async def die(self: RunCheckpoints, result: Any, path: str, *state: Any) -> None:
+        await save(self, result, path, *state)
         if answered and path == "approve":
             leave()
 
@@ -382,8 +383,8 @@ def test_an_approval_survives_a_takeover(
             leave()
         return "yes"
 
-    with monkeypatch.context() as patch:  # the class: each run has its own engine
-        patch.setattr(WorkflowEngine, "_save_checkpoint", die)
+    with monkeypatch.context() as patch:  # the class: each run has its own
+        patch.setattr(RunCheckpoints, "save", die)
         first.run(definition, answers, run_id="r")
 
     second = Office(TinyDBEngine(str(left)))

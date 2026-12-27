@@ -538,7 +538,7 @@ class DataRouter:
             node_id: The node ID (for logging/debugging)
             agent_config: Agent component configuration to inject parameters into
             upstream: The node's upstream node IDs, nearest first (see
-                ``WorkflowEngine._upstream_nodes``)
+                ``Run._upstream_nodes``)
 
         Note:
             - Only injects if no explicit configuration exists (explicit config takes precedence)
