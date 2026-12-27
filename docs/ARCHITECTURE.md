@@ -102,6 +102,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `records.py`: The store's records as Pydantic models (ADR 0001, decision 5).
   - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
   - `resume.py`: What a run that resumes another one reuses, also with a changed workflow (#355).
+  - `run_checkpoints.py`: RunCheckpoints: what one run restores from its checkpoints and saves to them.
   - `schema_comparator.py`: SchemaComparator: fields an input and an output schema share, and those to derive.
   - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
   - `schema_loader.py`: SchemaLoader: cached schema files, with `$ref` resolved and object `allOf` merged.

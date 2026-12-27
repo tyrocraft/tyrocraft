@@ -43,13 +43,12 @@ from .builder_workflows import (
     MAX_BUILDER_WORKFLOWS,
 )
 from .building import WorkflowBuilding
-from .checkpoints import CheckpointStore, Restored, current_path, path_key
+from .checkpoints import CheckpointStore, current_path, path_key
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
     collect_child_node_ids,
     execution_plan,
-    get_child_node_ids,
     upstream_node_ids,
 )
 from .escalations import EscalationStore
@@ -75,6 +74,7 @@ from .nodes.base import _STOP_ERRORS, _finished_members
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .resume import Resumption
+from .run_checkpoints import RunCheckpoints
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
@@ -406,10 +406,7 @@ class WorkflowEngine:
         self._escalations = escalations
         self._recommendations = recommendations
         self._checkpoints = checkpoints
-        self._restored: Dict[str, Restored] = {}
-        # Kept branch decisions of conditionals/switches by path (#306)
-        self._choices: Dict[str, Dict[str, Any]] = {}
-
+        self._run_checkpoints = RunCheckpoints(None, "")  # of the run
         self._status_logger = status_logger
         self._memory = memory
         self._run_id = ""
@@ -782,7 +779,6 @@ class WorkflowEngine:
         """A copy of the engine with its configuration, for the state of one run."""
         run = copy.copy(self)
         run._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
-        run._restored, run._choices = {}, {}
         # A parent run's: a child that fails before it has its own must not touch them
         run._scope_token, run._mcp_tools, run._node_executor = None, None, None
         return run
@@ -798,6 +794,7 @@ class WorkflowEngine:
         """:meth:`execute_async` on this engine, the run's own."""
         run_id = run_id or uuid.uuid4().hex
         self._run_id = run_id
+        self._run_checkpoints = RunCheckpoints(self._checkpoints, run_id, self._escalations)
         run_token = current_run_id.set(run_id)
         self._loop = asyncio.get_running_loop()
         try:
@@ -829,10 +826,7 @@ class WorkflowEngine:
                 await report_status_async(self._record_assets, status, run_id, workflow_definition)
             if capture:
                 await report_status_async(status.record_payload, run_id, "input", workflow_input)
-        if self._checkpoints is not None:
-            start = await report_status_async(self._checkpoints.start, run_id)
-            if start and start.get("finished"):  # executed again after it ended: start over
-                await report_status_async(self._checkpoints.clear, run_id)
+        await self._run_checkpoints.start_over()
         try:
             result = await self._execute(
                 workflow_definition, workflow_input, timeout_seconds, available
@@ -851,7 +845,7 @@ class WorkflowEngine:
                 )
             if not isinstance(e, asyncio.CancelledError):
                 # A cancelled task (e.g. its worker lost the job) may resume elsewhere
-                await self._finish_checkpoints(run_id, success=False)
+                await self._run_checkpoints.finish(success=False)
             raise
         result.metadata["run_id"] = run_id
         # The run has ended, whatever happens to its task: half recorded, it would run again
@@ -884,7 +878,7 @@ class WorkflowEngine:
                 nodes_failed=result.nodes_failed,
                 cancelled=bool(result.metadata.get("cancelled")),
             )
-        await self._finish_checkpoints(run_id, result.success)
+        await self._run_checkpoints.finish(result.success)
         if not status:
             return
         if (
@@ -951,13 +945,13 @@ class WorkflowEngine:
             self._validate_llm_client(workflow_definition)
             # The models and tools the run chooses from, kept with it (x-available)
             self._schema_resolver.available = await self._builder.run_available(
-                workflow_definition, available
+                workflow_definition, available, self._run_checkpoints
             )
             # Step 2: Validate workflow input
             typed_input = self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, typed_input)
-            resumes = await self._restore_checkpoints()
+            resumes = await self._run_checkpoints.restore(self._executor)
             self._executor.set_workflow_deadline(timeout, start_time)
 
             # Call on_start hook (once per run: not again when it resumes)
@@ -971,7 +965,7 @@ class WorkflowEngine:
                     },
                 )
                 # As given: a resumed run converts it again and compares it with this one
-                await self._mark_started(workflow_definition, workflow_input)
+                await self._run_checkpoints.mark_started(workflow_definition, workflow_input)
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
@@ -1380,7 +1374,7 @@ class WorkflowEngine:
             limits=self._limits,
             unattended_tools=self._unattended_tools,
             definition=workflow_definition,
-            resumed_runs=self._resumed_runs,
+            resumed_runs=self._run_checkpoints.resumed_runs,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -1388,7 +1382,7 @@ class WorkflowEngine:
         self._executor.set_branch_runner(self._run_branch)
         self._executor.set_workflow_runner(self._run_workflow)
         self._executor.set_upstream_resolver(self._upstream_nodes)
-        self._executor.set_retry_callback(self._set_attempt_aside)
+        self._executor.set_retry_callback(self._run_checkpoints.set_attempt_aside)
         # The run's LLM requests and tool calls wait in the executor's scope
         self._scope_token = request_scope.set(self._executor.requests)
 
@@ -1396,15 +1390,6 @@ class WorkflowEngine:
         """The nodes upstream of a node, nearest first (see ``upstream_node_ids``)."""
         assert self._current_workflow is not None
         return upstream_node_ids(self._current_workflow.get("nodes", []), node_id)
-
-    def _resumed_runs(self) -> List[str]:
-        """The runs this one resumes, the latest first."""
-        found: List[str] = []
-        checkpoints, run_id = self._checkpoints, self._run_id
-        while checkpoints and (resumes := checkpoints.resumes(run_id)):
-            run_id = resumes["resumed_from"]
-            found.append(run_id)
-        return found
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
@@ -1422,8 +1407,6 @@ class WorkflowEngine:
         self._inherited_constraints = {}
         self._hooks = {}
         self._child_node_ids = set()
-        self._restored = {}
-        self._choices = {}
         self._schema_resolver.available = None
 
     def _is_graceful_failure(self, node_id: str) -> bool:
@@ -1628,7 +1611,7 @@ class WorkflowEngine:
     async def _run_top_level_node(self, node_id: str) -> NodeExecutionResult:
         """Run a top-level node, or restore it from its checkpoint.
 
-        A node restored from a checkpoint (:meth:`_restore_checkpoints`) is not
+        A node restored from a checkpoint (:meth:`RunCheckpoints.restore`) is not
         executed again; any other node is (:meth:`_execute_top_level_node_async`)
         and its result checkpointed.
         """
@@ -1648,14 +1631,7 @@ class WorkflowEngine:
         The decision is kept before the branch runs: a resumed container takes it
         instead of deciding again (#306).
         """
-        key = path_key(current_path.get())
-        decision = self._choices.pop(key, None)
-        if decision is None:
-            decision = decide()
-            if decision["branch"] and self._checkpoints is not None:
-                await report_status_async(
-                    self._checkpoints.save_choice, self._run_id, key, decision
-                )
+        decision = await self._run_checkpoints.choose(path_key(current_path.get()), decide)
         if not decision["branch"]:
             return decision, None
         return decision, await self._checkpointed(
@@ -1669,7 +1645,7 @@ class WorkflowEngine:
         or execute it (nested nodes see that path) and checkpoint its result."""
         path = (*current_path.get(), node_id)
         key = path_key(path)
-        restored = self._restored.pop(key, None)
+        restored = self._run_checkpoints.take(key)
         if restored is not None:
             result, outputs = restored
             for output_node_id, output in outputs.items():
@@ -1680,7 +1656,9 @@ class WorkflowEngine:
             result = await execute(node_id)
         finally:
             current_path.reset(token)
-        await self._save_checkpoint(result, key)
+        await self._run_checkpoints.save(
+            result, key, self._graph, self._router, self._executor.tokens_used
+        )
         return result
 
     # ------------------------------------------------------------ workflow nodes
@@ -1704,7 +1682,14 @@ class WorkflowEngine:
         definition = await asyncio.to_thread(self._load_workflow, config, True)
         path = path_key(current_path.get()) or node_id
         run_id = await asyncio.to_thread(self._child_run_id, path)
-        await report_status_async(self._resume_child_run, run_id, path, definition, workflow_input)
+        await report_status_async(
+            self._run_checkpoints.resume_child,
+            functools.partial(self.resumption, status=self._status_logger),
+            run_id,
+            path,
+            definition,
+            workflow_input,
+        )
         status = self._status_logger
         node_run_id = current_node_run_id.get()
         if status is not None and node_run_id:
@@ -1747,21 +1732,6 @@ class WorkflowEngine:
                 break
         return run_id
 
-    def _resume_child_run(
-        self, run_id: str, path: str, definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
-        """If this run resumes another one, let the child run of the workflow node at
-        ``path`` resume the one that got furthest there with the same input, as
-        :mod:`~tyrocraft.core.resume` plans it."""
-        checkpoints = self._checkpoints
-        if checkpoints is None or checkpoints.started(run_id) or checkpoints.resumes(run_id):
-            return
-        resumption = self.resumption(checkpoints, self._status_logger)
-        child = resumption.child_to_resume(self._run_id, path, definition, workflow_input)
-        if child is not None:
-            plan = resumption.plan(child, definition)
-            checkpoints.resume(child, run_id, plan.docs, plan.fresh, plan.repeated[child])
-
     def resumption(
         self, checkpoints: CheckpointStore, status: Optional[WorkflowStatusLogger]
     ) -> Resumption:
@@ -1773,81 +1743,6 @@ class WorkflowEngine:
             self._schema_loader.assets,
             self._prompt_loader.assets,
         )
-
-    # ------------------------------------------------------------ checkpoints
-
-    async def _restore_checkpoints(self) -> bool:
-        """Load the run's checkpoints (none unless it is executing again) and count
-        on from their token count; whether the run resumes (it had started)."""
-        checkpoints = self._checkpoints
-        if checkpoints is None:
-            return False
-        self._restored = await report_status_async(checkpoints.load, self._run_id) or {}
-        self._choices = await report_status_async(checkpoints.choices, self._run_id) or {}
-        tokens = await report_status_async(checkpoints.tokens_used, self._run_id)
-        self._executor.count_tokens(tokens or 0)
-        resumes = bool(await report_status_async(checkpoints.started, self._run_id))
-        if resumes:
-            logger.info(
-                "Run %s resumes: %d finished node(s) restored from checkpoints",
-                self._run_id,
-                len(self._restored),
-            )
-        return resumes
-
-    async def _mark_started(
-        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
-        """Checkpoint that the run started (its on_start hooks ran) and what it runs."""
-        if self._checkpoints is not None:
-            await report_status_async(
-                self._checkpoints.mark_started, self._run_id, workflow_definition, workflow_input
-            )
-
-    async def _set_attempt_aside(self, node: Dict[str, Any]) -> None:
-        """Before a container is retried: it runs its children again, so what its failed
-        attempt checkpointed is no longer the run's state (a parallel group keeps the
-        members that finished, see :meth:`_run_parallel_group`)."""
-        children = get_child_node_ids(node)
-        if self._checkpoints is None or not children:
-            return
-        path = path_key(current_path.get())
-        paths = [path]
-        if node.get("node_type") == "group" and node.get("group_execution") == "parallel":
-            finished = _finished_members.get() or {}
-            paths = [f"{path}/{child}" for child in children if child not in finished]
-        for path in paths:
-            for restored in (self._restored, self._choices):
-                for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
-                    del restored[key]
-            await report_status_async(self._checkpoints.new_attempt, self._run_id, path)
-
-    async def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
-        """Checkpoint a finished node under its path: its result and the outputs it
-        stored in the data router (its own and its child nodes')."""
-        if self._checkpoints is None:
-            return
-        node_ids = {result.node_id} | self._graph.get_contained_node_ids(result.node_id)
-        outputs = {
-            node_id: output
-            for node_id, output in self._router.node_outputs.items()
-            if node_id in node_ids
-        }
-        if result.success:
-            outputs[result.node_id] = result.output
-        await report_status_async(
-            self._checkpoints.save, self._run_id, result, outputs, self._executor.tokens_used, path
-        )
-
-    async def _finish_checkpoints(self, run_id: str, success: bool) -> None:
-        """Delete the checkpoints of a finished run (kept for a run that resumes it
-        unless it succeeded), and cancel the escalations kept for its resumed nodes
-        that they didn't ask again."""
-        if self._checkpoints is not None:
-            finish = self._checkpoints.clear if success else self._checkpoints.finish
-            await report_status_async(finish, run_id)
-            if self._escalations is not None:
-                await report_status_async(self._escalations.drop_resumable, run_id)
 
     async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
         """Run _execute_top_level_node (in this task).
