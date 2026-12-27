@@ -134,8 +134,13 @@ class TestFromCode:
     def test_mcp_tools_have_their_parameters(self) -> None:
         pytest.importorskip("mcp")
         table = gen.mcp_tools(gen.ROOT / "README.md", gen.ROOT)
+<<<<<<< HEAD
         assert "| `execute_workflow(file, workflow_input, dry_run, idempotency_key)` | acts | Start a run" in table
         assert table.count("\n| `") == 21
+=======
+        assert "| `execute_workflow(file, workflow_input, dry_run)` | acts | Start a run" in table
+        assert table.count("\n| `") == 26
+>>>>>>> roadmap/13-validation
 
     def test_studio_settings_list_every_field_with_a_meaning(self) -> None:
         table = gen.studio_settings(gen.ROOT / "README.md", gen.ROOT)
