@@ -591,10 +591,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
                     "get_workflow_definition gives as replaces; else choose another name"
                 )
         saved = await call(client.save_workflow, file, workflow, replaces, RESPONDER)
-        found = await call(client.get_workflow, file)
-        return {key: found.get(key) for key in ("file", "content_version", "revision")} | {
-            "valid": saved["valid"]
-        }
+        return {key: saved.get(key) for key in ("file", "content_version", "revision", "valid")}
 
     @tool("Dry-run a definition", ADDS)
     async def dry_run_workflow(
