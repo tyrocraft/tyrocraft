@@ -1067,7 +1067,8 @@ class StoreFormatError(ValueError):
 def check_format(store: NoSQLEngine) -> None:
     """Upgrade ``store`` to :data:`STORE_FORMAT`, or give a new one its format.
 
-    A store without a format is of the first one: it was written before formats were.
+    A store without a format is of the first one: it was written before formats were. One that
+    can only be read stays without.
 
     Raises:
         StoreFormatError: Its format is newer
@@ -1077,6 +1078,15 @@ def check_format(store: NoSQLEngine) -> None:
     found = store.find_one(FORMAT_COLLECTION, {})
     if found is not None and found["format"] == STORE_FORMAT:
         return
+    try:
+        _set_format(store, __version__)
+    except (sqlite3.OperationalError, OSError) as e:
+        read_only = isinstance(e, PermissionError) or "readonly" in str(e)
+        if not read_only or found is not None or STORE_FORMAT > 1:
+            raise
+
+
+def _set_format(store: NoSQLEngine, version: str) -> None:
     with store.transaction():  # several processes may open it at once
         store.refresh()
         found = store.find_one(FORMAT_COLLECTION, {})
@@ -1084,11 +1094,11 @@ def check_format(store: NoSQLEngine) -> None:
         if current > STORE_FORMAT:
             raise StoreFormatError(
                 f"This store has format {current}, written by version {found and found['version']}; "
-                f"version {__version__} reads up to format {STORE_FORMAT}: use a newer version"
+                f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
             )
         for step in range(current, STORE_FORMAT):
             UPGRADES[step](store)
-        document = {"format": STORE_FORMAT, "version": __version__}
+        document = {"format": STORE_FORMAT, "version": version}
         if found is None:
             store.insert(FORMAT_COLLECTION, document)
         else:
