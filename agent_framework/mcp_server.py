@@ -166,6 +166,10 @@ def _at(value: Any, path: str) -> Any:
     list or text)."""
     position = 0
     while position < len(path):
+        rest = path[position:].removeprefix(".")
+        if isinstance(value, dict) and (key := _dotted_key(value, rest)):
+            value, position = value[key], len(path) - len(rest) + len(key)
+            continue
         step = _STEP.match(path, position)
         try:
             if step is None:
@@ -183,6 +187,14 @@ def _at(value: Any, path: str) -> Any:
             raise ToolError(f"Nothing at {path!r}: it ends at {here}{has}") from None
         position = step.end()
     return value
+
+
+def _dotted_key(value: Run, path: str) -> Optional[str]:
+    """The longest key of ``value`` that ``path`` starts with, if it has a dot or bracket
+    itself, as ``report.md``."""
+    keys = [k for k in value if path == k or path.startswith((f"{k}.", f"{k}["))]
+    key = max(keys, key=len, default="")
+    return key if re.search(r"[.\[\]]", key) else None
 
 
 def _limited(name: str, value: Any, path: Optional[str], limit: int = MAX_RESULT_CHARS) -> Run:
@@ -534,13 +546,17 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
 
     @tool("Get a node execution", READS)
     async def get_node_execution(
-        run_id: str, node_run_id: str, path: Optional[str] = None
+        run_id: str,
+        node_run_id: str,
+        path: Optional[str] = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """One node execution of a run, to find out why it failed or did what it did.
 
         ``node_run_id`` is in the ``nodes`` of get_execution_status. ``data``: its
         ``input`` and ``output``; more than 20,000 characters are given as the sizes of
-        their parts, to read with ``path``, e.g. ``input.items[0]``. ``llm``: model,
+        their parts, to read with ``path``, e.g. ``input.items[0]``. ``cut_off``: which of
+        them was too large to be stored whole, and is only its beginning. ``llm``: model,
         parameters and attempts, with the errors that made it correct its answer.
         ``tool_calls`` and ``lessons`` as recorded. What the model answered when that
         wasn't valid is not stored.
@@ -554,8 +570,9 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         return {
             **{key: node[key] for key in _NODE_KEYS if node.get(key) is not None},
             **_limited("data", data, path),
+            "cut_off": [kind for kind, payload in payloads.items() if payload["truncated"]],
             "llm": {key: node[key] for key in _LLM_KEYS if node.get(key) is not None},
-            **_page("tool_calls", node.get("tool_call_records") or []),
+            **_page("tool_calls", node.get("tool_call_records") or [], offset),
             "lessons": node.get("lessons"),
         }
 
@@ -623,6 +640,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         workflow_id: Optional[str] = None,
         status: Optional[RunStatus] = None,
         limit: Annotated[int, Field(ge=1)] = 20,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """The newest runs, of all workflows or one, also those started elsewhere.
 
@@ -631,12 +649,12 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         """
         if workflow_id is not None:
             await check_workflow(workflow_id)
-        listing = await call(client.list_runs, workflow_id, status, limit)
+        listing = await call(client.list_runs, workflow_id, status, offset + limit)
         runs = [
             {**{key: run[key] for key in _RUN_KEYS if key in run}, "dry_run": _is_dry_run(run)}
             for run in listing["runs"]
         ]
-        return _page("runs", runs)
+        return _page("runs", runs, offset)
 
     @tool("Get a workflow's analytics", READS)
     async def get_workflow_analytics(
@@ -700,7 +718,9 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
 
     @tool("List decisions", READS)
     async def get_decisions(
-        workflow_id: Optional[str] = None, limit: Annotated[int, Field(ge=1)] = 50
+        workflow_id: Optional[str] = None,
+        limit: Annotated[int, Field(ge=1)] = 50,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """What people decided on suggested lessons, changes of lessons and recommendations,
         newest first, of all workflows or one.
@@ -710,10 +730,10 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         kind from each source were accepted. ``effect``: the node before and after an
         applied recommendation.
         """
-        listing = await call(client.list_decisions, workflow_id, limit)
+        listing = await call(client.list_decisions, workflow_id, offset + limit)
         if workflow_id is not None and not listing["decisions"]:
             await check_workflow(workflow_id)
-        return {**listing, **_page("decisions", listing["decisions"])}
+        return {**listing, **_page("decisions", listing["decisions"], offset)}
 
     @tool("Propose a lesson", ADDS)
     async def propose_lesson(
