@@ -11,9 +11,10 @@ Starting a run or build records it as ``queued`` with a durable job
 
 import asyncio
 import logging
+import math
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -63,6 +64,7 @@ from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
+    LastDay,
     Lessons,
     ListedRun,
     NodeRun,
@@ -70,9 +72,11 @@ from .models import (
     ResumePlan,
     Run,
     RunCancelled,
+    RunCounts,
     RunList,
     RunRecord,
     RunResumed,
+    RunsOverview,
     RunSummary,
     ToolCall,
     dump,
@@ -91,6 +95,9 @@ NODES_COLLECTION = "workflow_node_runs"
 BUILDER_WORKFLOW_ID = "workflow_builder"
 
 logger = logging.getLogger(__name__)
+
+#: Every status a run can have
+RUN_STATUSES = (QUEUED, RUNNING, SUSPENDED, SUCCEEDED, FAILED, CANCELLED, ABANDONED)
 
 #: The tag of runs whose task nodes answered with placeholders
 DRY_RUN_TAG = "dry-run"
@@ -322,10 +329,12 @@ def list_runs(
     limit: Optional[int] = None,
     route: bool = False,
     finished_after: Optional[str] = None,
+    overview: bool = False,
 ) -> RunList:
     """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``);
     ``route``: each with the nodes it ran, as its graph shows them; ``finished_after``: only
-    those that ended after this time (UTC, ISO 8601)."""
+    those that ended after this time (UTC, ISO 8601); ``overview``: figures over all runs of
+    the workflow or of all workflows, whatever is listed."""
     with ctx.status() as status_logger:
         runs = status_logger.query(
             workflow_id=workflow_id, status=status, limit=limit, finished_after=finished_after
@@ -333,13 +342,48 @@ def list_runs(
         store = status_logger.store
         workflow_ids = store.distinct(status_logger.runs_collection, "workflow_id")
         routes = _routes(status_logger, [run.run_id for run in runs]) if route else {}
+        figures = _overview(status_logger, workflow_id) if overview else None
     listed = [
         ListedRun.model_validate(
             {**dump(run), **({"route": routes.get(run.run_id, [])} if route else {})}
         )
         for run in runs
     ]
-    return RunList(runs=listed, workflow_ids=workflow_ids)
+    more = {"overview": figures} if figures else {}
+    return RunList(runs=listed, workflow_ids=workflow_ids, **more)
+
+
+def _overview(status: WorkflowStatusLogger, workflow_id: Optional[str]) -> RunsOverview:
+    """The figures above the run list, counted in the store."""
+    store, collection = status.store, status.runs_collection
+    of: Record = {} if workflow_id is None else {"workflow_id": workflow_id}
+    real: Record = {**of, "dry_run": {"$exists": False}}
+
+    def counts(query: Record) -> RunCounts:
+        number = {s: store.count(collection, {**query, "status": s}) for s in RUN_STATUSES}
+        rejected = store.count(collection, {**query, "status": FAILED, "rejected": True})
+        # Recorded before a run said so itself
+        older = store.find(collection, {**query, "status": FAILED, "rejected": {"$exists": False}})
+        rejected += sum(bool(run["rejected"]) for run in status.with_rejections(older))
+        number[FAILED] -= rejected
+        return RunCounts(all=sum(number.values()) + rejected, rejected=rejected, **number)
+
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    recent = status.with_rejections(store.find(collection, {**real, "started_at": {"$gte": since}}))
+    rejected = sum(bool(run.get("rejected")) for run in recent)
+    ended = [run for run in recent if run.get("status") in (SUCCEEDED, FAILED)]
+    durations = sorted(run["duration_ms"] for run in ended if run.get("duration_ms") is not None)
+    return RunsOverview(
+        counts=counts(of),
+        real_counts=counts(real),
+        last_day=LastDay(
+            runs=len(recent),
+            succeeded=sum(run["status"] == SUCCEEDED for run in ended),
+            failed=sum(run["status"] == FAILED for run in ended) - rejected,
+            rejected=rejected,
+            p95_ms=durations[math.ceil(0.95 * len(durations)) - 1] if durations else None,
+        ),
+    )
 
 
 def _routes(status_logger: WorkflowStatusLogger, run_ids: List[str]) -> Dict[str, List[Record]]:

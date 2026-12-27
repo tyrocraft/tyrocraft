@@ -43,7 +43,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from .agent_component import CUT_OFF_ERROR
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
 from .dependency_graph import top_level_containers
-from .status_logger import ABANDONED, FAILED, SKIPPED, SUCCEEDED, WorkflowStatusLogger
+from .status_logger import (
+    ABANDONED,
+    FAILED,
+    SKIPPED,
+    SUCCEEDED,
+    WorkflowStatusLogger,
+    was_rejected,
+)
 
 DEFAULT_LAST_RUNS = 50
 DEFAULT_MIN_SAMPLE = 5
@@ -76,6 +83,13 @@ def _rate(matching: int, total: int, min_sample: int) -> Optional[float]:
 
 def _mean(values: List[float], min_sample: int) -> Optional[float]:
     return sum(values) / len(values) if len(values) >= min_sample and values else None
+
+
+def _success_rate(runs: List[Record], min_sample: int) -> Optional[float]:
+    """The share of succeeded runs, of those no person rejected: a rejection is a decision
+    about a run that worked."""
+    judged = [r for r in runs if not r.get("rejected")]
+    return _rate(_count(judged, lambda r: r["status"] == SUCCEEDED), len(judged), min_sample)
 
 
 def _count(records: Iterable[Record], test: Callable[[Record], bool]) -> int:
@@ -117,8 +131,11 @@ def execution_kpis(
     return {
         "executions": total,
         "failure_rate": _rate(
-            _count(executions, lambda n: n["status"] == FAILED), total, min_sample
+            _count(executions, lambda n: n["status"] == FAILED and not was_rejected(n)),
+            total,
+            min_sample,
         ),
+        "rejection_rate": _rate(_count(executions, was_rejected), total, min_sample),
         "skip_rate": _rate(_count(executions, lambda n: n["status"] == SKIPPED), total, min_sample),
         "escalation_rate": _rate(
             _count(executions, lambda n: bool(n.get("escalation_id"))), total, min_sample
@@ -202,8 +219,9 @@ def last_runs(
     if exclude is not None:
         query["run_id"] = {"$ne": exclude}
     if last is not None:
-        return status.store.find_latest(status.runs_collection, query, "started_at", last)
-    found = status.store.find(status.runs_collection, query)
+        found = status.store.find_latest(status.runs_collection, query, "started_at", last)
+        return status.with_rejections(found)
+    found = status.with_rejections(status.store.find(status.runs_collection, query))
     return sorted(found, key=lambda r: r["started_at"], reverse=True)
 
 
@@ -355,11 +373,14 @@ def workflow_analytics(
         return sum(n.get("total_tokens") or 0 for n in by_run.get(rid, []))
 
     def success_rate(runs: List[Record], sample: int = 1) -> Optional[float]:
-        return _rate(_count(runs, lambda r: r["status"] == SUCCEEDED), len(runs), sample)
+        return _success_rate(runs, sample)
 
     recent_ids = {r["run_id"] for r in counted[:recent]}
     workflow: Dict[str, Any] = {
         "success_rate": success_rate(counted, min_sample),
+        "rejection_rate": _rate(
+            _count(counted, lambda r: bool(r.get("rejected"))), len(counted), min_sample
+        ),
         "duration_ms": _spread(
             [r["duration_ms"] for r in counted if r.get("duration_ms") is not None], min_sample
         ),
@@ -546,9 +567,7 @@ def workflow_history(
         points.append(
             {
                 **point,
-                "success_rate": _rate(
-                    _count(part, lambda r: r["status"] == SUCCEEDED), len(part), min_sample
-                ),
+                "success_rate": _success_rate(part, min_sample),
                 "first_pass_rate": _rate(sum(passes), len(passes), min_sample),
                 "duration_p95": _spread(durations, min_sample)["p95"],
                 "tokens": _mean([tokens(r) for r in part], min_sample),
@@ -811,7 +830,7 @@ def analyze_node(
         for source, key in (("response", "validation_errors"), ("correction", "correction_errors")):
             for message in node.get(key) or []:
                 add(source, *error_group(message), node, message)
-        if node.get("status") == FAILED:
+        if node.get("status") == FAILED and not was_rejected(node):
             kind = node.get("error_cause") or node.get("error_type") or "unknown"
             add("failure", "", kind, node, node.get("error") or kind)
     ranked = sorted(errors.values(), key=lambda e: len(e["runs"]), reverse=True)[:top]

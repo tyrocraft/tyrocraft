@@ -363,7 +363,7 @@ td .muted { font-size: var(--text-xs); }
 .status::before { content: ""; width: var(--dot); height: var(--dot); border-radius: 50%; background: currentColor; flex: none; }
 .status.succeeded, .status.resolved { color: var(--ok); }
 .status.failed, .status.denied, .status.severity-critical { color: var(--bad); }
-.status.skipped, .status.expired { color: var(--warn); }
+.status.skipped, .status.expired, .status.rejected { color: var(--warn); }
 .status.running, .status.severity-medium { color: var(--info); }
 .status.running::before { animation: pulse 1.6s infinite; }
 .status.waiting, .status.suspended, .status.open, .status.claimed, .status.severity-high { color: var(--wait); }
@@ -412,6 +412,13 @@ section.answer > :empty { display: none; }
 .answer-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2) var(--space-5); }
 .answer-head h3 { margin: 0; }
 .save { margin: var(--space-4) 0 var(--space-6); padding: var(--space-4) var(--space-5); }
+.name-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
+.name-form label { flex: 1; min-width: var(--w-m); }
+.draft-conflict {
+  position: fixed; inset: auto var(--space-5) var(--space-5); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+  padding: var(--space-4) var(--space-5); background: var(--surface); border: var(--line-strong) solid var(--wait-line); border-radius: var(--radius);
+}
+.draft-conflict p { flex: 1; min-width: var(--w-m); margin: 0; }
 .response-form { padding: var(--space-4) var(--space-5); margin: var(--space-4) 0; }
 
 /* ── Workflow graphs (graph.js) ─────────────────────────────────────── */
@@ -1241,6 +1248,7 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   background: var(--surface);
   border-top: var(--line) solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
 }
+.settings-save.unsaved { border-top-color: var(--wait-line); }
 .settings-save > div:empty { display: none; }
 .settings-save p { margin: 0; }
 @media (max-width: 760px) {

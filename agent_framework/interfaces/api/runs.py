@@ -37,10 +37,12 @@ async def list_runs(
     limit: Optional[str] = None,
     route: bool = False,
     finished_after: Optional[str] = None,
+    overview: bool = False,
 ) -> RunList:
     """Runs, most recent first, and the workflow IDs of all runs (for filters);
     ``route``: each run with the nodes it ran, as its graph shows them; ``finished_after``:
-    only runs that ended after this time (UTC, ISO 8601)."""
+    only runs that ended after this time (UTC, ISO 8601); ``overview``: with the numbers of
+    runs by status and the figures of the last day, over all runs."""
     return await run_in_threadpool(
         runs_uc.list_runs,
         ctx,
@@ -49,6 +51,7 @@ async def list_runs(
         limit=int(limit) if limit and limit.isdigit() else None,
         route=route,
         finished_after=finished_after or None,
+        overview=overview,
     )
 
 
