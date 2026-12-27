@@ -37,6 +37,7 @@ from ..core.events import record_event
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
+from ..core.nodes.base import NodeExecutionResult
 from ..core.nosql_engine import NoSQLEngine
 from ..core.records import WORKER_STOPPED
 from ..core.resume import Plan
@@ -54,9 +55,10 @@ from ..core.status_logger import (
     WorkflowStatusLogger,
 )
 from ..core.workflow_engine import WorkflowEngine
-from ..core.workflow_exceptions import WorkflowError
+from ..core.workflow_exceptions import WorkflowCancelledError, WorkflowError, root_cause
 from ..dry_run import DryRunClient
-from ..runtime.worker import JOBS_COLLECTION, JobQueue
+from ..runtime.leases import expired
+from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
@@ -108,10 +110,18 @@ def presentations(definition: Record) -> Dict[str, str]:
 
 
 class RunLogger(WorkflowStatusLogger):
-    """Records a run, with payloads, and reports its run ID once recorded."""
+    """Records a run, with payloads, and reports its run ID once recorded. When the ``job``
+    that executes it is handed over to another worker, neither the run nor its open nodes
+    have ended: that its task was cancelled isn't recorded as their end."""
 
-    def __init__(self, store: NoSQLEngine, on_start: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        store: NoSQLEngine,
+        on_start: Optional[Callable[[str], None]] = None,
+        job: Optional[Record] = None,
+    ):
         super().__init__(store=store, capture_payloads=True)
+        self.job = job or {}
         self.on_start: Callable[[str], None] = on_start or (lambda run_id: None)
 
     def workflow_started(
@@ -122,6 +132,25 @@ class RunLogger(WorkflowStatusLogger):
         finally:
             if parent is None:  # a workflow node's child run is not the run started
                 self.on_start(run_id)
+
+    def workflow_finished(self, *args: Any, **kwargs: Any) -> None:
+        if not (kwargs.get("cancelled") and self.job.get(HANDED_OVER)):
+            super().workflow_finished(*args, **kwargs)
+
+    def node_finished(
+        self,
+        node_run_id: str,
+        result: Optional[NodeExecutionResult] = None,
+        error: Optional[BaseException] = None,
+        only_if_open: bool = False,
+    ) -> None:
+        if error is not None:
+            cause: Optional[str] = type(root_cause(error)).__name__
+        else:
+            cause = str((result.metadata or {}).get("error_cause")) if result else None
+        cancelled = cause in (asyncio.CancelledError.__name__, WorkflowCancelledError.__name__)
+        if not (cancelled and self.job.get(HANDED_OVER)):
+            super().node_finished(node_run_id, result, error, only_if_open)
 
 
 def _now() -> str:
@@ -154,6 +183,13 @@ def launch(
                 resumed_from, run_id, plan.docs, plan.fresh, plan.repeated[resumed_from]
             )
         JobQueue(store).enqueue(run_id, kind, spec)
+    _work_on(ctx, run_id)
+
+
+def _work_on(ctx: "AppContext", run_id: str) -> None:
+    """Have this process's worker, if it runs one, look for the run's job now."""
+    if ctx.own_runs is not None:
+        ctx.own_runs.add(run_id)
     if ctx.run_worker:
         ctx.worker().wake()
 
@@ -186,11 +222,19 @@ def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
         status.workflow_finished(run_id, False, error=error)
 
 
+def _unfinished_children(store: NoSQLEngine, run_id: str) -> List[RunSummary]:
+    """The runs that the run's workflow nodes run and that haven't ended."""
+    children = WorkflowStatusLogger(store=store).child_runs(run_id)
+    return [child for child in children if child.status in (QUEUED, RUNNING, SUSPENDED)]
+
+
 def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
     """Close the node records a lost worker left open; the run resumes from its
     checkpoints (those nodes restart). Their escalations are kept for the
     restarted nodes (``EscalationStore.keep_for_resume``), the run's other
-    active ones cancelled."""
+    active ones cancelled. The same goes for its child runs, which go on with it."""
+    for child in _unfinished_children(store, run_id):
+        _forget_lost_attempt(store, child.run_id)
     with store.transaction():
         left_open = store.find(
             NODES_COLLECTION, {"run_id": run_id, "status": {"$in": [RUNNING, WAITING]}}
@@ -217,6 +261,18 @@ def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
                 node_run_id=node["node_run_id"],
                 node_id=node.get("node_id"),
             )
+
+
+def _record_cancelled(store: NoSQLEngine, run_id: str, by: str) -> None:
+    """Record a run that no worker executes as cancelled, and its child runs."""
+    for child in _unfinished_children(store, run_id):
+        EscalationStore(store).cancel_run(child.run_id, by)
+        _record_cancelled(store, child.run_id, by)
+    _forget_lost_attempt(store, run_id)
+    EscalationStore(store).drop_resumable(run_id)
+    WorkflowStatusLogger(store=store).workflow_finished(
+        run_id, False, error=f"Cancelled by {by}", cancelled=True
+    )
 
 
 def count_waiting(store: NoSQLEngine, run_ids: List[str]) -> int:
@@ -251,18 +307,12 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
         return
     cancelled_by = await asyncio.to_thread(EscalationStore(store).cancel_requested, run_id)
     if cancelled_by is not None:
-        await asyncio.to_thread(
-            WorkflowStatusLogger(store=store).workflow_finished,
-            run_id,
-            False,
-            error=f"Cancelled by {cancelled_by}",
-            cancelled=True,
-        )
+        await asyncio.to_thread(_record_cancelled, store, run_id, cancelled_by)
         return
     if run.status != QUEUED:
         await asyncio.to_thread(_forget_lost_attempt, store, run_id)
     try:
-        run_logger = RunLogger(store)
+        run_logger = RunLogger(store, job=job)
         run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
         await asyncio.to_thread(check_model, run_engine, spec["definition"])
         await _execute_run(
@@ -812,10 +862,67 @@ def resume_plan(
     )
 
 
+def _with_children(store: NoSQLEngine, run_id: str) -> List[str]:
+    """The run and the unfinished runs of its workflow nodes, at any depth."""
+    children = _unfinished_children(store, run_id)
+    return [run_id, *(each for c in children for each in _with_children(store, c.run_id))]
+
+
+def _continue(ctx: "AppContext", run_id: str) -> bool:
+    """Let this process's worker go on with an unfinished run that no worker executes;
+    False: the run has ended (or there is none).
+
+    Raises:
+        Conflict: A worker executes it, or it waits for a person
+    """
+    store = ctx.run_store()
+    store.refresh()
+    status = WorkflowStatusLogger(store=store)
+    run = status.get_run(run_id, include_nodes=False)
+    if run is None or run.parent_run_id or run.status not in (QUEUED, RUNNING, SUSPENDED):
+        return False
+    with ctx.escalations() as escalations:
+        waiting = [
+            e
+            for each in _with_children(store, run_id)
+            for e in escalations.query(run_id=each)
+            if e.status in ("open", "claimed")
+        ]
+    if waiting:
+        questions = ", ".join(f"'{e.title}' ({e.escalation_id})" for e in waiting)
+        raise Conflict(f"Run '{run_id}' waits for an answer to {questions}")
+    job = store.find_one(JOBS_COLLECTION, {"run_id": run_id})
+    if job is None or not (
+        job["status"] == QUEUED
+        or store.find_one(
+            JOBS_COLLECTION, {"job_id": job["job_id"], "status": CLAIMED, **expired()}
+        )
+    ):
+        raise Conflict(f"Run '{run_id}' is {run.status}: a worker is executing it")
+    # Before a worker takes it: with a missing server or model the run would end
+    spec = job["spec"]
+    run_engine = engine(ctx, bool(spec.get("dry_run")))
+    check_model(run_engine, spec["definition"])
+    if errors := run_engine.preflight(spec["definition"], spec["workflow_input"]):
+        raise Invalid("The run can't go on here", errors)
+    _work_on(ctx, run_id)
+    deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
+    while ctx.run_worker and time.monotonic() < deadline:
+        now = status.get_run(run_id, include_nodes=False)
+        claimed = store.find_one(JOBS_COLLECTION, {"job_id": job["job_id"]})
+        if now is None or not claimed or claimed["status"] == DONE:
+            break
+        if claimed["status"] == CLAIMED and now.status != SUSPENDED:
+            break
+        time.sleep(0.01)
+    return True
+
+
 def resume_run(
     ctx: "AppContext", run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
 ) -> RunResumed:
-    """Queue a new run that resumes a failed, cancelled or abandoned one with the same
+    """Go on with a run whose process has ended, if everything it asked is answered; else
+    queue a new run that resumes a failed, cancelled or abandoned one with the same
     input: the definition it ran, or the listed workflow ``file`` (a changed version of
     the same workflow). What had finished is restored from its checkpoints unless it
     changed (:mod:`~agent_framework.core.resume`) or is ``from_node`` (one of the plan's
@@ -828,6 +935,8 @@ def resume_run(
         Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
+    if file is None and from_node is None and _continue(ctx, run_id):
+        return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = uuid.uuid4().hex
     launch(ctx, new_run_id, "run", spec, spec["definition"], resumes=(run_id, plan))
@@ -947,7 +1056,7 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
     """Cancel a queued, running or suspended run and its open escalations.
 
     The cancel request is a flag on the run: the worker running it stops
-    before its next node; a queued run is cancelled when a worker claims it.
+    before its next node. A run that no worker executes is cancelled at once.
 
     Raises:
         Invalid: No responder name
@@ -963,4 +1072,10 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
         if run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
             raise Conflict(f"Run '{run_id}' is {run.get('status')}: nothing to cancel")
         cancelled = store.cancel_run(run_id, responder)
+    # Its worker reads the request; without one (its process has ended) it ends here
+    run_store = ctx.run_store()
+    queue, canceller = JobQueue(run_store), f"cancel:{uuid.uuid4().hex}"
+    if (job := queue.claim(canceller, run_ids=[run_id])) is not None:
+        _record_cancelled(run_store, run_id, responder)
+        queue.finish(job["job_id"], canceller)
     return RunCancelled(run_id=run_id, escalations_cancelled=cancelled)

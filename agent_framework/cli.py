@@ -27,7 +27,9 @@ agent-framework worker --store status.db                          # execute queu
 
 import argparse
 import os
+import signal
 import sys
+import threading
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
@@ -57,11 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
     _add_allowed_host(studio)
-    studio.add_argument(
-        "--no-worker",
-        action="store_true",
-        help="Don't execute runs in this process: they wait for agent-framework worker",
-    )
+    _add_no_worker(studio)
     worker = commands.add_parser(
         "worker",
         help="Execute queued runs of the studio's store (SQLite to share it between processes)",
@@ -93,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--host", default="127.0.0.1", help="Address to bind with --http")
     mcp.add_argument("--port", type=int, default=8766, help="Port with --http (default: 8766)")
     _add_allowed_host(mcp)
+    _add_no_worker(mcp)
     mcp.add_argument(
         "--no-token",
         action="store_true",
@@ -185,6 +184,14 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _add_no_worker(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-worker",
+        action="store_true",
+        help="Don't execute runs in this process: they wait for agent-framework worker",
+    )
 
 
 def _add_allowed_host(parser: argparse.ArgumentParser) -> None:
@@ -304,13 +311,17 @@ def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
         return HttpClient(args.server)
     from .application.context import AppContext
 
-    return LocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+    ctx = _from_studio_options(parser, args, AppContext.from_settings)
+    ctx.own_runs = set()  # a command executes what it starts, not what others left behind
+    return LocalClient(ctx)
 
 
 def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """A command of :mod:`agent_framework.interfaces.commands` on the chosen client."""
     from .interfaces.commands import run
 
+    if not args.server:
+        _stop_on_sigterm()  # it executes the run it starts
     client = _client(parser, args)
     try:
         run(client, args, local=not args.server)
@@ -335,15 +346,36 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
     return app
 
 
+def _stop_on_sigterm() -> None:
+    """Treat SIGTERM like Ctrl-C, so that the process cleans up."""
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
+def _exit_on_signals(close: Callable[[], None]) -> None:
+    """End the process on SIGTERM and Ctrl-C, after ``close``. A stdio server waits for its
+    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself."""
+
+    def end(*_: Any) -> None:
+        closing = threading.Thread(target=close, daemon=True)  # the signal may have come
+        closing.start()  # while this thread held a lock that closing needs
+        closing.join(10)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
+
+
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Run a worker on the studio options' store until interrupted.
 
-    On Ctrl-C its running jobs go back to the queue: another worker starts them over.
+    On Ctrl-C or SIGTERM (systemd, Docker) its running jobs go back to the queue: another
+    worker goes on with them.
     """
     from .application.context import AppContext
 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
     ctx.terminal_logs = True
+    _stop_on_sigterm()
     max_jobs = args.max_jobs or ctx.settings.max_jobs
     worker = ctx.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
     print(f"Worker {worker.name} on {ctx.store}", flush=True)
@@ -351,7 +383,10 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         while worker.is_alive():
             worker.join(1.0)
     except KeyboardInterrupt:
-        worker.stop(release=True)
+        ctx.close()
+        if worker.is_alive():  # in something that can't be cancelled: Python would wait for it
+            sys.stdout.flush()
+            os._exit(0)
 
 
 def _from_studio_options(
@@ -423,7 +458,9 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     else:
         from .application.context import AppContext
 
-        client = AsyncLocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+        ctx = _from_studio_options(parser, args, AppContext.from_settings)
+        ctx.run_worker = not args.no_worker
+        client = AsyncLocalClient(ctx)
 
     token = os.environ.get(MCP_TOKEN_VARIABLE)
     if args.http and not is_loopback(args.host) and not token:
@@ -437,12 +474,17 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
     async def serve() -> None:
         async with client:
+            if not args.server and not args.no_worker:
+                # Not only on its first run: a session that ended may have left runs behind
+                await anyio.to_thread.run_sync(client.ctx.worker)
             server = build_server(client)
             if args.http:
                 await _serve_http(server, args.host, args.port, args.allowed_host, token)
             else:
                 await server.run_stdio_async()
 
+    if not args.http and not args.server:  # uvicorn handles signals itself
+        _exit_on_signals(ctx.close)
     anyio.run(serve)
 
 

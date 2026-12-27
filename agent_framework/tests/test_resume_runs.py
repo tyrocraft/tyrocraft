@@ -163,7 +163,7 @@ def test_a_failed_run_is_resumed_as_a_new_linked_run(ctx: AppContext, model: Mod
 def test_a_cancelled_run_asks_again(ctx: AppContext, model: Model) -> None:
     run_id = uc.start_run(ctx, "w.json", {})
     _status(ctx, run_id, "suspended")
-    with pytest.raises(Conflict, match="nothing to resume"):
+    with pytest.raises(Conflict, match="waits for an answer"):
         uc.resume_run(ctx, run_id)
     uc.cancel_run(ctx, run_id, "alex")
     assert _status(ctx, run_id, "cancelled").resumable
