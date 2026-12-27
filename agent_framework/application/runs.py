@@ -38,6 +38,7 @@ from ..core.events import record_event
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
+from ..core.nodes.base import NodeExecutionResult
 from ..core.nosql_engine import NoSQLEngine
 from ..core.records import WORKER_STOPPED
 from ..core.resume import Plan
@@ -55,7 +56,7 @@ from ..core.status_logger import (
     WorkflowStatusLogger,
 )
 from ..core.workflow_engine import WorkflowEngine
-from ..core.workflow_exceptions import WorkflowError
+from ..core.workflow_exceptions import WorkflowCancelledError, WorkflowError, root_cause
 from ..dry_run import DryRunClient
 from ..runtime.leases import expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
@@ -118,7 +119,7 @@ def presentations(definition: Record) -> Dict[str, str]:
 class RunLogger(WorkflowStatusLogger):
     """Records a run, with payloads, and reports its run ID once recorded. When the ``job``
     that executes it is handed over to another worker, neither the run nor its open nodes
-    have ended: what the cancelled task reports isn't recorded."""
+    have ended: that its task was cancelled isn't recorded as their end."""
 
     def __init__(
         self,
@@ -140,12 +141,23 @@ class RunLogger(WorkflowStatusLogger):
                 self.on_start(run_id)
 
     def workflow_finished(self, *args: Any, **kwargs: Any) -> None:
-        if not self.job.get(HANDED_OVER):
+        if not (kwargs.get("cancelled") and self.job.get(HANDED_OVER)):
             super().workflow_finished(*args, **kwargs)
 
-    def node_finished(self, *args: Any, **kwargs: Any) -> None:
-        if not self.job.get(HANDED_OVER):
-            super().node_finished(*args, **kwargs)
+    def node_finished(
+        self,
+        node_run_id: str,
+        result: Optional[NodeExecutionResult] = None,
+        error: Optional[BaseException] = None,
+        only_if_open: bool = False,
+    ) -> None:
+        if error is not None:
+            cause: Optional[str] = type(root_cause(error)).__name__
+        else:
+            cause = str((result.metadata or {}).get("error_cause")) if result else None
+        cancelled = cause in (asyncio.CancelledError.__name__, WorkflowCancelledError.__name__)
+        if not (cancelled and self.job.get(HANDED_OVER)):
+            super().node_finished(node_run_id, result, error, only_if_open)
 
 
 def _now() -> str:
@@ -217,11 +229,19 @@ def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
         status.workflow_finished(run_id, False, error=error)
 
 
+def _unfinished_children(store: NoSQLEngine, run_id: str) -> List[RunSummary]:
+    """The runs that the run's workflow nodes run and that haven't ended."""
+    children = WorkflowStatusLogger(store=store).child_runs(run_id)
+    return [child for child in children if child.status in (QUEUED, RUNNING, SUSPENDED)]
+
+
 def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
     """Close the node records a lost worker left open; the run resumes from its
     checkpoints (those nodes restart). Their escalations are kept for the
     restarted nodes (``EscalationStore.keep_for_resume``), the run's other
-    active ones cancelled."""
+    active ones cancelled. The same goes for its child runs, which go on with it."""
+    for child in _unfinished_children(store, run_id):
+        _forget_lost_attempt(store, child.run_id)
     with store.transaction():
         left_open = store.find(
             NODES_COLLECTION, {"run_id": run_id, "status": {"$in": [RUNNING, WAITING]}}
@@ -251,7 +271,10 @@ def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
 
 
 def _record_cancelled(store: NoSQLEngine, run_id: str, by: str) -> None:
-    """Record a run that no worker executes as cancelled."""
+    """Record a run that no worker executes as cancelled, and its child runs."""
+    for child in _unfinished_children(store, run_id):
+        EscalationStore(store).cancel_run(child.run_id, by)
+        _record_cancelled(store, child.run_id, by)
     _forget_lost_attempt(store, run_id)
     EscalationStore(store).drop_resumable(run_id)
     WorkflowStatusLogger(store=store).workflow_finished(
@@ -883,6 +906,12 @@ def resume_plan(
     )
 
 
+def _with_children(store: NoSQLEngine, run_id: str) -> List[str]:
+    """The run and the unfinished runs of its workflow nodes, at any depth."""
+    children = _unfinished_children(store, run_id)
+    return [run_id, *(each for c in children for each in _with_children(store, c.run_id))]
+
+
 def _continue(ctx: "AppContext", run_id: str) -> bool:
     """Let this process's worker go on with an unfinished run that no worker executes;
     False: the run has ended (or there is none).
@@ -897,7 +926,12 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
     if run is None or run.parent_run_id or run.status not in (QUEUED, RUNNING, SUSPENDED):
         return False
     with ctx.escalations() as escalations:
-        waiting = [e for e in escalations.query(run_id=run_id) if e.status in ("open", "claimed")]
+        waiting = [
+            e
+            for each in _with_children(store, run_id)
+            for e in escalations.query(run_id=each)
+            if e.status in ("open", "claimed")
+        ]
     if waiting:
         questions = ", ".join(f"'{e.title}' ({e.escalation_id})" for e in waiting)
         raise Conflict(f"Run '{run_id}' waits for an answer to {questions}")
@@ -909,6 +943,12 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
         )
     ):
         raise Conflict(f"Run '{run_id}' is {run.status}: a worker is executing it")
+    # Before a worker takes it: with a missing server or model the run would end
+    spec = job["spec"]
+    run_engine = engine(ctx, bool(spec.get("dry_run")))
+    check_model(run_engine, spec["definition"])
+    if errors := run_engine.preflight(spec["definition"], spec["workflow_input"]):
+        raise Invalid("The run can't go on here", errors)
     _work_on(ctx, run_id)
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while ctx.run_worker and time.monotonic() < deadline:
