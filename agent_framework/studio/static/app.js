@@ -2543,7 +2543,9 @@ function nodeForms(definition, commit, openCards) {
         ? el("ul", { class: "chosen" }, chosen.map((id) => el("li", {}, el("span", { class: "mono" }, id),
           el("button", { type: "button", class: "link", "aria-label": `Remove the dependency on ${id}`, onclick: () => choose(chosen.filter((other) => other !== id)) }, icon("close")))))
         : el("p", { class: "muted" }, "None: it starts at once."),
-      possible.length ? add : el("p", { class: "muted small" }, "All other steps depend on it."));
+      possible.length ? add
+        : nodes.some((other) => other.node_id !== node.node_id && !chosen.includes(other.node_id))
+          ? el("p", { class: "muted small" }, "The other steps depend on it.") : null);
   };
 
   const text = (label, value, onchange, attrs = {}) => {
