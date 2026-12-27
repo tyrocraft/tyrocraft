@@ -893,7 +893,24 @@ class WorkflowEngine:
                 await self._finish_checkpoints(run_id, success=False)
             raise
         result.metadata["run_id"] = run_id
-        await self._finish_checkpoints(run_id, result.success)
+        # The run has ended, whatever happens to its task: half recorded, it would run again
+        end = asyncio.ensure_future(self._record_end(run_id, workflow_definition, result, capture))
+        try:
+            await asyncio.shield(end)
+        except asyncio.CancelledError:
+            await end
+            raise
+        return result
+
+    async def _record_end(
+        self,
+        run_id: str,
+        workflow_definition: Dict[str, Any],
+        result: WorkflowExecutionResult,
+        capture: bool,
+    ) -> None:
+        """Record the output and the end of a run, then let go of its checkpoints."""
+        status = self._status_logger
         if status:
             if capture:
                 await report_status_async(status.record_payload, run_id, "output", result.output)
@@ -906,26 +923,26 @@ class WorkflowEngine:
                 nodes_failed=result.nodes_failed,
                 cancelled=bool(result.metadata.get("cancelled")),
             )
-            if (
-                self._recommendations is not False
-                and self._escalations is not None
-                and not isinstance(self._llm_client, DryRunClient)
-            ):
-                from .recommendations import refresh_recommendations  # only if switched on
+        await self._finish_checkpoints(run_id, result.success)
+        if not status:
+            return
+        if (
+            self._recommendations is not False
+            and self._escalations is not None
+            and not isinstance(self._llm_client, DryRunClient)
+        ):
+            from .recommendations import refresh_recommendations  # only if switched on
 
-                options = (
-                    dict(self._recommendations)
-                    if isinstance(self._recommendations, Mapping)
-                    else {}
-                )
-                await report_status_async(
-                    refresh_recommendations,
-                    status,
-                    workflow_definition.get("workflow_id", "unknown"),
-                    definition=workflow_definition,
-                    **options,
-                )
-        return result
+            options = (
+                dict(self._recommendations) if isinstance(self._recommendations, Mapping) else {}
+            )
+            await report_status_async(
+                refresh_recommendations,
+                status,
+                workflow_definition.get("workflow_id", "unknown"),
+                definition=workflow_definition,
+                **options,
+            )
 
     def _record_assets(
         self, status: WorkflowStatusLogger, run_id: str, workflow_definition: Dict[str, Any]

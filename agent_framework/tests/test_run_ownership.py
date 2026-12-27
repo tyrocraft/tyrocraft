@@ -1,11 +1,13 @@
 """Who goes on with a run whose process has ended (#616, #574, #608, #620)."""
 
+import argparse
 import json
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List
@@ -216,3 +218,138 @@ def test_the_mcp_server_starts_its_worker(
     monkeypatch.setattr("mcp.server.mcpserver.MCPServer.run_stdio_async", AsyncMock())
     cli.main(["mcp", "--store", str(project / "s.sqlite"), *flags])
     assert bool(started) is works
+
+
+@pytest.fixture
+def nested(project: Path) -> Path:
+    """``parent.json``, whose workflow node runs the workflow that asks a person."""
+    definition = json.loads((EXAMPLES_DIR / FLOW).read_text())
+    call = {
+        "node_id": "call",
+        "node_type": "workflow",
+        "dependencies": [],
+        "workflow_config": {"workflow": FLOW},
+        "input_mapping": {name: {"from": f"workflow_input.{name}"} for name in _input()},
+        "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+    }
+    any_object = {"schema": {"source_type": "inline", "inline": {"type": "object"}}}
+    parent = {
+        "workflow_id": "parent",
+        "workflow_name": "Parent",
+        "version": "1.0.0",
+        "execution_strategy": definition["execution_strategy"],
+        "workflow_input": any_object,
+        "workflow_output": any_object,
+        "nodes": [call],
+    }
+    (project / "workflows" / "parent.json").write_text(json.dumps(parent))
+    return project
+
+
+def _asked_inside(ctx: AppContext) -> Dict[str, str]:
+    """A parent run that waits for the question of its child run."""
+    run_id = str(runs_uc.start_run(ctx, "parent.json", _input()))
+    [asked] = _wait_for(lambda: escalations_uc.list_escalations(ctx, status=["open"]).escalations)
+    assert asked.run_id != run_id
+    return {"parent": run_id, "child": asked.run_id, "question": asked.escalation_id}
+
+
+def test_an_answer_inside_a_child_run_counts_after_a_hand_over(
+    nested: Path, contexts: Callable[[], AppContext]
+) -> None:
+    first = contexts()
+    ids = _asked_inside(first)
+    first.close()
+    second = contexts()
+    second.own_runs = set()
+    with pytest.raises(Conflict, match=f"waits for an answer to .*{ids['question']}"):
+        runs_uc.resume_run(second, ids["parent"])
+    _approve(second, ids["child"])
+    runs_uc.resume_run(second, ids["parent"])
+    _wait_for(lambda: runs_uc.get_run(second, ids["parent"]).status == "succeeded", 15)
+    everything = escalations_uc.list_escalations(second).escalations
+    assert [e.escalation_id for e in everything] == [ids["question"]]  # not asked again
+
+
+def test_cancelling_a_left_run_ends_its_child_runs(
+    nested: Path, contexts: Callable[[], AppContext]
+) -> None:
+    first = contexts()
+    ids = _asked_inside(first)
+    first.close()
+    (second := contexts()).run_worker = False
+    runs_uc.cancel_run(second, ids["parent"], "kim")
+    assert runs_uc.get_run(second, ids["parent"]).status == "cancelled"
+    assert runs_uc.get_run(second, ids["child"]).status == "cancelled"
+    assert not escalations_uc.list_escalations(second, status=["open", "claimed"]).escalations
+
+
+def test_a_run_that_ends_while_its_process_closes_is_not_run_again(
+    contexts: Callable[[], AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending, go_on = threading.Event(), threading.Event()
+    record = runs_uc.RunLogger.record_payload
+
+    def slowly(self: Any, run_id: str, kind: str, *args: Any, **kwargs: Any) -> Any:
+        if kind == "output" and not kwargs.get("node_run_id") and len(args) == 1:
+            ending.set()
+            go_on.wait(10)
+        return record(self, run_id, kind, *args, **kwargs)
+
+    first = contexts()
+    run_id = _suspended(first)
+    monkeypatch.setattr(runs_uc.RunLogger, "record_payload", slowly)
+    _approve(first, run_id)
+    assert ending.wait(10)
+    closing = threading.Thread(target=first.close)
+    closing.start()
+    time.sleep(0.2)
+    go_on.set()
+    closing.join(10)
+
+    second = contexts()
+    second.worker()
+    _wait_for(
+        lambda: (
+            (second.run_store().find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"]
+            == "done"
+        )
+    )
+    run = runs_uc.get_run(second, run_id)
+    assert run.status == "succeeded" and len(run.escalations) == 1
+    assert len([n for n in run.nodes if n.node_id == "total"]) == 1
+
+
+def test_the_mcp_server_ends_on_sigterm_while_its_client_is_connected(project: Path) -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-c", MAIN, "mcp", "--store", str(project / "s.sqlite")],
+        cwd=project,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert process.stdin and process.stdout
+        hello = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        }
+        process.stdin.write(json.dumps(hello).encode() + b"\n")
+        process.stdin.flush()
+        assert process.stdout.readline()  # it serves
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(12) == 0
+    finally:
+        process.kill()
+
+
+def test_the_commands_to_go_on_keep_every_option() -> None:
+    args = argparse.Namespace(store="s.db", schemas=[Path("a"), Path("b c")], mcp=Path("m.json"))
+    run = {"run_id": "r1", "escalations": []}
+    text = commands._how_to_go_on(run, args, local=True)
+    assert text.endswith("runs resume r1 --store s.db --schemas a --schemas 'b c' --mcp m.json")
