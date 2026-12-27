@@ -758,9 +758,7 @@ class WorkflowStatusLogger:
         unknown = [r["run_id"] for r in runs if r.get("status") == FAILED and "rejected" not in r]
         rejected = self._rejected(unknown)
         return [
-            {**r, "rejected": r["run_id"] in rejected}
-            if r.get("status") == FAILED and "rejected" not in r
-            else r
+            {**r, "rejected": True} if r["run_id"] in rejected and "rejected" not in r else r
             for r in runs
         ]
 
