@@ -48,6 +48,13 @@ def studio(tmp_path: Path) -> Iterator[TestClient]:
         yield client
 
 
+CLARIFY = "prebuilt:clarify_and_build.json"
+
+
+def _example(studio: TestClient, file: str) -> Any:
+    return studio.get(f"/api/workflows/{file}").json()["run"]["input"]
+
+
 def _asked(studio: TestClient) -> Dict[str, Any]:
     """A run that waits for an answer: its escalation."""
     run_id = _start_approval(studio)
@@ -276,7 +283,7 @@ def test_a_workflow_is_duplicated_edited_and_saved(studio: TestClient, tmp_path:
             await page.waitForURL(/#\\/create$/);
             await page.getByLabel("Workflow name").fill("My copy");
             await page.getByLabel("Workflow name").press("Tab");
-            await page.getByText("valid", { exact: true }).waitFor();
+            await page.locator(".draft-status .status.succeeded").waitFor();
             await page.getByRole("button", { name: "Save as…" }).click();
             await page.getByLabel("File name").fill("copy.json");
             await page.locator(".save").getByRole("button", { name: "Save", exact: true }).click();
@@ -289,9 +296,7 @@ def test_a_workflow_is_duplicated_edited_and_saved(studio: TestClient, tmp_path:
 
 @needs_browser
 def test_the_conversation_goes_on_with_each_message(studio: TestClient) -> None:
-    started = studio.post(
-        "/api/runs", json={"file": "prebuilt:clarify_and_build.json", "input": {"task": "Sum up"}}
-    )
+    started = studio.post("/api/runs", json={"file": CLARIFY, "input": _example(studio, CLARIFY)})
     assert started.status_code == 202, started.text
     with _serving(studio.app) as url:
         found = in_browser(
@@ -340,7 +345,8 @@ def _input() -> Any:
 @needs_browser
 def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_path: Path) -> None:
     _asked(studio)
-    (tmp_path / "elsewhere").mkdir()
+    for folder in ("workflows/inner", "schemas", "prompts"):
+        (tmp_path / folder).mkdir()
     with _serving(studio.app) as url:
         found = in_browser(
             url,
@@ -352,7 +358,7 @@ def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_pat
 
             await page.locator("label.setting, div.setting", { hasText: /^Workflows/ }).getByRole("button", { name: "Browse…" }).click();
             const picker = page.locator("dialog.picker");
-            await picker.locator(".picker-list").getByText("elsewhere").waitFor();
+            await picker.locator(".picker-list").getByText("inner").waitFor();
             await picker.getByRole("button", { name: "Choose this folder" }).click();
             await picker.waitFor({ state: "detached" });
             await page.getByRole("button", { name: "Discard" }).click();
