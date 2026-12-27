@@ -24,6 +24,12 @@ ALLOWED_ORIGINS = [
 ]
 
 
+_PROXY_HEADERS = ("forwarded", "via", "x-real-ip")
+
+#: In a request's scope: the server is called by names given to it, so perhaps through a proxy
+_NAMED = "agent_framework.named_host"
+
+
 def _address(host: str) -> str:
     """``host`` (a ``Host`` header, or an address to bind) without port and brackets, lower case."""
     if host.startswith("["):
@@ -42,13 +48,15 @@ def is_loopback(host: str) -> bool:
 
 def is_local(request: Request) -> bool:
     """Whether the request comes from this machine: its sender and the host it names are
-    loopback ones, and no proxy says that it passes it on for somebody else."""
+    loopback ones, and nothing speaks for a proxy that passes it on for somebody else
+    (its headers, or ``names`` of :class:`HostGuard`)."""
     headers = request.headers
     return (
         request.client is not None
         and is_loopback(request.client.host)
         and is_loopback(headers.get("host", ""))
-        and not any(name in headers for name in ("forwarded", "x-forwarded-for", "x-real-ip"))
+        and not request.scope.get(_NAMED)
+        and not any(h.startswith("x-forwarded-") or h in _PROXY_HEADERS for h in headers)
     )
 
 
@@ -79,6 +87,8 @@ class HostGuard:
                 error = "Unknown host name: allow it with --allowed-host when starting the server"
                 await JSONResponse({"error": error}, status_code=421)(scope, receive, send)
                 return
+        if len(self.names) > 1:
+            scope = {**scope, _NAMED: True}
         await self.app(scope, receive, send)
 
 
@@ -90,8 +100,9 @@ class TokenGuard:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and self.token:
-            sent = Headers(scope=scope).get("authorization", "")
-            if not hmac.compare_digest(sent.encode(), f"Bearer {self.token}".encode()):
+            scheme, _, sent = Headers(scope=scope).get("authorization", "").partition(" ")
+            matches = hmac.compare_digest(sent.strip().encode("latin-1"), self.token.encode())
+            if scheme.lower() != "bearer" or not matches:
                 error = f"A bearer token is needed: the server's {MCP_TOKEN_VARIABLE}"
                 headers = {"WWW-Authenticate": "Bearer"}
                 await JSONResponse({"error": error}, 401, headers)(scope, receive, send)

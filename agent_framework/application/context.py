@@ -52,7 +52,8 @@ def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompl
 def _server(base_url: Optional[str]) -> Tuple[str, str]:
     """The scheme and the host with its port that ``base_url`` names."""
     url = urlsplit(base_url or "")
-    return url.scheme.lower(), url.netloc.lower()
+    port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+    return url.scheme, f"{url.hostname}:{port}"
 
 
 class AppContext:
@@ -97,6 +98,8 @@ class AppContext:
         # lock serializes all writes of this process
         self._run_stores: List[NoSQLEngine] = []
         self._run_stores_guard = threading.Lock()
+        #: Held while settings are checked, written and applied
+        self.settings_guard = threading.Lock()
         #: Whether queued runs start this process's own worker (:meth:`worker`);
         #: off, runs wait for another process's (``agent-framework worker``)
         self.run_worker = True

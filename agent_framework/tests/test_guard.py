@@ -44,7 +44,7 @@ def settings_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def app(keys: List[Any], settings_file: Path) -> Any:
-    return create_app(settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"])
+    return create_app(settings_path=settings_file, run_worker=False)
 
 
 @pytest.fixture
@@ -63,9 +63,7 @@ def _put(client: TestClient, query: str = "", headers: Any = None, **changes: An
     return client.put(f"/api/settings{query}", json=document, headers=headers)
 
 
-@pytest.mark.parametrize(
-    "host", ["127.0.0.1:8765", "LocalHost:1", "[::1]:8765", "10.0.0.7", "studio.lan:80"]
-)
+@pytest.mark.parametrize("host", ["127.0.0.1:8765", "LocalHost:1", "[::1]:8765", "10.0.0.7"])
 def test_known_hosts_are_served(local: TestClient, host: str) -> None:
     for path in ("/api/settings", "/"):
         assert local.get(path, headers={"host": host}).status_code == 200
@@ -92,18 +90,19 @@ def test_no_request_makes_the_studio_read_another_variable(
 
 
 def test_approvals_and_mcp_servers_change_only_on_the_machine(
-    local: TestClient, remote: TestClient
+    local: TestClient, remote: TestClient, settings_file: Path
 ) -> None:
-    changes = {"unattended_tools": ["ledger/book"], "mcp": "mcp.json"}
+    changes = {"unattended_tools": ["ledger/book"], "mcp": "mcp.json", "model_registry": "r.db"}
+    (settings_file.parent / "r.db").write_text("{}")
     refused = _put(remote, **changes)
     assert refused.status_code == 422 and set(refused.json()["errors"]) == set(changes)
-    proxied = _put(local, headers={"x-forwarded-for": "192.168.1.9"}, **changes)
-    assert proxied.status_code == 422
+    for header in ("x-forwarded-for", "x-forwarded-proto", "forwarded", "via", "x-real-ip"):
+        assert _put(local, headers={header: "x"}, **changes).status_code == 422
     assert _put(remote, max_jobs=3).status_code == 200  # the rest may change
     assert _put(local, **changes).status_code == 200
     assert _put(remote, max_jobs=4).status_code == 200  # what is unchanged isn't refused
     assert local.get("/api/settings").json()["locked"] == ["api_key_env"]
-    assert remote.get("/api/settings").json()["locked"] == ["api_key_env", *reversed([*changes])]
+    assert remote.get("/api/settings").json()["locked"] == ["api_key_env", *sorted(changes)]
 
 
 def test_a_new_server_gets_the_key_only_once_confirmed(
@@ -120,6 +119,35 @@ def test_a_new_server_gets_the_key_only_once_confirmed(
     assert _put(local, base_url="http://new/v1").json()["api_key_withheld"]
     assert not _put(local, "?send_key=1").json()["api_key_withheld"]
     assert keys[-1] == ("http://new/v1", KEY)
+
+
+def test_a_studio_with_a_name_may_be_behind_a_proxy(settings_file: Path) -> None:
+    """A proxy on the machine may pass requests on without saying so."""
+    app = create_app(settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"])
+    client = TestClient(app)
+    assert client.get("/", headers={"host": "studio.lan:80"}).status_code == 200
+    assert _put(client, unattended_tools=["ledger/book"]).status_code == 422
+
+
+def test_files_are_copied_only_on_the_machine(local: TestClient, remote: TestClient) -> None:
+    for path, body in (
+        ("/api/assets/copy", {"direction": "export", "workflows": "out"}),
+        ("/api/store/copy", {"target": "other.json"}),
+    ):
+        assert remote.post(path, json=body).status_code == 403
+        assert local.post(path, json=body).status_code != 403
+
+
+@pytest.mark.parametrize("url", ["http://[bad/v1", "http://h:port/v1", "http://", "ftp://h"])
+def test_an_address_that_cannot_be_used_is_not_saved(
+    local: TestClient, settings_file: Path, url: str
+) -> None:
+    assert set(_put(local, base_url=url).json()["errors"]) == {"base_url"}
+    assert load_settings(settings_file).base_url == "http://llm/v1"
+
+
+def test_the_default_port_is_the_same_server(local: TestClient, keys: List[Any]) -> None:
+    assert not _put(local, base_url="http://LLM:80/v1").json()["api_key_withheld"]
 
 
 def test_a_restart_confirms_the_server(
@@ -139,6 +167,8 @@ def test_mcp_over_http_asks_for_the_token() -> None:
     client = TestClient(HostGuard(TokenGuard(PlainTextResponse("ok"), "t0ken")))
     assert client.get("/").status_code == 401
     assert client.get("/", headers={"authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/", headers={"authorization": "Basic t0ken"}).status_code == 401
+    assert client.get("/", headers={"authorization": "bearer t0ken"}).status_code == 200
     sent = {"authorization": "Bearer t0ken"}
     assert client.get("/", headers=sent).status_code == 200
     assert client.get("/", headers={**sent, "host": "evil.example"}).status_code == 421

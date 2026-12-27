@@ -12,6 +12,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
+from urllib.parse import urlsplit
 
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.nosql_engine import resolve_store, store_problem
@@ -265,8 +266,14 @@ class StudioSettings:
             errors["log_level"] = f"must be one of {', '.join((LOG_OFF, *LOG_LEVELS))}"
         if self.model and not self.base_url:
             errors["model"] = "needs a base URL"
-        if self.base_url and not re.match(r"^https?://", self.base_url):
-            errors["base_url"] = "must start with http:// or https://"
+        if self.base_url:
+            try:
+                url = urlsplit(self.base_url)
+                valid = url.scheme in ("http", "https") and url.hostname and url.port != 0
+            except ValueError:  # e.g. brackets that aren't closed, a port that is no number
+                valid = False
+            if not valid:
+                errors["base_url"] = "must be an address that starts with http:// or https://"
         return errors
 
 
