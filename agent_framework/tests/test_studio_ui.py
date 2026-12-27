@@ -1381,8 +1381,8 @@ const [url, run] = process.argv.slice(1);
   // Wide windows: what a page shows starts on its four equal columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
-  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
-    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h1"],
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h1"], [run, ".side-tiles .tile"]]) {
     for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {

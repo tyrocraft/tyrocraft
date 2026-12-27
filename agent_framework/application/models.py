@@ -1188,6 +1188,9 @@ class SavedWorkflow(WorkflowDescription):
 
     file: str
     revision: Optional[int] = Field(None, description="The stored revision (store assets)")
+    content_version: Optional[str] = Field(
+        None, description="What a save that replaces it has to name"
+    )
 
 
 class SchemaDirectory(Model):

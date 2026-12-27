@@ -376,7 +376,8 @@ def list_runs(
     workflow or error; ``since``: only runs started after this time; ``dry_runs`` False: only
     real ones. With ``limit``, ``total`` says how many match."""
     with ctx.status() as status_logger:
-        if search or since or not dry_runs or "," in (status or "") or status == "rejected":
+        several = "," in (status or "") or status in (FAILED, "rejected")
+        if search or since or not dry_runs or several:
             matching = _matching(
                 status_logger, workflow_id, status, finished_after, since, dry_runs
             )
@@ -803,7 +804,12 @@ def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
         )
         return RunAccepted(run_id=started)
 
-    return once(ctx, asked.idempotency_key, _request("build", asked), start)
+    request = _request("build", asked)
+    # When the task was described isn't what it asks for: the MCP server sets it on every call
+    metadata = request["task"].get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop("clarification_timestamp", None)
+    return once(ctx, asked.idempotency_key, request, start)
 
 
 def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> RunResumed:
@@ -895,13 +901,14 @@ def once(
     if known is not None and known["request"] != asked:
         raise Conflict(f"The idempotency key '{key}' was used for another request")
     run_id = (known or record)["run_id"]
-    if known is not None and _appears(ctx, run_id):
-        return RunAccepted(run_id=run_id, repeated=True)
+    if known is not None and (running := _appears(ctx, key)):
+        return RunAccepted(run_id=running, repeated=True)
     try:
         accepted = start(run_id)
     except ApplicationError:  # nothing was started: the corrected request may use the key
-        with store.transaction():
-            store.delete(KEYS_COLLECTION, {"key": key})
+        if known is None:  # else it belongs to the request that recorded it
+            with store.transaction():
+                store.delete(KEYS_COLLECTION, {"key": key})
         raise
     if accepted.run_id != run_id:  # a run that was continued
         with store.transaction():
@@ -909,15 +916,17 @@ def once(
     return accepted
 
 
-def _appears(ctx: "AppContext", run_id: str) -> bool:
-    """Whether the run is recorded, or is soon: another caller may be starting it."""
+def _appears(ctx: "AppContext", key: str) -> Optional[str]:
+    """The key's run once it is recorded: another caller may be starting it, or going on with
+    an earlier one. None if there is none for a while."""
     status, deadline = WorkflowStatusLogger(store=ctx.run_store()), time.monotonic() + 5
     while time.monotonic() < deadline:
         ctx.run_store().refresh()
-        if status.get_run(run_id, include_nodes=False) is not None:
-            return True
+        record = ctx.run_store().find_one(KEYS_COLLECTION, {"key": key})
+        if record and status.get_run(record["run_id"], include_nodes=False) is not None:
+            return str(record["run_id"])
         time.sleep(0.05)
-    return False
+    return None
 
 
 def _queue_run(

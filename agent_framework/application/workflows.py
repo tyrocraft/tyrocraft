@@ -13,9 +13,12 @@ import hashlib
 import json
 import logging
 import os
+import shutil
+import sys
 import uuid
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, get_args
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, get_args
 
 from ..bpmn_export import to_bpmn
 from ..core import PREBUILT_WORKFLOWS_DIR
@@ -63,7 +66,7 @@ def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     Each entry has ``file`` (the relative path, with ``/``), ``definition``
     (the JSON object, or ``None``) and ``error`` (why the file is not a
     workflow definition: unreadable, not JSON, not an object or no
-    ``workflow_id``; else ``None``).
+    ``workflow_id``; else ``None``), and ``content_version``, a hash of what was read.
     """
     entries: Dict[str, Dict[str, Any]] = {}
     if workflows_dir is None:
@@ -72,9 +75,11 @@ def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     for path in sorted(root.rglob("*.json")):
         file = path.relative_to(root).as_posix()
         try:
+            body = path.read_bytes()
             entries[file] = {
                 "file": file,
-                **classify(json.loads(path.read_text(encoding="utf-8"))),
+                "content_version": _hash(body),
+                **classify(json.loads(body.decode("utf-8"))),
             }
         except (OSError, ValueError) as e:
             entries[file] = {
@@ -439,7 +444,7 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
             "file": file,
             "prebuilt": entry.get("prebuilt", False),
             "revision": entry.get("revision"),
-            "content_version": _content_version(ctx, {**entry, "file": file}),
+            "content_version": _content_version(entry),
             **detail,
             "input_schema": schemas.get("workflow_input"),
             "output_schema": schemas.get("workflow_output"),
@@ -667,21 +672,47 @@ def _check_unchanged(file: str, replaces: str, current: Optional[str]) -> None:
         )
 
 
-def _content_version(ctx: "AppContext", entry: Record) -> Optional[str]:
+def _content_version(entry: Record) -> Optional[str]:
     """What a listed workflow's content is known by: its revision, or a hash of its file; None
     for prebuilt ones, which nothing replaces."""
     if entry.get("revision") is not None:
         return f"r{entry['revision']}"
-    if entry.get("prebuilt") or ctx.workflows_dir is None:
-        return None
-    return _hash(Path(ctx.workflows_dir) / entry["file"])
+    return None if entry.get("prebuilt") else entry.get("content_version")
 
 
-def _hash(path: Path) -> Optional[str]:
+def _hash(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()[:16]
+
+
+@contextmanager
+def _directory_lock(directory: Path) -> Iterator[None]:
+    """Lets one thread or process at a time replace files in ``directory``."""
+    if sys.platform == "win32":  # not supported; without a lock between processes there
+        yield
+        return
+    import fcntl
+
+    handle = os.open(directory, os.O_RDONLY)
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-    except OSError:
-        return None
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)  # and with it the lock
+
+
+def _replace_file(file: str, target: Path, body: bytes, replaces: str) -> None:
+    """Overwrite ``target`` if it is still the version ``replaces``."""
+    if not target.is_file():
+        _check_unchanged(file, replaces, None)
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    with _directory_lock(target.parent):
+        _check_unchanged(file, replaces, _hash(target.read_bytes()))
+        try:
+            temporary.write_bytes(body)
+            shutil.copymode(target, temporary)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def save_workflow(
@@ -716,27 +747,24 @@ def save_workflow(
             with ctx.run_store().transaction():
                 if replaces is not None:
                     listed = ctx.workflow_files().get(file, {})
-                    _check_unchanged(
-                        file, replaces, _content_version(ctx, {"file": file, **listed})
-                    )
+                    _check_unchanged(file, replaces, _content_version(listed))
                 saved = assets.save("workflow", file, body.decode("utf-8"), author=author)
         except AssetError as e:
             raise BadRequest(str(e)) from e
         logger.info("Workflow %s saved, revision %s", file, saved.revision)
-        return SavedWorkflow.model_validate({"file": file, "revision": saved.revision, **detail})
+        stored = {"revision": saved.revision, "content_version": f"r{saved.revision}"}
+        return SavedWorkflow.model_validate({"file": file, **stored, **detail})
+    result = SavedWorkflow.model_validate({"file": file, "content_version": _hash(body), **detail})
     if replaces is not None:
-        _check_unchanged(file, replaces, _hash(target))
-        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-        temporary.write_bytes(body)
-        os.replace(temporary, target)
+        _replace_file(file, target, body, replaces)
         logger.info("Workflow %s replaced", file)
-        return SavedWorkflow.model_validate({"file": file, **detail})
+        return result
     try:
         _create_file(target, body)
     except FileExistsError:
         raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None
     logger.info("Workflow %s saved", file)
-    return SavedWorkflow.model_validate({"file": file, **detail})
+    return result
 
 
 def _schema_uses(ctx: "AppContext") -> Dict[str, List[Record]]:

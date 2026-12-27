@@ -156,6 +156,7 @@ def test_a_live_update_keeps_the_focus_and_says_what_is_new(
             await page.waitForTimeout(300);
             const chip = await page.evaluate(() => document.activeElement.textContent);
             await page.reload();
+            await page.locator("main h1").waitFor();
             await page.keyboard.press("Tab");
             const first = await page.evaluate(() => document.activeElement.textContent);
             await page.keyboard.press("Enter");
