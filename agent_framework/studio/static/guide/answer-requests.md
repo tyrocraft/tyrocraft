@@ -15,9 +15,9 @@ There are three kinds of request:
 
 | Kind | What it asks |
 |---|---|
-| **human task** | A question that is part of the workflow, such as approving a draft |
-| **node failure** | A step failed: decide how the run goes on |
-| **tool approval** | The run wants to do something with an effect outside the Studio: allow it or not |
+| **question** | A question that is part of the workflow, such as approving a draft |
+| **failed step** | A step failed: decide how the run goes on |
+| **tool call to approve** | The run wants to do something with an effect outside the Studio: allow it or not |
 
 The Inbox may also list **Workflow recommendations**: suggestions for improving a workflow, for the people who maintain it. No run waits for them. **Acknowledge** takes one off the open list.
 

@@ -31,13 +31,13 @@ The run's page opens by itself, and the run goes on if you close it. To come bac
 |---|---|
 | **queued** | Waiting to start |
 | **running** | Working |
-| **suspended** | Waiting for a person: [answer the request](answer-requests.md) |
+| **waiting** | Waiting for a person: [answer the request](answer-requests.md) |
 | **succeeded** | Finished, with a result |
 | **failed** | Stopped by an error or by an answer such as *Reject* |
 | **cancelled** | Stopped by a person |
 | **abandoned** | The program that ran it stopped before it was finished |
 
-The buttons above the list show one group at a time: **Running** includes queued runs, **Waiting** shows suspended ones, and **Failed** includes abandoned ones. **Hide dry runs** leaves out the trials. The small shapes under **Route** are the run's steps: green is done, red failed and orange waiting. Point at them to see their names.
+The buttons above the list show one group at a time: **Running** includes queued runs, **Waiting** shows those that wait for a person, and **Failed** includes abandoned ones. **Hide dry runs** leaves out the trials. The small shapes under **Route** are the run's steps: green is done, red failed and orange waiting. Point at them to see their names.
 
 ## Read the result
 

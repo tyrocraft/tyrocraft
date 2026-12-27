@@ -914,7 +914,8 @@ const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiti
 // every chip can count), dry runs optionally hidden, then the runs, status first
 function renderList(data, params) {
   const lib = window.studioLib;
-  const go = () => { location.hash = `#/?${params}`; };
+  // Another choice starts with the newest runs again
+  const go = () => { params.delete("show"); location.hash = `#/?${params}`; };
   setTimeout(() => {
     if (searchFocus === null) return;
     const box = document.querySelector(".run-search");
@@ -997,7 +998,7 @@ function renderList(data, params) {
     rows.length
       ? [runTable(rows), rows.length < data.total
         ? el("p", { class: "list-more" }, el("span", { class: "muted" }, `The newest ${rows.length} of ${data.total}. `),
-          el("button", { type: "button", onclick: () => { params.set("show", String(rows.length + pageSize())); go(); } }, "Load more"))
+          el("button", { type: "button", onclick: () => { params.set("show", String(rows.length + pageSize())); location.hash = `#/?${params}`; } }, "Load more"))
         : null]
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]

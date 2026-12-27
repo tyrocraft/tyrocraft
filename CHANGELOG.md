@@ -26,6 +26,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - MCP server, for agents that write workflows: a guide by topic, the available tools and models, dry runs of a definition that isn't saved, and replacing a saved workflow if nobody changed it meanwhile.
 - `idempotency_key` for starting and resuming runs and builds: a repeated request starts nothing new.
 - Before a run: fields that an `input_mapping` reads and its source can't have are errors, undeclared ones warnings. Schema errors and wrong references are reported together.
+- Studio: the Runs page searches all runs (`search`, `since`, `dry_runs` and several `status` in `GET /api/runs`) and loads more; a run's page starts with its result; requests show what they are about, when they time out, and lead to the next one. A node is called *step*, and a suspended run *waiting*.
 
 ### Fixed
 
