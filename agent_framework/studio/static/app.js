@@ -707,6 +707,21 @@ function forgetModels() {
   modelsRequest = null;
 }
 
+// Schemas by name, resolved (GET api/schemas/{name}), asked at most every 30 s; null for one that
+// can't be loaded, which validation reports
+const schemaRequests = new Map(); // name -> { at, promise }
+async function listedSchemas(names) {
+  const found = await Promise.all(names.map((name) => {
+    let request = schemaRequests.get(name);
+    if (!request || Date.now() - request.at > 30000) {
+      request = { at: Date.now(), promise: fetchJson(`api/schemas/${workflowPath(name)}`).then((detail) => detail.resolved, () => null) };
+      schemaRequests.set(name, request);
+    }
+    return request.promise;
+  }));
+  return Object.fromEntries(names.map((name, i) => [name, found[i]]));
+}
+
 // The MCP servers' tools (GET /api/tools), asked once per page load, and again once the settings change
 let toolsRequest = null;
 function listedTools() {
@@ -1541,7 +1556,7 @@ function renderWorkflows(data) {
     const open = () => { location.hash = href; };
     const stat = stats[workflow.workflow_id] || null;
     const last = stat?.last;
-    return el("tr", { class: "clickable", tabindex: "0", onclick: open,
+    return el("tr", { class: "clickable", tabindex: "0", "data-id": workflow.file, onclick: open,
       onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
     el("td", { class: "workflow-cell" },
       el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
@@ -1564,6 +1579,7 @@ function renderWorkflows(data) {
   };
 
   function draw() {
+    const restore = keepFocus(view); // the runs' figures come later, and a filter is a click here
     fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"], ["example", "Examples"]].map(([kind, label]) => el("button", {
       type: "button", class: workflowFilter.kind === kind ? "chip on" : "chip", "aria-pressed": String(workflowFilter.kind === kind),
       onclick: () => { workflowFilter.kind = kind; draw(); },
@@ -1584,6 +1600,8 @@ function renderWorkflows(data) {
           draw();
         } }, "Clear filters"))
         : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
+    restore();
+    watchTables(body);
   }
 
   show(
@@ -1630,7 +1648,10 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
           detail.prebuilt ? badge("unset", studioLib.workflowKind(detail)) : null),
         el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
           `${nodeCount} step${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
-          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
+          el("span", { class: "mono", title: "Workflow file" }, detail.file),
+          detail.revision ? ` · revision ${detail.revision}` : null,
+          detail.saved_at ? el("span", { title: time(detail.saved_at) }, ` saved ${studioLib.ago(detail.saved_at)}`,
+            detail.saved_by ? ` by ${detail.saved_by === "mcp" ? "an MCP client" : detail.saved_by}` : null) : null),
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
@@ -2446,12 +2467,16 @@ function nodeForms(definition, commit, openCards) {
     const mapping = node.input_mapping || {};
     const listId = `sources-${node.node_id}`;
     const nameList = el("datalist", { id: `inputs-${node.node_id}` });
+    const pathList = el("datalist", { id: listId });
     let unused = [];
-    const offerNames = (tools) => {
-      unused = WorkflowEdit.inputNames(node, tools).filter((name) => !(name in mapping));
+    const offer = (schemas, tools) => {
+      unused = WorkflowEdit.inputNames(node, tools, schemas).filter((name) => !(name in mapping));
       fill(nameList, unused.map((name) => el("option", { value: name })));
+      fill(pathList, WorkflowEdit.sourcePaths(definition, node.node_id, schemas).map((path) => el("option", { value: path })));
     };
-    if (node.node_type === "tool") listedTools().then(({ tools }) => offerNames(tools)); else offerNames();
+    offer();
+    Promise.all([listedSchemas(WorkflowEdit.schemaNames(definition)), node.node_type === "tool" ? listedTools() : {}])
+      .then(([schemas, { tools }]) => offer(schemas, tools));
     const rename = (name, input) => {
       const to = input.value.trim();
       if (!to || (to !== name && to in mapping)) {
@@ -2504,8 +2529,7 @@ function nodeForms(definition, commit, openCards) {
             commit({ redraw: true });
           } }, icon("bin"))));
     };
-    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"), nameList,
-      el("datalist", { id: listId }, WorkflowEdit.sourcePaths(definition, node.node_id).map((path) => el("option", { value: path }))),
+    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"), nameList, pathList,
       Object.entries(mapping).map(row),
       el("div", {}, el("button", { type: "button", class: "link", onclick: () => {
         let name = unused[0] || "input";
@@ -3621,6 +3645,7 @@ async function renderInbox(data, filter, severity) {
   const rows = data.escalations.filter((e) => !severity || e.severity === severity).map((e) =>
     el("tr", {
       class: "clickable",
+      "data-id": e.escalation_id, // two may look the same
       tabindex: "0",
       onclick: () => open(e),
       onkeydown: (event) => { if (event.key === "Enter") open(e); },

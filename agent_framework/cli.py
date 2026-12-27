@@ -279,7 +279,7 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     text = workflow.read_text(encoding="utf-8")
     example = json.dumps(json.loads(text)["workflow_input"]["examples"][0], indent=2)
     files = {root / "workflows" / "summary.json": text, root / "input.json": f"{example}\n"}
-    taken = [p for p in (root / SETTINGS_FILE, *files) if p.exists()]
+    taken = [p for p in (root / SETTINGS_FILE, *files) if p.exists() or p.is_symlink()]
     if taken:
         parser.error(f"{', '.join(map(str, taken))} exists: choose another folder")
     settings = StudioSettings(
@@ -296,9 +296,9 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     try:
         for folder in ("workflows", "schemas", "prompts"):
             (root / folder).mkdir(parents=True, exist_ok=True)
-        save_settings(root / SETTINGS_FILE, settings)
         for path, content in files.items():
             path.write_text(content, encoding="utf-8")
+        save_settings(root / SETTINGS_FILE, settings)  # last: with it, the project exists
     except OSError as e:
         parser.error(f"can't create the project in {root}: {e}")
     where = "" if root.resolve() == Path.cwd() else f"  cd {shlex.quote(str(root))}\n"
@@ -604,6 +604,10 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     sets = [name.strip() for name in (args.tools or "").split(",") if name.strip()]
     if unknown := [name for name in sets if name not in TOOL_SETS]:
         parser.error(f"--tools: {', '.join(unknown)} is none of {', '.join(TOOL_SETS)}")
+    if args.tools is not None and not sets:
+        parser.error(f"--tools: name at least one of {', '.join(TOOL_SETS)}")
+    if args.read_only and args.workflow_tool:
+        parser.error("--read-only leaves out workflows, which act: leave out --workflow-tool")
     offer = Offer([*sets, *([READ_ONLY] if args.read_only else [])], args.workflow_tool)
     client: Any
     if args.server:

@@ -7,6 +7,7 @@ How to answer what runs ask people in the Inbox: approve, edit, reject, or decid
 Open **Inbox**. The number beside it shows how many items are open.
 
 <!-- screenshot: inbox | The Inbox with one open request -->
+![The Inbox with one open request](images/inbox.webp)
 
 - **Open** shows everything that waits, **Mine** what you have claimed, **Unassigned** what nobody has claimed yet, and **Resolved** what is done.
 - **Critical**, **High**, **Medium** and **Low** show one severity only. Click it again to see all.
@@ -44,6 +45,7 @@ Failed runs are listed unless you switch them off. For successful ones too, swit
 3. Click your answer.
 
 <!-- screenshot: request | A request with its question, its answers and the button to claim it -->
+![A request with its question, its answers and the button to claim it](images/request.webp)
 
 The buttons depend on the workflow. The run goes on as soon as you have answered, and an answer can't be changed afterwards.
 
@@ -52,6 +54,7 @@ The buttons depend on the workflow. The run goes on as soon as you have answered
 **Answers with a form.** Some answers, such as *Edit and approve*, open a form first. Fields may already be filled in, for example with the draft, and those marked * are required. The small buttons beside a field's name copy its value, paste into it, or fill a text field from a text file. Nothing is sent until you click **Submit**; if something is missing or wrong, the Studio says what.
 
 <!-- screenshot: edit-answer | The form of Edit and approve, filled in with the drafted reply -->
+![The form of Edit and approve, filled in with the drafted reply](images/edit-answer.webp)
 
 **Red answers**, such as *Reject*, stand apart because they make the step fail, which usually ends the run as *failed*. If there is no form to fill in, you are asked to confirm.
 

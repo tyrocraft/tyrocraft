@@ -151,6 +151,8 @@ PARAM_HELP: Dict[str, str] = {
     "response": "a file or JSON: the values that the action asks for",
     "run_id": "the run, as runs list shows it",
     "schedule_id": "the schedule, as schedules list shows it",
+    "send_key": "send the API key to a new server in base_url (with --server: only on the "
+    "machine that the Studio runs on)",
     "scope": "whole workflows, or steps that several workflows use",
     "source": "who makes the suggestions, as decisions shows it",
     "logs.source": "runs (written in runs) or process (outside them)",

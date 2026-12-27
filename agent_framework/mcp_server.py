@@ -58,6 +58,7 @@ schema: no LLM, placeholder results.
 
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass
 from difflib import get_close_matches
@@ -78,6 +79,7 @@ from typing import (
     TypeVar,
     Union,
 )
+from urllib.parse import unquote
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -93,6 +95,8 @@ from agent_framework.application.models import dump
 from agent_framework.application.runs import DRY_RUN_TAG, given_task
 from agent_framework.interfaces.client.protocol import AsyncClient
 from agent_framework.workflow_guide import TOPICS, guide
+
+logger = logging.getLogger(__name__)
 
 #: Who cancels a run or proposes a lesson through the MCP server, as the records say
 RESPONDER: Literal["mcp"] = "mcp"
@@ -200,6 +204,7 @@ PARAMETERS = {
     "workflow_input": "What the workflow gets; it has to fit its input schema",
     "propose_recommendation.workflow_id": "The workflow with the node",
     "get_workflow_analytics.workflow_id": "The workflow",
+    "resume_execution.offset": "With preview: leave out this many nodes (next_offset of the last answer)",
     "resume_execution.file": "A changed version of the workflow to go on with",
     "save_workflow.file": "A relative path ending in .json",
     "get_node_execution.path": "Only this part of the data, e.g. input.items[0]",
@@ -494,7 +499,8 @@ class _Server(MCPServer):
         for file in offer.workflows:
             try:
                 workflow = dump(await self._client.get_workflow(file))
-            except ApplicationError:  # deleted since: a tool that isn't there is no error
+            except Exception as e:  # deleted since, or unusual: the other tools stay
+                logger.warning("The workflow %s can't be offered as a tool: %s", file, e)
                 continue
             name = re.sub(
                 r"[^A-Za-z0-9_-]",
@@ -516,20 +522,16 @@ class _Server(MCPServer):
         workflows = await self._workflow_tools(offer)
         if name in workflows:
             file, tool = workflows[name]
-            if "dry_run" in arguments and "dry_run" not in tool.input_schema["properties"]:
-                # Another tool's name for it: ignored, it would start a real run
-                raise ToolError(f"{name} has no argument 'dry_run': use '{DRY_RUN_ARGUMENT}'")
-            result = await self._run_workflow(file, arguments)
+            dry_run = _wants_dry_run(name, tool.input_schema, arguments)
+            result = await self._run_workflow(file, arguments, dry_run)
             text = json.dumps(result, ensure_ascii=False, default=str)
             content: List[Any] = [TextContent(type="text", text=text)]
             return CallToolResult(content=content, structured_content=result)
         reason = "isn't offered by this server's settings" if name in own else "doesn't exist"
         raise ToolError(f"The tool {name} {reason}")
 
-    async def _run_workflow(self, file: str, arguments: Dict[str, Any]) -> Run:
+    async def _run_workflow(self, file: str, given: Dict[str, Any], dry_run: bool) -> Run:
         """Start it, wait a while, and give its output, what it asks, or how to follow it."""
-        given = {key: value for key, value in arguments.items() if key != DRY_RUN_ARGUMENT}
-        dry_run = bool(arguments.get(DRY_RUN_ARGUMENT))
         try:
             started = await self._client.start_run(file, given, dry_run, None, RESPONDER)
             deadline = asyncio.get_running_loop().time() + MAX_WAIT_SECONDS
@@ -555,6 +557,62 @@ class _Server(MCPServer):
 
 #: The argument that every workflow tool has beside its input
 DRY_RUN_ARGUMENT = "_dry_run"
+_DRY_RUN_FIELD = {"type": "boolean", "description": PARAMETERS["dry_run"]}
+
+
+#: What says that a schema's fields aren't all in its ``properties``
+_COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf")
+
+
+def _wants_dry_run(name: str, schema: Run, arguments: Dict[str, Any]) -> bool:
+    """Whether the call asks for a dry run; takes that argument out of ``arguments``, unless it
+    is a field of the workflow itself. Something like it is refused: passed on or ignored, it
+    would start a real run."""
+    ours = not _declares(schema, DRY_RUN_ARGUMENT)
+    for argument in arguments:
+        meant = argument.lower().replace("_", "").replace("-", "") == "dryrun"
+        if meant and argument != DRY_RUN_ARGUMENT and not _declares(schema, argument):
+            hint = f": use '{DRY_RUN_ARGUMENT}'" if ours else ""
+            raise ToolError(f"{name} has no argument '{argument}'{hint}")
+    if not ours:
+        return False
+    dry_run = arguments.pop(DRY_RUN_ARGUMENT, False)
+    if not isinstance(dry_run, bool):
+        raise ToolError(f"'{DRY_RUN_ARGUMENT}' has to be true or false")
+    return dry_run
+
+
+def _declares(schema: Run, name: str) -> bool:
+    """Whether an input schema has the field itself, in whichever of its alternatives."""
+    seen: List[Any] = []
+    todo: List[Any] = [schema]
+    while todo:
+        part = todo.pop()
+        if not isinstance(part, dict) or any(part is known for known in seen):
+            continue
+        seen.append(part)
+        field = (part.get("properties") or {}).get(name)
+        if field is not None and field != _DRY_RUN_FIELD:
+            return True
+        todo += [part.get("then"), part.get("else")]
+        todo += [option for key in ("allOf", "anyOf", "oneOf") for option in part.get(key) or []]
+        if isinstance(part.get("$ref"), str):
+            todo.append(_at_pointer(schema, part["$ref"]))
+    return False
+
+
+def _at_pointer(schema: Run, reference: str) -> Any:
+    """What a reference within the schema (``#/$defs/a~1b``) points to, else None."""
+    if not reference.startswith("#/"):
+        return None
+    target: Any = schema
+    for part in unquote(reference[2:]).split("/"):
+        key = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, list):
+            target = target[int(key)] if key.isdigit() and int(key) < len(target) else None
+        else:
+            target = target.get(key) if isinstance(target, dict) else None
+    return target
 
 
 def _arguments(schema: Run) -> Run:
@@ -564,18 +622,17 @@ def _arguments(schema: Run) -> Run:
         reference = schema.get("$ref")
         if reference is None:
             break
-        target: Any = schema
-        for part in str(reference).removeprefix("#/").split("/"):
-            target = target.get(part) if isinstance(target, dict) else None
+        target = _at_pointer(schema, str(reference))
         if not isinstance(target, dict):  # the start of the run checks the input in any case
             target = {}
-        beside = {key: value for key, value in schema.items() if key != "$ref"}
-        schema = {**beside, **target}
+        # As the engine reads it, only the target counts; the rest is for its own references
+        rest = {key: value for key, value in schema.items() if key in ("$defs", "definitions")}
+        kept = {key: {**value, **target.get(key, {})} for key, value in rest.items()}
+        schema = {**target, **kept}
     schema = {**schema, "type": "object", "properties": dict(schema.get("properties") or {})}
-    if not any(key in schema for key in ("$ref", "allOf", "anyOf", "oneOf")):
+    if DRY_RUN_ARGUMENT not in schema["properties"] and not any(k in schema for k in _COMBINATORS):
         # Beside these, an option that allows no other fields would refuse it
-        dry_run = {"type": "boolean", "description": PARAMETERS["dry_run"]}
-        schema["properties"][DRY_RUN_ARGUMENT] = dry_run
+        schema["properties"][DRY_RUN_ARGUMENT] = _DRY_RUN_FIELD
     return schema
 
 
@@ -586,7 +643,8 @@ def _workflow_tool(name: str, workflow: Run) -> MCPTool:
         name=name,
         title=definition.get("workflow_name") or name,
         description=f"{definition.get('description') or 'Runs this workflow.'}\n\nReturns its "
-        "output; a run that takes longer or waits for a person returns its run_id.",
+        "output; a run that takes longer or waits for a person returns its run_id. "
+        f"With {DRY_RUN_ARGUMENT}: true it is only tried.",
         input_schema=schema,
         annotations=ACTS,
     )
@@ -730,6 +788,8 @@ def build_server(  # noqa: C901
             return {"file": file, **_limited("schema", detail["output_schema"], path)}
         keys = ("file", "prebuilt", "revision", "content_version", "valid", "errors")
         about = {key: detail[key] for key in keys}
+        if detail.get("revision"):
+            about |= {key: detail.get(key) for key in ("saved_at", "saved_by")}
         definition = _limited("definition", detail["definition"], path)
         whole = not path and not definition["definition_truncated"]
         return {**about, **definition, **({"plan": detail["plan"]} if whole else {})}
@@ -946,6 +1006,7 @@ def build_server(  # noqa: C901
         preview: bool = False,
         from_node: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """Resume a failed, cancelled or abandoned run where it ended, as a new run;
         returns the new ``run_id`` at once.
@@ -958,7 +1019,13 @@ def build_server(  # noqa: C901
         (reuse, continue or run) and the ``files`` and ``from_nodes`` to choose from.
         """
         if preview:
-            return await call(client.resume_plan, run_id, file, from_node)
+            plan = await call(client.resume_plan, run_id, file, from_node)
+            page = _page("nodes", plan["nodes"], offset)
+            # Both lists go on at the same offset, until both are at their end
+            end = offset + (len(page["nodes"]) or MAX_STATUS_NODES)
+            ways = plan["from_nodes"]
+            more = {"next_offset": end} if end < max(len(ways), len(plan["nodes"])) else {}
+            return {**plan, **page, "from_nodes": ways[offset:end], **more}
         return await call(client.resume_run, run_id, file, from_node, idempotency_key)
 
     @tool("Cancel a run", ACTS_HERE)
@@ -1001,7 +1068,11 @@ def build_server(  # noqa: C901
         await check_workflow(workflow_id)
         if node_id is not None:
             return await call(client.node_analysis, workflow_id, node_id, last)
-        return await call(client.workflow_analytics, workflow_id, None, last)
+        found = await call(client.workflow_analytics, workflow_id, None, last)
+        nodes = _limited("nodes", found["nodes"], None)
+        # Of a workflow with very many nodes: their names, to ask for one by one
+        names = {"node_ids": list(found["nodes"])} if nodes["nodes_truncated"] else {}
+        return {**found, **nodes, **names}
 
     @tool("List recommendations", READS)
     async def get_recommendations(

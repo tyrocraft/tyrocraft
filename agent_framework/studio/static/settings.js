@@ -234,6 +234,7 @@ function projectSection(data) {
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
+      control.dispatchEvent(new Event("input", { bubbles: true })); // as if it were typed
     };
     const start = () => (field.list ? control.value.split("\n").filter(Boolean).pop() : control.value) || "";
     const browseButton = editable && !locked && field.browse
@@ -374,6 +375,7 @@ function projectSection(data) {
     }
     return body;
   };
+  let redraw = null;
   const save = async () => {
     const body = collect();
     for (const span of Object.values(errors)) fill(span);
@@ -381,6 +383,7 @@ function projectSection(data) {
     const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
     const sendKey = newServer && data.api_key_set && !data.locked.includes("mcp")
       && confirm(`Send the API key in ${data.settings.api_key_env} to ${serverOf(body.base_url)}?\n\nWithout it, the address is saved, but the server gets no key until the Studio is restarted.`);
+    clearTimeout(redraw); // of an earlier save: it would show what that one stored
     fill(message, el("p", { class: "muted" }, "Saving…"));
     const response = await fetch(`api/settings${sendKey ? "?send_key=1" : ""}`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
@@ -397,7 +400,7 @@ function projectSection(data) {
     forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     // Drawn anew with what was saved, unless another page is open by then or something was changed
-    setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
+    redraw = setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
   };
   // The Save bar sticks to the bottom of the window and says when there are unsaved changes
   const dirty = el("span", { class: "muted small", role: "status" });

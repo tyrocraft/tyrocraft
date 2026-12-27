@@ -41,7 +41,9 @@ def test_a_new_store_has_the_format_and_keeps_it(tmp_path: Path, file: str) -> N
             assert _format(store) == STORE_FORMAT
 
 
-@pytest.mark.parametrize("file, engine", zip(FILES, [SQLiteEngine, TinyDBEngine], strict=True))
+@pytest.mark.parametrize(
+    "file, engine", list(zip(FILES, [SQLiteEngine, TinyDBEngine], strict=True))
+)
 def test_a_store_without_a_format_is_of_the_first(tmp_path: Path, file: str, engine: Any) -> None:
     with engine(str(tmp_path / file)) as old:
         old.insert("workflow_runs", {"run_id": "r"})

@@ -1,5 +1,6 @@
 """Tests for the Workflow Studio (agent_framework.studio) and its CLI."""
 
+import copy
 import json
 import logging
 import os
@@ -677,7 +678,16 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
         k: v
         for k, v in from_file.items()
         if k
-        not in ("file", "prebuilt", "revision", "content_version", "input_schema", "output_schema")
+        not in (
+            "file",
+            "prebuilt",
+            "revision",
+            "saved_at",
+            "saved_by",
+            "content_version",
+            "input_schema",
+            "output_schema",
+        )
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
@@ -2355,6 +2365,21 @@ def test_mappings_with_fixed_values_are_renamed_shown_and_edited() -> None:
         *("workflow_input", "workflow_input.x", "each_current_item.output"),
         *("load.output", "load.output.x", "each.output"),
     ]
+    # Schemas in files and references, once they are loaded
+    file = {"source_type": "file", "file_path": "in.json"}
+    part = {"source_type": "reference", "reference": "common/all.json#/$defs/out"}
+    placed: Any = copy.deepcopy(definition)
+    placed["workflow_input"]["schema"] = file
+    placed["nodes"][0]["agent_component"]["output_schema"] = part
+    loaded = {
+        "in": {"properties": {"name": {}}},
+        "common/all": {"$defs": {"out": {"properties": {"y": {}}}}},
+    }
+    steps = [["schemaNames"], ["sourcePaths", "add"], ["sourcePaths", "add", loaded]]
+    _, [names, unknown, paths] = _edit(placed, *steps)
+    assert names == ["in", "common/all"]
+    assert unknown == ["workflow_input", "each_current_item.output", "load.output", "each.output"]
+    assert paths[:2] == ["workflow_input", "workflow_input.name"] and "load.output.y" in paths
     script = """
     const edit = require(process.argv[1]);
     const { values, mappings } = JSON.parse(process.argv[2]);

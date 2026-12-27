@@ -11,6 +11,7 @@ pytest.importorskip("fastapi")
 
 from starlette.testclient import TestClient  # noqa: E402
 
+from agent_framework.application.context import AppContext  # noqa: E402
 from agent_framework.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
@@ -362,6 +363,7 @@ def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_pat
             await picker.locator(".picker-list").getByText("inner").waitFor();
             await picker.getByRole("button", { name: "Choose this folder" }).click();
             await picker.waitFor({ state: "detached" });
+            await page.getByText("Unsaved changes").waitFor();
             await page.getByRole("button", { name: "Discard" }).click();
             // The form is drawn anew: a choice made in the old one would be lost
             await until(async () => await page.getByLabel(/^Status store/).first().inputValue() !== "new.sqlite");
@@ -520,7 +522,16 @@ def test_a_weekday_schedule_needs_no_cron(studio: TestClient, tmp_path: Path) ->
             const file = page.getByLabel("Workflow", { exact: true });
             const broken = await file.locator('option[value="broken.json"]').evaluate((e) => e.disabled);
             const chosen = await file.inputValue();
-            await page.getByLabel("How often").selectOption("weekdays");
+            const often = page.getByLabel("How often");
+            const minute = page.getByLabel("Minute of the hour");
+            await often.selectOption("hour");
+            await minute.fill("75");
+            await minute.press("Tab");
+            const minutes = [await minute.inputValue()];
+            await minute.fill("");
+            await minute.press("Tab");
+            minutes.push(await minute.inputValue());
+            await often.selectOption("weekdays");
             await page.getByLabel("Time", { exact: true }).fill("07:45");
             await page.getByText(/Next: /).waitFor();
             await page.getByLabel("Time", { exact: true }).fill(""); // stays at the last time
@@ -530,10 +541,10 @@ def test_a_weekday_schedule_needs_no_cron(studio: TestClient, tmp_path: Path) ->
             await page.locator(".input-editor .run-input-form").waitFor();
             await page.getByRole("button", { name: "Create schedule" }).click();
             await page.locator("td code", { hasText: "45 7 * * 1-5" }).waitFor();
-            return [broken, chosen];
+            return [broken, chosen, ...minutes];
             """,
         )
-    assert found == [True, ""]
+    assert found == [True, "", "59", "59"]
 
 
 @needs_browser
@@ -606,15 +617,8 @@ def test_run_is_above_the_graph_on_a_phone_and_the_menu_works_by_keyboard(
     assert found == [True, 5, True, True]
 
 
-def test_health_is_that_of_the_store(
-    studio: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_health_is_that_of_the_store(studio: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     assert studio.get("/health").json() == {"status": "ok"}
-    file = tmp_path / "s.sqlite"
-    file.rename(tmp_path / "elsewhere")
-    assert studio.get("/health").status_code == 503
-    (tmp_path / "elsewhere").rename(file)
-    assert studio.get("/health").status_code == 200
 
     def broken() -> Any:
         raise OSError("disk I/O error in /secret/place")
@@ -622,6 +626,20 @@ def test_health_is_that_of_the_store(
     monkeypatch.setattr(studio.app.state.ctx, "run_store", broken)  # type: ignore[attr-defined]
     answer = studio.get("/health")
     assert answer.status_code == 503 and "secret" not in answer.text
+
+
+@pytest.mark.parametrize("file", ["s.sqlite", "s.json"])
+def test_a_store_whose_file_was_deleted_is_noticed(tmp_path: Path, file: str) -> None:
+    ctx = AppContext.from_settings(tmp_path / file)
+    ctx.check_run_store()
+    ctx.check_run_store()
+    for left in tmp_path.iterdir():
+        left.unlink()
+    with pytest.raises(FileNotFoundError):
+        ctx.check_run_store()
+    AppContext.from_settings(tmp_path / file).run_store()  # creates another one there
+    with pytest.raises(FileNotFoundError):
+        ctx.check_run_store()
 
 
 @needs_browser
@@ -639,6 +657,13 @@ def test_saved_settings_are_not_drawn_over_another_page_or_a_new_change(
             await runs.fill("70");
             await save.click();
             await page.getByText(/^Saved to/).waitFor();
+            await runs.fill("69"); // saved again before the page is drawn anew
+            await save.click();
+            await page.waitForTimeout(1600);
+            const second = await runs.inputValue();
+            await runs.fill("70");
+            await save.click();
+            await page.getByText(/^Saved to/).waitFor();
             await runs.fill("71"); // before the page is drawn anew
             await page.waitForTimeout(1500);
             const kept = [await runs.inputValue(), await page.getByText("Unsaved changes").count()];
@@ -646,7 +671,35 @@ def test_saved_settings_are_not_drawn_over_another_page_or_a_new_change(
             await until(async () => await page.getByText("Unsaved changes").count() === 0);
             await page.getByRole("link", { name: "You", exact: true }).click();
             await page.waitForTimeout(1500);
-            return [...kept, dialogs.length, await page.locator("main h1").innerText()];
+            return [second, ...kept, dialogs.length, await page.locator("main h1").innerText()];
             """,
         )
-    assert found == ["71", 1, 0, "Your settings"]
+    assert found == ["69", "71", 1, 0, "Your settings"]
+
+
+@needs_browser
+def test_a_missing_value_is_marked_in_a_schedule_and_an_answer_too(studio: TestClient) -> None:
+    asked = _asked(studio)
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            const marked = async () => {{
+                await until(async () => await page.locator('[aria-invalid="true"]').count() === 1);
+                return page.evaluate(() => document.activeElement.getAttribute("aria-invalid"));
+            }};
+            await open("#/schedules/new");
+            await page.getByLabel("Workflow", {{ exact: true }}).selectOption("single_task_summary.json");
+            await page.locator(".input-editor .run-input-form textarea").first().fill("");
+            await page.getByRole("button", {{ name: "Create schedule" }}).click();
+            const schedule = await marked();
+            await page.evaluate(() => localStorage.setItem("workflow-studio.responder", "Ann"));
+            await open("#/escalations/{asked["escalation_id"]}");
+            await page.reload();
+            await page.getByRole("button", {{ name: "Edit and approve" }}).click();
+            await page.locator(".answer textarea").first().fill("");
+            await page.locator(".answer").getByRole("button", {{ name: /^Submit/ }}).click();
+            return [schedule, await marked()];
+            """,
+        )
+    assert found == ["true", "true"]

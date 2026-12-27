@@ -1128,14 +1128,17 @@ class Operations:
 
     @operation
     @staticmethod
-    def save_settings(document: Any) -> Call[models.SettingsView]:
+    def save_settings(document: Any, send_key: bool = False) -> Call[models.SettingsView]:
         """``PUT /api/settings``: check, write and apply the whole settings object.
+        ``send_key``: the API key may go to a new server in ``base_url``; only from the
+        machine that the Studio runs on (``api_key_withheld``: it doesn't get it yet).
         Raises ``Conflict`` (no settings file), ``Invalid`` (per-field ``errors``)."""
         return Call(
             lambda ctx: _save_settings(ctx, document),
             models.SettingsView,
             "PUT",
             "/api/settings",
+            {"send_key": "1" if send_key else None},
             content=json.dumps(document),
         )
 

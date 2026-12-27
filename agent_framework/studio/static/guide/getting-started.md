@@ -15,6 +15,8 @@ The Studio runs **workflows**: step-by-step tasks in which an AI model does part
 | **Inbox** | Where runs wait for a person's answer |
 | **Request** | One thing in the Inbox that waits for a person. The API calls it an *escalation* |
 
+A new Studio lists the **First steps** on its Runs page: your name, a model, and a first run. Each one is ticked off when it is done, and the list goes away with the first run.
+
 ## Set your name
 
 Do this first: without a name you can't answer requests or cancel runs.
@@ -23,6 +25,7 @@ Do this first: without a name you can't answer requests or cancel runs.
 2. Type it under **Your name**. It is saved as soon as you leave the field.
 
 <!-- screenshot: your-name | The settings under You, with a name filled in -->
+![The settings under You, with a name filled in](images/your-name.webp)
 
 Your name is recorded with everything you claim, answer or cancel. It is not a login: the Studio doesn't check who you are. It is kept in this browser only, so set it again when you use another browser or computer.
 

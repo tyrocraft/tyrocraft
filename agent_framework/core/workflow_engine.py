@@ -7,6 +7,7 @@ import asyncio
 import contextvars
 import copy
 import functools
+import inspect
 import itertools
 import logging
 import time
@@ -148,6 +149,31 @@ def _check_argument(valid: bool, name: str, got: Any, expected: str) -> None:
         raise AssertionError(f"Invalid {name}: {got}. Must be {expected}.")
 
 
+#: The engine's arguments after ``llm_client`` in the order in which they could be given
+_BY_POSITION = (
+    *("schema_loader", "prompt_loader", "max_parallel", "default_timeout_seconds"),
+    *("model_registry_path", "status_logger", "mcp_servers", "tool_approval_handler"),
+    *("default_model", "allow_import_hooks", "model_endpoints", "memory", "schema_dirs"),
+    *("prompt_dirs", "escalations", "assets", "recommendations", "checkpoints", "workflows_dir"),
+    *("default_node_timeout_seconds", "timeout_override_seconds", "node_timeout_override_seconds"),
+    *("default_max_tokens", "max_tokens_override", "default_token_budget", "token_budget_override"),
+    *("unattended_tools", "builder_workflows", "max_builder_workflows"),
+)
+
+
+def _positional(values: Tuple[Any, ...], options: Dict[str, Any]) -> Dict[str, Any]:
+    """Deprecated: ``options`` with the arguments after ``llm_client`` given by position."""
+    if len(values) > len(_BY_POSITION):
+        raise TypeError(f"WorkflowEngine takes at most {len(_BY_POSITION) + 1} arguments")
+    given = dict(zip(_BY_POSITION, values, strict=False))
+    defaults = inspect.signature(WorkflowEngine.__init__).parameters
+    if twice := [name for name in given if options[name] is not defaults[name].default]:
+        raise TypeError(f"WorkflowEngine got multiple values for {', '.join(twice)}")
+    message = f"{', '.join(given)}: give the arguments after llm_client by name"
+    warnings.warn(message, DeprecationWarning, stacklevel=3)
+    return {**options, **given}
+
+
 def _run_limits(limits: Optional[RunLimits], given: Dict[str, int]) -> RunLimits:
     """``limits``, or one of the deprecated arguments ``given``."""
     valid = limits is None or isinstance(limits, RunLimits)
@@ -207,6 +233,7 @@ class WorkflowEngine:
     def __init__(
         self,
         llm_client: Optional[ChatCompletionsClient] = None,
+        *deprecated: Any,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_parallel: int = 10,
@@ -243,6 +270,9 @@ class WorkflowEngine:
         What most need: ``llm_client`` and ``default_model``; ``schema_dirs`` and
         ``prompt_dirs`` for files of your own, ``status_logger`` to record runs,
         ``escalations`` for people, ``mcp_servers`` for tools.
+
+        Give the arguments after ``llm_client`` by name; by position they still work, with a
+        ``DeprecationWarning``.
 
         Args:
             schema_loader: Optional SchemaLoader instance
@@ -320,6 +350,11 @@ class WorkflowEngine:
                 chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
+        if deprecated:
+            options = {k: v for k, v in locals().items() if k in _BY_POSITION or k == "limits"}
+            # This class's own: a subclass may take other arguments
+            WorkflowEngine.__init__(self, llm_client, **_positional(deprecated, options))
+            return
         self.set_llm_client(llm_client)
         for name, value, cls in (
             ("schema_loader", schema_loader, SchemaLoader),

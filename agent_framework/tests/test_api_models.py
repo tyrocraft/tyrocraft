@@ -134,11 +134,12 @@ class TestResponsesMatchTheirModels(ClientContract):
     equivalent_errors = {Unavailable: Conflict}
 
     @pytest.fixture(scope="class", autouse=True)
-    def every_json_route_is_reached(self, request: pytest.FixtureRequest) -> Iterator[None]:
+    @classmethod
+    def every_json_route_is_reached(cls, request: pytest.FixtureRequest) -> Iterator[None]:
         """After the last test, if all of the class ran: they called every JSON route."""
         yield
-        ran = {i.originalname for i in request.session.items if i.cls is type(self)}
-        if ran == {name for name in dir(self) if name.startswith("test_")}:
+        ran = {i.originalname for i in request.session.items if i.cls is cls}
+        if ran == {name for name in dir(cls) if name.startswith("test_")}:
             routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
             assert routes - REACHED == set()
 

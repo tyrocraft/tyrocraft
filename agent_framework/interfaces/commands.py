@@ -410,6 +410,12 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     data = dump(result)
     text = RENDER.get(command.method, render)
     print(json.dumps(data, indent=2, default=str) if args.json else text(data))
+    if command.method == "save_settings" and data.get("api_key_withheld"):
+        print(
+            f"{data['settings']['base_url']} doesn't get the API key yet: "
+            "save again with --send-key on the machine the Studio runs on, or restart the Studio",
+            file=sys.stderr,
+        )
     if code := _problem(command, data):
         sys.exit(code)
     if command.method in STARTS and data.get("status") == "failed":

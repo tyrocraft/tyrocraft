@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,3 +46,17 @@ def test_an_unchanged_studio_gives_no_new_images(tmp_path: Path) -> None:
     assert take(tmp_path) == list(SHOTS)
     (tmp_path / "inbox.webp").write_bytes((tmp_path / "runs.webp").read_bytes())
     assert take(tmp_path) == ["inbox"]
+
+
+def test_the_demo_starts_outside_the_tests_too(tmp_path: Path) -> None:
+    """In the tests every client counts as this machine (conftest.py); the script has to say so."""
+    pytest.importorskip("fastapi")
+    code = (
+        "import sys, pathlib\n"
+        "from agent_framework.scripts.studio_screenshots import _demo_studio\n"
+        "with _demo_studio(pathlib.Path(sys.argv[1])) as (url, ids): print(len(ids))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=90
+    )
+    assert done.returncode == 0, done.stderr

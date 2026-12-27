@@ -46,6 +46,15 @@ MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
 CLOSE_SECONDS = 5.0
 
 
+def _file_id(store: str) -> Optional[Tuple[int, int]]:
+    """Which file is at the store's location now; None for a store in memory, or no file."""
+    try:
+        found = os.stat(store_file(store))
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompletionsClient:
     api_key = (send_key and os.environ.get(settings.api_key_env)) or "not-needed"
     return cast(ChatCompletionsClient, openai_client(settings.base_url, api_key))
@@ -99,6 +108,7 @@ class AppContext:
         # The store runs write to: one instance, opened on first use, whose
         # lock serializes all writes of this process
         self._run_stores: List[NoSQLEngine] = []
+        self._run_store_file: Optional[Tuple[int, int]] = None  # which file it was when opened
         self._run_stores_guard = threading.Lock()
         #: Held while settings are checked, written and applied
         self.settings_guard = threading.Lock()
@@ -251,7 +261,15 @@ class AppContext:
         with self._run_stores_guard:
             if not self._run_stores:
                 self._run_stores.append(open_store(self.store, auto_create_dir=False))
+                self._run_store_file = _file_id(self.store)
             return self._run_stores[0]
+
+    def check_run_store(self) -> None:
+        """Read the store that runs write to; raises if that fails, or if its file was deleted
+        or replaced since it was opened: what is written then is lost."""
+        self.run_store().list_collections()
+        if _file_id(self.store) != self._run_store_file:
+            raise FileNotFoundError(f"{self.store} isn't the file that was opened any more")
 
     def start_logs(self) -> None:
         """Store this process's log in the run store (:mod:`.logs`) until :meth:`close`."""

@@ -17,6 +17,7 @@ import shutil
 import sys
 import uuid
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, get_args
 
@@ -128,6 +129,11 @@ def workflow_files(
     return entries
 
 
+def _in_utc(moment: str) -> str:
+    time = datetime.fromisoformat(moment)
+    return (time if time.tzinfo else time.replace(tzinfo=UTC)).isoformat()
+
+
 def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
     """The latest version of each workflow in the catalog's store, as scan_workflows lists files."""
     entries: Dict[str, Dict[str, Any]] = {}
@@ -136,7 +142,9 @@ def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
             entry = classify(asset.json())
         except ValueError as e:
             entry = {"definition": None, "error": f"Not readable as JSON: {e}"}
-        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **entry}
+        at = asset.created_at  # stored in UTC without saying so
+        saved = {"saved_at": at and _in_utc(at), "saved_by": asset.created_by}
+        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **saved, **entry}
     return entries
 
 
@@ -443,7 +451,7 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
         {
             "file": file,
             "prebuilt": entry.get("prebuilt", False),
-            "revision": entry.get("revision"),
+            **{key: entry.get(key) for key in ("revision", "saved_at", "saved_by")},
             "content_version": _content_version(entry),
             **detail,
             "input_schema": schemas.get("workflow_input"),

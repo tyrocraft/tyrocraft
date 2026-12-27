@@ -141,7 +141,7 @@ With `--http`, requests from web pages of other hosts are refused, as are host n
 | `get_execution_status(run_id, output_path)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
 | `get_node_execution(run_id, node_run_id, path, offset)` | reads | One node execution of a run, to find out why it failed or did what it did. |
 | `get_execution_events(run_id, after, wait_seconds, limit)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. |
-| `resume_execution(run_id, file, preview, from_node, idempotency_key)` | acts | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
+| `resume_execution(run_id, file, preview, from_node, idempotency_key, offset)` | acts | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
 | `cancel_execution(run_id)` | acts | Cancel a running or suspended run, and its open escalations. |
 | `get_runs(workflow_id, status, limit, offset)` | reads | The newest runs, of all workflows or one, also those started elsewhere. |
 | `get_workflow_analytics(workflow_id, node_id, last)` | reads | How well a workflow and each of its nodes did in its `last` runs. |
