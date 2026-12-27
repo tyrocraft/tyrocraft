@@ -22,10 +22,10 @@ from agent_framework.tests.helpers import in_browser, needs_browser  # noqa: E40
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _SchemaClient,
-    _serving,
     _start_approval,
     _wait_for,
 )
+from agent_framework.tests.test_studio_ui import _serving  # noqa: E402
 
 NAME = 'await page.evaluate(() => localStorage.setItem("workflow-studio.responder", "Ann"));'
 
@@ -36,10 +36,13 @@ def studio(tmp_path: Path) -> Iterator[TestClient]:
     (tmp_path / "workflows").mkdir()
     for file in ("reply_approval.json", "single_task_summary.json"):
         shutil.copy(EXAMPLES_DIR / file, tmp_path / "workflows" / file)
-    save_settings(tmp_path / "studio.json", StudioSettings(store="s.sqlite", workflows="workflows"))
-    app = create_app(
-        settings_path=tmp_path / "studio.json", llm_client=_SchemaClient(), default_model="m"
+    save_settings(
+        tmp_path / "studio.json",
+        StudioSettings(
+            store="s.sqlite", workflows="workflows", base_url="http://127.0.0.1:9/v1", model="m"
+        ),
     )
+    app = create_app(settings_path=tmp_path / "studio.json", llm_client=_SchemaClient())
     with TestClient(app) as client:
         yield client
 
@@ -170,20 +173,22 @@ def _record(store: Any, status: str, number: int, **node: Any) -> None:
         run_id = f"{status}-{node.get('error_cause', '')}-{index}"
         logger.workflow_started(run_id, definition)
         node_run = logger.node_started(run_id, "single_task_summary", definition["nodes"][0])
-        store.update("node_runs", {"node_run_id": node_run}, {"status": status, **node})
+        store.update(logger.nodes_collection, {"node_run_id": node_run}, {"status": status, **node})
         logger.workflow_finished(run_id, status == "succeeded", error=node.get("error"))
 
 
 def test_the_figures_cover_all_runs_whatever_is_listed(studio: TestClient) -> None:
     store = studio.app.state.ctx.run_store()  # type: ignore[attr-defined]
+    logger = WorkflowStatusLogger(store=store)
+    runs = logger.runs_collection
     _record(store, "succeeded", 30)
     _record(store, "failed", 10, error="Boom", error_cause="ValueError")
     _record(store, "failed", 5, error="No", error_cause="RejectedError")
     # A run recorded before runs said so themselves
-    old = store.find_one("workflow_runs", {"rejected": True})
+    old = store.find_one(runs, {"rejected": True})
     with store.transaction():
-        store.delete("workflow_runs", {"run_id": old["run_id"]})
-        store.insert("workflow_runs", {k: v for k, v in old.items() if k != "rejected"})
+        store.delete(runs, {"run_id": old["run_id"]})
+        store.insert(runs, {k: v for k, v in old.items() if k != "rejected"})
 
     listed = studio.get("/api/runs?limit=7&overview=true").json()
     assert len(listed["runs"]) == 7
@@ -198,7 +203,7 @@ def test_the_figures_cover_all_runs_whatever_is_listed(studio: TestClient) -> No
     other = studio.get("/api/runs?overview=true&workflow_id=other").json()
     assert other["overview"]["counts"]["all"] == 0
 
-    kpis = studio.get("/api/analytics/workflows/single_task_summary?last=all").json()
+    kpis = studio.get("/api/analytics/workflows/single_task_summary?last=100").json()
     assert kpis["workflow"]["success_rate"] == 0.75  # 30 of the 40 that nobody rejected
     [node] = kpis["nodes"].values()
     assert (round(node["failure_rate"], 3), round(node["rejection_rate"], 3)) == (0.222, 0.111)

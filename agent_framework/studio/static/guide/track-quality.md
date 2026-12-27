@@ -8,7 +8,7 @@ Each row is a workflow with its last finished runs. Dry runs, cancelled runs and
 
 | Column | Meaning |
 |---|---|
-| **Success rate** | How many of the finished runs succeeded. A run that a person rejected counts as failed |
+| **Success rate** | How many of the finished runs succeeded. Runs that a person rejected don't count: they worked. They are shown as *rejected*, and a step's rejections have a rate of their own |
 | **Duration p50 / p95** | Half of the runs were faster than the first value, and 95 of 100 were faster than the second |
 | **Tokens p50 / p95** | The same for the amount of text the AI model processed, which usually decides the cost |
 | **Degrading** | The steps that do worse than before |

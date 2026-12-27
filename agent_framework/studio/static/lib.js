@@ -258,11 +258,12 @@
     if (shownStatus(run) === "rejected") {
       const node = failedNode(run);
       const person = (run.escalations || []).filter((e) => e.resolution?.outcome === "fail").pop()?.resolution?.responder;
-      return { tone: "rejected", title: person ? `Rejected by ${person}` : "Rejected", node_id: node ? node.node_id : null };
+      const lead = person ? `Rejected by ${person}` : "Rejected";
+      return { tone: "rejected", lead, title: lead, node_id: node ? node.node_id : null };
     }
     if (run.status === "failed") {
       const node = failedNode(run);
-      return { tone: "failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
+      return { tone: "failed", lead: "Failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
     }
     return { tone: run.status, title: titles[run.status] || run.status, node_id: null };
   }

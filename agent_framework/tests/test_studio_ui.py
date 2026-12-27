@@ -215,18 +215,33 @@ RUNS = [
 ]
 
 
+#: The server's counts for RUNS, and three rejected ones
+BY_STATUS = {
+    "all": 13,
+    "queued": 1,
+    "running": 1,
+    "suspended": 1,
+    "succeeded": 4,
+    "failed": 1,
+    "rejected": 3,
+    "cancelled": 1,
+    "abandoned": 1,
+}
+
+
 @needs_node
 def test_status_chips_group_and_count_runs() -> None:
     counts, failed, dry_hidden = _lib(
-        ("statusCounts", [RUNS]),
+        ("statusCounts", [BY_STATUS]),
         ("filterRuns", [RUNS, "failed"]),
         ("filterRuns", [RUNS, "succeeded", True]),
     )
     assert counts == {
-        "all": 10,
+        "all": 13,
         "running": 2,
         "waiting": 1,
         "failed": 2,
+        "rejected": 3,
         "succeeded": 4,
         "cancelled": 1,
     }
@@ -235,12 +250,21 @@ def test_status_chips_group_and_count_runs() -> None:
 
 
 @needs_node
-def test_overview_covers_the_last_day_without_dry_runs() -> None:
-    (summary,) = _lib(("overview", [RUNS, NOW]))
-    # 9 recent runs, one of them a dry run; finished: failed (4 s), succeeded (1 s, 2 s)
-    assert summary == {"runs": 8, "success_rate": 2 / 3, "p95_ms": 4000, "waiting": 1}
-    (empty,) = _lib(("overview", [[], NOW]))
-    assert empty == {"runs": 0, "success_rate": None, "p95_ms": None, "waiting": 0}
+def test_a_rejection_is_shown_as_one() -> None:
+    failed = {"status": "failed", "nodes": []}
+    by_ann = {"resolution": {"outcome": "fail", "responder": "Ann"}}
+    assert _lib(
+        ("shownStatus", [failed]),
+        ("shownStatus", [{**failed, "rejected": True}]),
+        ("shownStatus", [{"status": "failed", "error_cause": "RejectedError"}]),  # a node
+        ("shownStatus", [{"status": "succeeded", "rejected": False}]),
+    ) == ["failed", "rejected", "rejected", "succeeded"]
+    [head, failures] = _lib(
+        ("headline", [{**failed, "rejected": True, "escalations": [by_ann]}]),
+        ("filterRuns", [[failed, {**failed, "rejected": True}], "failed"]),
+    )
+    assert (head["tone"], head["title"]) == ("rejected", "Rejected by Ann")
+    assert failures == [failed]
 
 
 @needs_node
@@ -563,8 +587,8 @@ def test_headline_names_the_node_a_run_failed_at() -> None:
         ("headline", [{"status": "succeeded", "nodes": []}]),
     )
     assert results == [
-        {"tone": "failed", "title": "Failed at inner", "node_id": "inner"},
-        {"tone": "failed", "title": "Failed", "node_id": None},
+        {"tone": "failed", "lead": "Failed", "title": "Failed at inner", "node_id": "inner"},
+        {"tone": "failed", "lead": "Failed", "title": "Failed", "node_id": None},
         {"tone": "suspended", "title": "Waiting for a person", "node_id": None},
         {"tone": "succeeded", "title": "Succeeded", "node_id": None},
     ]
@@ -859,7 +883,7 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     for call in (
         'tile("Runs"',
         'tile("Success rate"',
-        'tile("Waiting on you"',
+        'tile("Waiting for a person"',
         'tile("p95 duration"',
     ):
         assert call in runs

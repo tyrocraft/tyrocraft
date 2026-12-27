@@ -1377,7 +1377,7 @@ async function renderRun(run) {
     el("section", { class: `run-hero ${head.tone}` },
       el("div", { class: "hero-text" },
         el("h2", {}, head.node_id
-          ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
+          ? [`${head.lead} at `, el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
           : head.title, run.status === "running" ? movingDots() : null, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
         run.error ? errorText(run.error, lib.runErrorCause(run)) : null,
