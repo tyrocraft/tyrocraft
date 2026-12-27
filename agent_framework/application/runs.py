@@ -376,7 +376,8 @@ def list_runs(
     workflow or error; ``since``: only runs started after this time; ``dry_runs`` False: only
     real ones. With ``limit``, ``total`` says how many match."""
     with ctx.status() as status_logger:
-        if search or since or not dry_runs or "," in (status or "") or status == "rejected":
+        several = "," in (status or "") or status in (FAILED, "rejected")
+        if search or since or not dry_runs or several:
             matching = _matching(
                 status_logger, workflow_id, status, finished_after, since, dry_runs
             )
