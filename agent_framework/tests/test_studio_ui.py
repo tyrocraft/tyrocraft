@@ -1391,7 +1391,7 @@ const [url, run] = process.argv.slice(1);
     await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
     out.edges[hash] = await page.evaluate(() => document.querySelector("main h1").closest("main > *").getBoundingClientRect().x);
     out.heights[hash] = await page.evaluate(() => [...document.querySelectorAll(
-      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")]
+      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")].filter((e) => !e.closest(".menu-items"))
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
     await page.close();
   }
@@ -2787,6 +2787,8 @@ const [url, run, node, shots] = process.argv.slice(1);
   await panel.getByRole("textbox", { name: "Long text" }).click(); // its label, not a button, names it
   await shot("form-input");
   // The panel's buttons end or start on the middle of the side column, as the page's actions do
+  out.formActions = await panel.locator(".json-actions").count();
+  await panel.getByRole("radio", { name: "JSON" }).click(); // the actions for the whole input
   out.labels = await panel.locator(".json-actions button").allTextContents();
   out.offGrid = await page.evaluate(() => {
     const box = (e) => e.getBoundingClientRect();
@@ -2799,12 +2801,10 @@ const [url, run, node, shots] = process.argv.slice(1);
   await button("Copy").click();
   await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("{"));
   out.whole = JSON.parse(await copied());
-  await copy("[1]");
-  await button("Paste").click();
-  await note.waitFor();
-  out.notAnObject = await note.textContent();
   await copy('{"text": "all of it"}');
   await button("Paste").click();
+  await page.waitForFunction(() => document.querySelector(".run-input").value.includes("all of it"));
+  await panel.getByRole("radio", { name: "Form" }).click();
   await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "all of it");
 
   // A run's input and output as forms, or JSON
@@ -2889,9 +2889,9 @@ def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path
         "tone": "formal",
         "place": {"city": "Bonn"},
     }
+    assert out["formActions"] == 0  # each action once: at its field
     assert out["labels"] == ["Copy", "Paste", "Download", "Upload"]
     assert out["offGrid"] == []
-    assert out["notAnObject"] == "Not a JSON object"
     # In the schema's order, by its titles
     assert out["shown"] == ["Long textWhat to sum up", "count", "place", "city"]
     assert out["values"] == ["Hello\nworld", "2", "Rome"]
@@ -2921,12 +2921,13 @@ const [url, definition, shots] = process.argv.slice(1);
   const out = { type: await card.locator(".mapping-row").first().innerText() };
   await card.getByLabel("expressions: value").fill('["${load.output.sum} * 2"]');
   await card.getByLabel("expressions: value").press("Tab");
-  const load = card.getByRole("checkbox", { name: "load", exact: true });
-  await load.uncheck();
+  const load = card.getByRole("button", { name: "Remove the dependency on load" });
+  await load.click();
+  await load.waitFor({ state: "detached" });
   await card.getByRole("button", { name: "Add an input" }).click();
   await card.getByLabel("input: path").fill("load.output.count");
   await card.getByLabel("input: path").press("Tab");
-  out.connected = await load.isChecked();
+  out.connected = await load.count() === 1;
   await card.getByLabel("input: transform").fill("length");
   await card.getByLabel("input: transform").press("Tab");
   await card.getByLabel("input: copied or fixed").selectOption("value");

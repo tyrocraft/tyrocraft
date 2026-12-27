@@ -516,7 +516,7 @@ def test_a_weekday_schedule_needs_no_cron(studio: TestClient, tmp_path: Path) ->
             """
             await open("#/schedules/new");
             const file = page.getByLabel("Workflow", { exact: true });
-            const broken = await file.locator('option[value="broken.json"]').isDisabled();
+            const broken = await file.locator('option[value="broken.json"]').evaluate((e) => e.disabled);
             const chosen = await file.inputValue();
             await page.getByLabel("How often").selectOption("weekdays");
             await page.getByLabel("Time", { exact: true }).fill("07:45");

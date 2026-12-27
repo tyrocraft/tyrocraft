@@ -3160,6 +3160,7 @@ def test_a_schedule_running_more_often_than_its_p95_needs_overlap_allowed(
             "/api/schedules/check",
             params={"file": "support_ticket_triage.json", "cron": "*/5 * * * *"},
         ).json()
+        assert check.pop("problem") is None and len(check.pop("next_runs")) == 3
         assert check == {"interval_seconds": 300, "p95_seconds": 600, "too_often": True}
 
         refused = client.post("/api/schedules", json=body)
@@ -3241,7 +3242,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
   await page.goto(`${url}/#/workflows/${file}`);
   const more = page.locator("details.menu");
   await more.locator("summary").click();
-  out.stored = await download(more.getByText("Download", { exact: true }));
+  out.stored = await download(more.getByRole("button", { name: /^Download ?The file/ }));
   await more.locator("summary").click();
   out.selfContained = await download(more.getByText("Download self-contained"));
   const form = page.locator(".run-panel");

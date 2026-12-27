@@ -1727,16 +1727,6 @@ function inputEditor({ schema, key, text, set, filename }) {
       const keep = () => set(JSON.stringify(state.value ?? {}, null, 2));
       editor.addEventListener("input", keep);
       editor.addEventListener("change", keep);
-      replace = (pasted) => {
-        try {
-          window.studioLib.fieldValue({ type: "object" }, pasted);
-        } catch (error) {
-          say(error.message);
-          return;
-        }
-        set(pasted);
-        draw();
-      };
     } else {
       box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
       box.value = text();
