@@ -88,7 +88,7 @@ def _finished(url: str, run_id: str) -> Dict[str, Any]:
 def test_a_run_calls_the_studio_it_runs_in(tmp_path: Path, monkeypatch: Any) -> None:
     workflow = _workflow(_task("ask", [{"server": OWN_MCP_SERVER, "tool": "get_lessons"}]))
     (tmp_path / "ask.json").write_text(json.dumps(workflow))
-    llm = ScriptedLLM(_message(calls=[("agent-framework__get_lessons", {})]), _answer(answer="1"))
+    llm = ScriptedLLM(_message(calls=[(f"{OWN_MCP_SERVER}__get_lessons", {})]), _answer(answer="1"))
     app = create_app(tmp_path / "s.sqlite", tmp_path, llm_client=llm.client, default_model="m")
     NodeMemory(store=app.state.ctx.run_store()).propose("wf", "a", "Be brief.", "r1")
     with serving(app, monkeypatch) as url:
