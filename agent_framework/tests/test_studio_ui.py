@@ -1717,7 +1717,7 @@ def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> N
     assert out["edited"] == ["Edit schedule", "0 9 * * 1-5", "weekdays"]
     assert out["inputLabels"] and isinstance(out["inputJson"], dict) and out["inputJson"]
     assert out["afterCreate"] == out["afterSave"] == "#/schedules"
-    assert "doesn't exist" in out["gone"]
+    assert "no such schedule" in out["gone"]
     assert out["phoneOverflow"] <= 0
 
 

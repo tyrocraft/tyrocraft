@@ -176,13 +176,14 @@ def test_mcp_refuses_options_that_offer_nothing(capsys: Any) -> None:
 
 def test_saving_settings_says_that_the_key_waits(capsys: Any, monkeypatch: Any) -> None:
     from agent_framework.application.models import SettingsView
+    from agent_framework.application.project_settings import StudioSettings
     from agent_framework.interfaces.client import HttpClient
 
     asked = []
 
     def send(self: Any, call: Any) -> Any:
         asked.append(call.params)
-        settings = {"base_url": "http://new/v1"}
+        settings = StudioSettings(base_url="http://new/v1")
         return SettingsView.model_construct(settings=settings, api_key_withheld=len(asked) == 1)
 
     monkeypatch.setattr(HttpClient, "send", send)

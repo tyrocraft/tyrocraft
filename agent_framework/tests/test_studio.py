@@ -678,7 +678,16 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
         k: v
         for k, v in from_file.items()
         if k
-        not in ("file", "prebuilt", "revision", "content_version", "input_schema", "output_schema")
+        not in (
+            "file",
+            "prebuilt",
+            "revision",
+            "saved_at",
+            "saved_by",
+            "content_version",
+            "input_schema",
+            "output_schema",
+        )
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
