@@ -31,6 +31,9 @@ KEEP = (
     r"(?<=\"server\": \")agent-framework(?=\")",
     r"(?<=\")agent-framework(?=\": \{)",
     r"(?<=OWN_MCP_SERVER = \")agent-framework(?=\")",
+    r"(?<=server `)agent-framework(?=`)",
+    r"(?<=server ``)agent-framework(?=``)",
+    r"(?<=switch off `)agent-framework(?=`)",
     r"\bagent-framework/[a-z_]+",
 )
 

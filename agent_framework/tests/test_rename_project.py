@@ -38,6 +38,9 @@ def script() -> Any:
             '{"server": "agent-framework", "tool": "x"}',
         ),
         ('"mcpServers": {"agent-framework": {', '"mcpServers": {"agent-framework": {'),
+        ("name the server ``agent-framework`` here", "name the server ``agent-framework`` here"),
+        ("switch off `agent-framework` there", "switch off `agent-framework` there"),
+        ("The `agent-framework` command", "The `flow-smith` command"),
         ('OWN_MCP_SERVER = "agent-framework"', 'OWN_MCP_SERVER = "agent-framework"'),
     ],
 )
