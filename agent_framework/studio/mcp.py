@@ -13,13 +13,7 @@ from starlette.types import Receive, Scope, Send
 
 from ..application.context import AppContext
 from ..interfaces.client import AsyncLocalClient
-
-#: Pages that may call the server: only those of this computer. A browser names a request's
-#: page in ``Origin``, other clients send none, so a website can't reach a Studio through
-#: its visitor's browser, whatever host name the Studio has.
-ALLOWED_ORIGINS = [
-    f"http://{host}{port}" for host in ("127.0.0.1", "localhost", "[::1]") for port in ("", ":*")
-]
+from ..interfaces.guard import ALLOWED_ORIGINS
 
 
 class McpEndpoint:

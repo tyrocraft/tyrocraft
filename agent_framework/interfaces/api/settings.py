@@ -22,15 +22,17 @@ from ...application.models import (
     StoreCopied,
     ToolList,
 )
+from ..guard import is_local
 from .base import Ctx, M, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
 
 @router.get("/settings", **returns(SettingsView))
-async def get_settings(ctx: Ctx) -> SettingsView:
+async def get_settings(request: Request, ctx: Ctx) -> SettingsView:
     """The settings, where each comes from, and whether they can be saved."""
-    return await run_in_threadpool(settings_uc.get_settings, ctx)
+    view = await run_in_threadpool(settings_uc.get_settings, ctx)
+    return _for_caller(view, request)
 
 
 @router.get("/models", **returns(ModelList))
@@ -70,11 +72,33 @@ async def browse(
 
 
 @router.put("/settings", **returns(SettingsView), openapi_extra=body(SettingsDocument))
-async def save_settings(request: Request, ctx: Ctx) -> SettingsView:
-    """PUT the whole settings object: checked, written to the file, applied at once."""
+async def save_settings(
+    request: Request,
+    ctx: Ctx,
+    send_key: Optional[str] = Query(
+        None, description="1: send the API key to the new server of base_url (this machine only)"
+    ),
+) -> SettingsView:
+    """PUT the whole settings object: checked, written to the file, applied at once.
+
+    422 for a change of ``api_key_env``, and over the network also of ``mcp`` or
+    ``unattended_tools``."""
     settings_uc.check_editable(ctx)
     document = await request_model(request, SettingsDocument)
-    return await run_in_threadpool(settings_uc.save_settings, ctx, document.root)
+    view = await run_in_threadpool(
+        settings_uc.save_settings, ctx, document.root, _origin(request), send_key == "1"
+    )
+    return _for_caller(view, request)
+
+
+def _origin(request: Request) -> settings_uc.Origin:
+    return "local" if is_local(request) else "network"
+
+
+def _for_caller(view: SettingsView, request: Request) -> SettingsView:
+    """``view`` with the settings the request's sender can't change."""
+    network = () if is_local(request) else settings_uc.LOCAL_ONLY
+    return view.model_copy(update={"locked": [*settings_uc.FILE_ONLY, *network]})
 
 
 async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -> M:

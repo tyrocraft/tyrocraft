@@ -27,9 +27,10 @@ agent-framework worker --store status.db                          # execute queu
 
 import argparse
 import os
+import sys
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Optional, Sequence
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -55,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    _add_allowed_host(studio)
     studio.add_argument(
         "--no-worker",
         action="store_true",
@@ -90,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mcp.add_argument("--host", default="127.0.0.1", help="Address to bind with --http")
     mcp.add_argument("--port", type=int, default=8766, help="Port with --http (default: 8766)")
+    _add_allowed_host(mcp)
+    mcp.add_argument(
+        "--no-token",
+        action="store_true",
+        help="With --http on an address other machines reach: serve without "
+        "AGENT_FRAMEWORK_MCP_TOKEN, the token clients otherwise have to send. Only for networks you trust",
+    )
     _add_server_option(mcp)
     assets = commands.add_parser(
         "assets", help="Copy workflows, schemas and prompts between directories and a store"
@@ -176,6 +185,17 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _add_allowed_host(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Host name the server may be called by, e.g. that of a reverse proxy (repeatable); "
+        "localhost and IP addresses always work",
+    )
 
 
 def _add_studio_options(parser: argparse.ArgumentParser) -> None:
@@ -306,7 +326,11 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
         from .studio import create_app
     except ImportError as e:
         parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[studio]"\n')
-    app = _from_studio_options(parser, args, partial(create_app, run_worker=not args.no_worker))
+    app = _from_studio_options(
+        parser,
+        args,
+        partial(create_app, run_worker=not args.no_worker, allowed_hosts=args.allowed_host),
+    )
     app.state.ctx.terminal_logs = True
     return app
 
@@ -390,6 +414,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     import anyio
 
     from .interfaces.client import AsyncHttpClient, AsyncLocalClient
+    from .interfaces.guard import MCP_TOKEN_VARIABLE, is_loopback
     from .mcp_server import build_server
 
     client: Any
@@ -400,15 +425,43 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
         client = AsyncLocalClient(_from_studio_options(parser, args, AppContext.from_settings))
 
+    token = os.environ.get(MCP_TOKEN_VARIABLE)
+    if args.http and not is_loopback(args.host) and not token:
+        if not args.no_token:
+            parser.error(
+                f"other machines can reach {args.host}, and there is no login: set "
+                f"{MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, "
+                "or pass --no-token"
+            )
+        print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
+
     async def serve() -> None:
         async with client:
             server = build_server(client)
             if args.http:
-                await server.run_streamable_http_async(host=args.host, port=args.port)
+                await _serve_http(server, args.host, args.port, args.allowed_host, token)
             else:
                 await server.run_stdio_async()
 
     anyio.run(serve)
+
+
+async def _serve_http(
+    server: Any, host: str, port: int, names: Sequence[str], token: Optional[str]
+) -> None:
+    """Serve the MCP ``server`` at ``/mcp``, with the checks of :mod:`.interfaces.guard`."""
+    import uvicorn
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from .interfaces.guard import ALLOWED_ORIGINS, HostGuard, TokenGuard
+
+    app = server.streamable_http_app(
+        transport_security=TransportSecuritySettings(
+            validate_host=False, allowed_origins=ALLOWED_ORIGINS
+        )
+    )
+    guarded = HostGuard(TokenGuard(app, token), names)
+    await uvicorn.Server(uvicorn.Config(guarded, host=host, port=port)).serve()
 
 
 class _Store:

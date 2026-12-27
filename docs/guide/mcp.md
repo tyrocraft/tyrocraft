@@ -123,6 +123,8 @@ claude mcp add agent-framework -- agent-framework mcp --settings /path/to/studio
 agent-framework mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
 
+With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `AGENT_FRAMEWORK_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
+
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Does |
 |---|---|

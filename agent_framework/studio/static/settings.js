@@ -91,13 +91,13 @@ function preferencesSection() {
 // The MCP servers with their tools (GET api/mcp-servers), each with a switch. Its .off is a Set
 // of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"; its
 // .unattended one of the tools that tool nodes call without asking (unattended_tools)
-function mcpSwitches(disabled, unattended, editable) {
+function mcpSwitches(disabled, unattended, editable, mayApprove) {
   const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
   list.off = new Set(disabled);
   list.unattended = new Set(unattended);
   const unattendedSwitch = (name) => {
     const box = el("input", { type: "checkbox", "data-unattended": name,
-      ...(list.unattended.has(name) ? { checked: "" } : {}), ...(editable ? {} : { disabled: "" }),
+      ...(list.unattended.has(name) ? { checked: "" } : {}), ...(mayApprove ? {} : { disabled: "" }),
       onchange: () => list.unattended[box.checked ? "add" : "delete"](name) });
     return el("label", { class: "setting check unattended" }, box,
       el("span", { class: "muted small" }, "Run without approval in tool steps (a model's calls still ask)"));
@@ -189,11 +189,16 @@ const PROJECT_FIELDS = [
   { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
   { group: "Inbox", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
   { group: "Inbox", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
-  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
+  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored. To use another variable, change api_key_env in the settings file and restart the Studio." },
 ];
 
 // The fields Project assets "In the status store" leaves unused (kept for switching back)
 const ASSET_DIRECTORY_FIELDS = ["workflows", "prompts", "schemas"];
+
+// The scheme and host of an address, which decide who gets the API key
+function serverOf(url) {
+  try { return new URL(url).origin; } catch { return url; }
+}
 
 function projectSection(data) {
   const editable = data.editable;
@@ -206,8 +211,9 @@ function projectSection(data) {
   const groups = {};
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
+    const locked = data.locked.includes(field.name);
     const control = field.servers
-      ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable)
+      ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable, editable && !data.locked.includes(field.servers.name))
       : field.switches
       ? workflowSwitches(value || [], editable)
       : field.options
@@ -218,13 +224,13 @@ function projectSection(data) {
       ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
     if (!field.options && !field.servers && !field.switches) control.value = field.list ? (value || []).join("\n") : value ?? "";
-    if (!editable && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
+    if ((!editable || locked) && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
     };
     const start = () => (field.list ? control.value.split("\n").filter(Boolean).pop() : control.value) || "";
-    const browseButton = editable && field.browse
+    const browseButton = editable && !locked && field.browse
       ? el("button", { type: "button", title: field.list ? "Add a folder" : "Choose", onclick: () => openPicker(field, start(), pick) },
         field.list ? "Add…" : "Browse…")
       : null;
@@ -237,6 +243,8 @@ function projectSection(data) {
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
+    if (locked && field.name !== "api_key_env") hint += " Can only be changed on the machine the Studio runs on.";
+    if (field.name === "base_url" && data.api_key_withheld) hint += " This server doesn't get the API key yet: save here on the machine the Studio runs on, or restart the Studio.";
     if (picker) hint = [hint, picker.status];
     if (field.name === "api_key_env") {
       hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
@@ -359,8 +367,12 @@ function projectSection(data) {
         : raw.trim() || null;
     }
     for (const span of Object.values(errors)) fill(span);
+    // The API key goes to a new server only when somebody on this machine says so
+    const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
+    const sendKey = newServer && data.api_key_set && !data.locked.includes("mcp")
+      && confirm(`Send the API key in ${data.settings.api_key_env} to ${serverOf(body.base_url)}?\n\nWithout it, the address is saved, but the server gets no key until the Studio is restarted.`);
     fill(message, el("p", { class: "muted" }, "Saving…"));
-    const response = await fetch("api/settings", {
+    const response = await fetch(`api/settings${sendKey ? "?send_key=1" : ""}`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     const result = await response.json();

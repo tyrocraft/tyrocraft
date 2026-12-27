@@ -14,9 +14,12 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
+    Tuple,
     Union,
     cast,
 )
+from urllib.parse import urlsplit
 
 from ..core.agent_component import ChatCompletionsClient
 from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
@@ -41,9 +44,15 @@ BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
 MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
 
 
-def _openai_client(settings: StudioSettings) -> ChatCompletionsClient:
-    api_key = os.environ.get(settings.api_key_env) or "not-needed"
+def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompletionsClient:
+    api_key = (send_key and os.environ.get(settings.api_key_env)) or "not-needed"
     return cast(ChatCompletionsClient, openai_client(settings.base_url, api_key))
+
+
+def _server(base_url: Optional[str]) -> Tuple[str, str]:
+    """The scheme and the host with its port that ``base_url`` names."""
+    url = urlsplit(base_url or "")
+    return url.scheme.lower(), url.netloc.lower()
 
 
 class AppContext:
@@ -80,6 +89,10 @@ class AppContext:
         self.overridden: List[str] = overridden if overridden is not None else []
         self.llm_client, self._inline_mcp = llm_client, inline_mcp
         self.settings = StudioSettings()
+        #: The servers the API key may go to: what was set on this machine
+        self._key_servers: Set[Tuple[str, str]] = set()
+        #: The base URL, key variable and whether the key is sent, of ``llm_client``
+        self._endpoint: Tuple[Optional[str], str, bool] = (None, StudioSettings().api_key_env, True)
         # The store runs write to: one instance, opened on first use, whose
         # lock serializes all writes of this process
         self._run_stores: List[NoSQLEngine] = []
@@ -157,16 +170,32 @@ class AppContext:
         store = cast(str, StudioSettings().resolve_store(root, str(location)))
         return cls(root, StudioSettings(store=store), store)
 
-    def apply(self, settings: StudioSettings, keep_client: bool = False) -> None:
+    def key_withheld(self) -> bool:
+        """Whether the server of the base URL doesn't get the API key, because it was
+        set through the API and not confirmed on this machine (:meth:`apply`)."""
+        settings = self.settings
+        return (
+            bool(settings.base_url and os.environ.get(settings.api_key_env))
+            and _server(settings.base_url) not in self._key_servers
+        )
+
+    def apply(
+        self, settings: StudioSettings, keep_client: bool = False, trusted: bool = True
+    ) -> None:
         """Make ``settings`` the settings in effect; the LLM client is rebuilt if its
-        endpoint changed, unless ``keep_client``."""
+        endpoint changed, unless ``keep_client``. Not ``trusted``: a new server of the
+        base URL doesn't get the API key until a restart, or a trusted call."""
+        if trusted:
+            self._key_servers.add(_server(settings.base_url))
+        send_key = _server(settings.base_url) in self._key_servers
 
         def path(value: Optional[str]) -> Optional[Path]:
             return settings.resolve(self.root, value)
 
-        endpoint = (settings.base_url, settings.api_key_env)
-        if not keep_client and endpoint != (self.settings.base_url, self.settings.api_key_env):
-            self.llm_client = _openai_client(settings) if settings.base_url else None
+        endpoint = (settings.base_url, settings.api_key_env, send_key)
+        if not keep_client and endpoint != self._endpoint:
+            self.llm_client = _openai_client(settings, send_key) if settings.base_url else None
+        self._endpoint = endpoint
         self.workflows_dir = path(settings.workflows)
         self.schema_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.schemas) if p]
         self.prompt_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.prompts) if p]
