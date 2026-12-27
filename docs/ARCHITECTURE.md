@@ -73,6 +73,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `availability.py`: The models, tools and workflows a run may choose from, and the schemas and data that name them.
   - `bpmn.py`: BPMN 2.0 processes as plans of the workflow builder.
   - `builder_workflows.py`: The workflows that the workflow builder may use as steps (#499).
+  - `building.py`: WorkflowBuilding: runs of the prebuilt workflow builder, and what the builder chooses from.
   - `checkpoints.py`: Per-node checkpoints: a re-claimed run, or a new run that resumes a failed one,
   - `contract_batches.py`: Data contracts of large plans, designed in batches (#504).
   - `control_flow.py`: Control flow of a generated workflow: branches, people, loops and combined results.
@@ -84,7 +85,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
   - `events.py`: The event log: one document per run, node and escalation state change.
   - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
-  - `limits.py`: RunLimits: the time and token limits the engine passes to each run's executor.
+  - `limits.py`: RunLimits: the time and token limits of a `WorkflowEngine`'s runs.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
   - `mapping_fields.py`: Whether the fields that input mappings read exist, by the schemas of their sources.

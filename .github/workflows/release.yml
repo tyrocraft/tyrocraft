@@ -63,3 +63,27 @@ jobs:
           path: dist/
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz
+
+  # Built for every release; pushed to ghcr.io only if the repository variable PUBLISH_IMAGE is true
+  image:
+    name: Container image
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build it and wait until it is healthy
+        run: |
+          docker build -t "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}" .
+          docker run --detach --name studio --health-interval 2s "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}"
+          timeout 60 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" studio)" = healthy ]; do sleep 1; done'
+      - name: Push it
+        if: vars.PUBLISH_IMAGE == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}"

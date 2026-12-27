@@ -165,4 +165,26 @@ Typical flows, which the server's instructions tell a client too:
 
 An answer has at most about 20,000 characters. A longer output or definition comes as the sizes of its parts, to be read one by one with `output_path` or `path`; a longer list with `next_offset`. Runs that a client starts have the tag `mcp`, and revisions it saves the author `mcp`.
 
+### Tool Sets
+
+By default a client gets every tool. Give it only what it needs, which also makes the list it has to read shorter:
+
+| Set | For |
+|---|---|
+| `run` | List and describe workflows, run them, follow, resume and cancel runs |
+| `author` | Validate, dry-run, save and build workflows, with the guide and the available tools and models |
+| `improve` | Analytics, recommendations, lessons, decisions and improvement targets |
+
+`agent-framework mcp --tools run,author` offers these sets, and `--read-only` leaves out what changes something. For the Studio's `/mcp` it is the setting `mcp_tools` (**Settings** > **Project** > **MCP servers**), with `read-only` as one of its values. It isn't a login: at `/mcp?tools=all` the server offers every tool, which the bundled `mcp.json` uses, so that the [scheduled improvement](improvement.md) works whatever you set.
+
+### Workflows as Tools
+
+A workflow can be a tool of its own: an agent finds it by its description and calls it with the workflow's input as arguments.
+
+```bash
+agent-framework mcp --tools run --workflow-tool expense_approval.json
+```
+
+For the Studio's `/mcp`, list the files in the setting `mcp_workflows`. The name of the tool is the `workflow_id`, its description and arguments come from the definition as it is saved at the moment, and `_dry_run` tries it. The call waits up to 25 seconds and returns the output. A run that takes longer, or that waits for a person, returns its `run_id` and, for a person, what it asks. An invalid workflow isn't offered.
+
 To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A build, and a real run of a workflow with task nodes, [needs a model](running-workflows.md#without-a-model) (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.
