@@ -24,10 +24,12 @@ import logging
 import re
 import sys
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from .dependency_graph import get_child_node_ids
 from .escalations import RESOLVED, EscalationStore
 from .mappings import copied_path
 from .nosql_engine import NoSQLEngine
@@ -115,6 +117,7 @@ def limit_findings(
         check_share: The share of the cases a new limit exempts that still goes to a person
     """
     nodes = {node["node_id"]: node for node in definition.get("nodes", [])}
+    askers = _askers(nodes)
     found = []
     for node_id, node in nodes.items():
         try:
@@ -132,9 +135,23 @@ def limit_findings(
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(f"Node {node_id}: looking for a decision limit failed", exc_info=True)
             continue
-        if finding:
+        # A decision doesn't say which of several nodes asked for it
+        if finding and askers[finding["evidence"]["asked_node"]] == 1:
             found.append(finding)
     return found
+
+
+def _askers(nodes: Dict[str, Record]) -> Dict[str, int]:
+    """How many branches and other places run each node."""
+    askers: Dict[str, int] = Counter()
+    for node in nodes.values():
+        try:
+            children = get_child_node_ids(node)
+        except (AttributeError, TypeError):  # an invalid node, which can't run any
+            continue
+        for child in children:
+            askers[child] += 1
+    return askers
 
 
 def _finding(

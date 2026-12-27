@@ -19,6 +19,7 @@ from tyrocraft.core import (
     WorkflowEngine,
     WorkflowStatusLogger,
 )
+from tyrocraft.core.decision_limits import limit_findings
 from tyrocraft.core.decisions import decisions
 from tyrocraft.core.recommendations import (
     accept_recommendation,
@@ -254,6 +255,30 @@ class TestSuggestion:
             node["conditional_config"].update(broken)
             definition["nodes"].insert(0, node)
         assert "limit:check:100" in [r["id"] for r in desk.suggested(definition)]
+        definition["nodes"].append({"node_id": "loop", "node_type": "loop", "loop_config": None})
+        assert "check" in [f["node_id"] for f in limit_findings(desk.status.store, definition, 200)]
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            {
+                "node_type": "conditional",
+                "conditional_config": {"condition": "workflow_input.amount > 50", "if_true": "ask"},
+            },
+            {
+                "node_type": "switch",
+                "switch_config": {"switch_field": "workflow_input.kind", "cases": {"gift": "ask"}},
+            },
+        ],
+    )
+    def test_a_person_asked_from_several_places(self, desk: Desk, other: Any) -> None:
+        """A decision doesn't say which limit it was about: approvals of one don't raise another."""
+        definition = _workflow()
+        desk.decide(range(110, 150))
+        assert len(desk.suggested(definition)) == 1
+        definition["nodes"].append({"node_id": "other", "name": "Other", **other})
+        assert WorkflowValidator().validate(definition) == (True, [])
+        assert desk.suggested(definition) == []
 
     def test_timeouts_do_not_count(self, desk: Desk) -> None:
         for amount in range(110, 130):
