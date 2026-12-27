@@ -1062,6 +1062,13 @@ def run_store_path(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def fast_store_path(tmp_path: Path) -> Path:
+    """For tests that build workflows: TinyDB writes the whole file after every step, which
+    takes ten times as long as the build."""
+    return tmp_path / "runs.sqlite"
+
+
 def test_dry_run_of_a_bundled_workflow(run_store_path: Path) -> None:
     workflow = _load("support_ticket_triage")
     with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
@@ -1804,9 +1811,9 @@ def test_clarify_and_build_are_valid_prebuilt_workflows(client: TestClient, file
     assert detail["run"]["input"] == {}
 
 
-def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path) -> None:
+def test_a_conversation_then_build_creates_a_valid_workflow(fast_store_path: Path) -> None:
     llm = _clarify_task_llm(["Who reads the summary?"])
-    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    app = create_app(fast_store_path, llm_client=llm, default_model="gpt-4o")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
         greeting = _say(client, run_id, "answer", "Summarize support tickets")
@@ -1845,7 +1852,7 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert isinstance(proposal["context"]["progress"], (int, float))
 
 
-def test_a_bpmn_file_is_clarified_then_built_with_its_steps(run_store_path: Path) -> None:
+def test_a_bpmn_file_is_clarified_then_built_with_its_steps(fast_store_path: Path) -> None:
     xml = test_bpmn.process(
         test_bpmn.element("task", "a", "Extract pain points"),
         test_bpmn.element("user", "b", "Check"),
@@ -1853,7 +1860,7 @@ def test_a_bpmn_file_is_clarified_then_built_with_its_steps(run_store_path: Path
         test_bpmn.flows("a > b > c"),
     )
     llm = _clarify_task_llm(["Anything else?"])
-    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    app = create_app(fast_store_path, llm_client=llm, default_model="gpt-4o")
     with TestClient(app) as client:
 
         def start() -> str:
@@ -1884,7 +1891,7 @@ def test_a_bpmn_file_is_clarified_then_built_with_its_steps(run_store_path: Path
 
 
 def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
-    run_store_path: Path,
+    fast_store_path: Path,
 ) -> None:
     """A server whose output grammar cannot enforce uniqueItems answers HTTP 400 to such
     a strict response format: each request is sent again without it and the build
@@ -1902,7 +1909,7 @@ def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
         return create(**kwargs)
 
     llm.chat.completions.create.side_effect = strict_grammar
-    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    app = create_app(fast_store_path, llm_client=llm, default_model="gpt-4o")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
         _say(client, run_id, "answer", "Triage incoming mails and answer them")
@@ -1914,7 +1921,7 @@ def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
 
 
 def test_a_conversation_that_timed_out_continues_with_its_history(
-    run_store_path: Path, monkeypatch: pytest.MonkeyPatch
+    fast_store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     llm = _clarify_task_llm(["Who reads the summary?"])
     answer = llm.chat.completions.create.side_effect
@@ -1929,7 +1936,7 @@ def test_a_conversation_that_timed_out_continues_with_its_history(
         return answer(**kwargs)
 
     llm.chat.completions.create.side_effect = create
-    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    app = create_app(fast_store_path, llm_client=llm, default_model="gpt-4o")
     ctx = app.state.ctx
     with TestClient(app) as client:
         ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=600)
@@ -1961,8 +1968,8 @@ def test_a_conversation_that_timed_out_continues_with_its_history(
     assert run["status"] == "succeeded" and run["build"]["status"] == "succeeded", run["error"]
 
 
-def test_a_dry_run_of_clarify_and_build_builds_end_to_end(run_store_path: Path) -> None:
-    with TestClient(create_app(run_store_path)) as client:
+def test_a_dry_run_of_clarify_and_build_builds_end_to_end(fast_store_path: Path) -> None:
+    with TestClient(create_app(fast_store_path)) as client:
         run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
 
     assert run["status"] == "succeeded", run["error"]
@@ -2041,8 +2048,8 @@ def test_cancelling_the_conversation_builds_nothing(run_store_path: Path) -> Non
     assert [child["status"] for child in run["children"]] == ["cancelled"]
 
 
-def test_clarifying_a_task_alone_builds_nothing(run_store_path: Path) -> None:
-    with TestClient(create_app(run_store_path)) as client:
+def test_clarifying_a_task_alone_builds_nothing(fast_store_path: Path) -> None:
+    with TestClient(create_app(fast_store_path)) as client:
         run = _built(client, _start(client, CLARIFY, dry_run=True).json()["run_id"])
 
     assert run["status"] == "succeeded" and run["build"] is None

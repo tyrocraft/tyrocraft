@@ -71,8 +71,9 @@ jobs:
         # The other tests are skipped for a change of documentation only
         run: uv run --no-sync pytest -q --no-cov tyrocraft/tests/test_generate_docs.py tyrocraft/tests/test_public_api.py
 
+  # The oldest Python in two parts, with coverage, and the newest; nightly.yml tests those between
   test:
-    name: Tests (Python ${{ matrix.python-version }})
+    name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
@@ -80,8 +81,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest and the newest; nightly.yml tests those between
-        python-version: ["3.11", "3.14"]
+        include:
+          - python-version: "3.11"
+            part: interfaces
+          - python-version: "3.11"
+            part: engine
+          - python-version: "3.14"
+            part: all
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +97,47 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --extra dev
       - name: pytest
-        run: uv run --no-sync pytest -q --cov-report=term -n auto --dist loadgroup -m "not browser"
+        env:
+          PART: ${{ matrix.part }}
+          COVERAGE_FILE: coverage-${{ matrix.part }}
+        run: |
+          # The engine's part is everything else, so that a new file is always in one of them
+          files=(tyrocraft/tests/test_{studio,api,mcp_server,cli,client}*.py)
+          coverage=(--cov-report= --cov-fail-under=0) # checked for both parts together
+          case "$PART" in
+            engine) files=("${files[@]/#/--ignore=}") ;;
+            all) files=() coverage=(--no-cov) ;;
+          esac
+          uv run --no-sync pytest -q "${coverage[@]}" -n auto --dist loadgroup -m "not browser" "${files[@]}"
+      - if: matrix.part != 'all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.part }}
+          path: coverage-${{ matrix.part }}
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    name: Coverage
+    needs: [changes, test]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --extra dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+      - run: uv run --no-sync coverage combine coverage-interfaces coverage-engine
+      - name: At least fail_under (pyproject.toml)
+        run: uv run --no-sync coverage report
 
   browser:
     name: Tests in a browser
@@ -158,7 +204,7 @@ jobs:
   all:
     name: All checks
     if: always()
-    needs: [changes, lint, test, browser, api, package]
+    needs: [changes, lint, test, coverage, browser, api, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
