@@ -269,7 +269,6 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``init``: a project whose first dry run succeeds as it is."""
     from .application.project_settings import (
         SETTINGS_FILE,
-        SettingsError,
         StudioSettings,
         save_settings,
     )
@@ -291,14 +290,17 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         base_url=args.base_url,
         model=args.model,
     )
-    for folder in ("workflows", "schemas", "prompts"):
-        (root / folder).mkdir(parents=True, exist_ok=True)
+    given = StudioSettings(base_url=args.base_url, model=args.model)
+    if problems := given.problems(Path()):
+        parser.error("; ".join(f"{name}: {why}" for name, why in problems.items()))
     try:
+        for folder in ("workflows", "schemas", "prompts"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
         save_settings(root / SETTINGS_FILE, settings)
-    except SettingsError as e:
-        parser.error(f"settings: {e}")
-    for path, content in files.items():
-        path.write_text(content, encoding="utf-8")
+        for path, content in files.items():
+            path.write_text(content, encoding="utf-8")
+    except OSError as e:
+        parser.error(f"can't create the project in {root}: {e}")
     where = "" if root.resolve() == Path.cwd() else f"  cd {shlex.quote(str(root))}\n"
     print(
         f"Started a project in {root.resolve()}. Try its workflow without a model:\n{where}"

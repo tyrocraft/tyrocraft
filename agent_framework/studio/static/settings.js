@@ -391,16 +391,18 @@ function projectSection(data) {
       fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
       return;
     }
-    unsavedSettings = () => false;
+    saved = JSON.stringify(body);
+    showUnsaved();
     forgetModels();  // the base URL may have changed
     forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
-    setTimeout(() => show(...settingsSections(result, true)), 1200);
+    // Drawn anew with what was saved, unless another page is open by then or something was changed
+    setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
   };
   // The Save bar sticks to the bottom of the window and says when there are unsaved changes
   const dirty = el("span", { class: "muted small", role: "status" });
   const discard = el("button", { type: "button", hidden: "", onclick: () => { unsavedSettings = () => false; route(); } }, "Discard");
-  const saved = JSON.stringify(collect());
+  let saved = JSON.stringify(collect());
   unsavedSettings = () => section.isConnected && JSON.stringify(collect()) !== saved;
   const bar = el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), discard, dirty, message);
   const section = el("section", { class: "settings-card" },
@@ -415,13 +417,15 @@ function projectSection(data) {
     el("details", { class: "settings-group advanced", ...(groups.Advanced.some((e) => e.matches(".setting-error") && e.textContent) ? { open: "" } : {}) },
       el("summary", {}, "Advanced"), groups.Advanced),
     editable ? bar : message);
+  const showUnsaved = () => {
+    const changed = unsavedSettings();
+    dirty.textContent = changed ? "Unsaved changes" : "";
+    discard.hidden = !changed;
+    bar.classList.toggle("unsaved", changed);
+  };
   for (const kind of ["input", "change"]) {
     section.addEventListener(kind, (event) => {
-      if (!event.target.closest(".settings-group")) return;
-      const changed = unsavedSettings();
-      dirty.textContent = changed ? "Unsaved changes" : "";
-      discard.hidden = !changed;
-      bar.classList.toggle("unsaved", changed);
+      if (event.target.closest(".settings-group")) showUnsaved();
     });
   }
   return section;

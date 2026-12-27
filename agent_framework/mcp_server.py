@@ -470,9 +470,15 @@ class Offer:
 class _Server(MCPServer):
     """An MCP server that offers what ``offer()`` says at each request."""
 
-    def __init__(self, client: AsyncClient, offer: Callable[[], Offer], **options: Any) -> None:
+    def __init__(
+        self,
+        client: AsyncClient,
+        offer: Callable[[], Offer],
+        studio: Optional[str],
+        **options: Any,
+    ) -> None:
         super().__init__(**options)
-        self._client, self._offer = client, offer
+        self._client, self._offer, self._studio = client, offer, studio
 
     async def list_tools(self) -> List[MCPTool]:
         """The tools of the offer, then its workflows that are valid now."""
@@ -495,9 +501,9 @@ class _Server(MCPServer):
                 "_",
                 str((workflow.get("definition") or {}).get("workflow_id") or ""),
             )[:60]
+            name = f"workflow_{name}" if name in own else name
             if not workflow["valid"] or not name or name in found:
                 continue
-            name = f"workflow_{name}" if name in own else name
             found[name] = (file, _workflow_tool(name, workflow))
         return found
 
@@ -509,7 +515,11 @@ class _Server(MCPServer):
             return await super().call_tool(name, arguments, context)
         workflows = await self._workflow_tools(offer)
         if name in workflows:
-            result = await self._run_workflow(workflows[name][0], arguments)
+            file, tool = workflows[name]
+            if "dry_run" in arguments and "dry_run" not in tool.input_schema["properties"]:
+                # Another tool's name for it: ignored, it would start a real run
+                raise ToolError(f"{name} has no argument 'dry_run': use '{DRY_RUN_ARGUMENT}'")
+            result = await self._run_workflow(file, arguments)
             text = json.dumps(result, ensure_ascii=False, default=str)
             content: List[Any] = [TextContent(type="text", text=text)]
             return CallToolResult(content=content, structured_content=result)
@@ -531,7 +541,7 @@ class _Server(MCPServer):
                 await asyncio.sleep(WAIT_POLL_SECONDS / 2)
         except ApplicationError as e:
             raise tool_error(e) from e
-        status = _status(run)
+        status = _status(run, None, self._studio)
         if run["status"] in ("failed", "cancelled"):
             raise ToolError(f"The run {run['run_id']} {run['status']}: {status['error']}")
         keys = ("run_id", "status", "dry_run", *(k for k in status if k.startswith("output")))
@@ -547,11 +557,31 @@ class _Server(MCPServer):
 DRY_RUN_ARGUMENT = "_dry_run"
 
 
+def _arguments(schema: Run) -> Run:
+    """An input schema as that of a tool, which has to say ``"type": "object"`` itself, with the
+    argument for a dry run."""
+    for _ in range(20):  # a reference at the top: what it refers to
+        reference = schema.get("$ref")
+        if reference is None:
+            break
+        target: Any = schema
+        for part in str(reference).removeprefix("#/").split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        if not isinstance(target, dict):  # the start of the run checks the input in any case
+            target = {}
+        beside = {key: value for key, value in schema.items() if key != "$ref"}
+        schema = {**beside, **target}
+    schema = {**schema, "type": "object", "properties": dict(schema.get("properties") or {})}
+    if not any(key in schema for key in ("$ref", "allOf", "anyOf", "oneOf")):
+        # Beside these, an option that allows no other fields would refuse it
+        dry_run = {"type": "boolean", "description": PARAMETERS["dry_run"]}
+        schema["properties"][DRY_RUN_ARGUMENT] = dry_run
+    return schema
+
+
 def _workflow_tool(name: str, workflow: Run) -> MCPTool:
     definition = workflow["definition"]
-    schema = dict(workflow.get("input_schema") or {"type": "object"})
-    dry_run = {"type": "boolean", "description": PARAMETERS["dry_run"]}
-    schema["properties"] = {**(schema.get("properties") or {}), DRY_RUN_ARGUMENT: dry_run}
+    schema = _arguments(workflow.get("input_schema") or {})
     return MCPTool(
         name=name,
         title=definition.get("workflow_name") or name,
@@ -1148,6 +1178,7 @@ def build_server(  # noqa: C901
     server = _Server(
         client,
         offer,
+        studio,
         name="agent-framework",
         title="Agent Framework",
         instructions=INSTRUCTIONS,

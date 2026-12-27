@@ -153,6 +153,12 @@ def test_init_starts_a_project_whose_dry_run_succeeds(nowhere: Path, capsys: Any
     assert (code, err) == (0, "") and "status: succeeded" in out
     assert not list((nowhere / "home").iterdir())
     os.chdir("..")
+    for wrong in (["--model", "m"], ["--base-url", "notaurl"]):
+        assert _run(capsys, "init", "wrong", *wrong)[0] == 2
+        assert not Path("wrong").exists()
+    Path("file").touch()
+    code, _, err = _run(capsys, "init", "file")
+    assert code == 2 and "can't create the project in file" in err
     _run(capsys, "init", "other", "--base-url", "http://llm/v1", "--model", "m")
     settings = json.loads(Path("other/studio.json").read_text())
     assert (settings["base_url"], settings["model"]) == ("http://llm/v1", "m")

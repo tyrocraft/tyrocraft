@@ -521,6 +521,7 @@ def test_a_weekday_schedule_needs_no_cron(studio: TestClient, tmp_path: Path) ->
             await page.getByLabel("How often").selectOption("weekdays");
             await page.getByLabel("Time", { exact: true }).fill("07:45");
             await page.getByText(/Next: /).waitFor();
+            await page.getByLabel("Time", { exact: true }).fill(""); // stays at the last time
             await page.getByRole("button", { name: "Create schedule" }).click();
             await page.getByText("Choose the workflow to run.").waitFor();
             await file.selectOption("single_task_summary.json");
@@ -619,3 +620,31 @@ def test_health_is_that_of_the_store(
     monkeypatch.setattr(studio.app.state.ctx, "run_store", broken)  # type: ignore[attr-defined]
     answer = studio.get("/health")
     assert answer.status_code == 503 and "secret" not in answer.text
+
+
+@needs_browser
+def test_saved_settings_are_not_drawn_over_another_page_or_a_new_change(
+    studio: TestClient,
+) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/settings/project");
+            const runs = page.getByLabel(/^Baseline runs/);
+            await page.locator("details.advanced summary").click();
+            const save = page.getByRole("button", { name: "Save", exact: true });
+            await runs.fill("70");
+            await save.click();
+            await page.getByText(/^Saved to/).waitFor();
+            await runs.fill("71"); // before the page is drawn anew
+            await page.waitForTimeout(1500);
+            const kept = [await runs.inputValue(), await page.getByText("Unsaved changes").count()];
+            await save.click();
+            await until(async () => await page.getByText("Unsaved changes").count() === 0);
+            await page.getByRole("link", { name: "You", exact: true }).click();
+            await page.waitForTimeout(1500);
+            return [...kept, dialogs.length, await page.locator("main h1").innerText()];
+            """,
+        )
+    assert found == ["71", 1, 0, "Your settings"]

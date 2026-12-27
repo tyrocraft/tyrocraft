@@ -43,7 +43,7 @@ def _with(folder: Path, offer: Offer, scenario: Any) -> Any:
         )
         async with (
             AsyncLocalClient(ctx) as client,
-            Client(build_server(client, None, lambda: offer)) as c,
+            Client(build_server(client, "http://studio", lambda: offer)) as c,
         ):
             return await scenario(c)
 
@@ -95,6 +95,7 @@ def test_a_workflow_is_a_typed_tool_that_returns_its_output(folder: Path) -> Non
         example = json.loads((EXAMPLES_DIR / APPROVAL).read_text())["workflow_input"]["examples"][0]
         asked = (await client.call_tool("reply_approval", example)).structured_content
         assert asked["status"] == "suspended" and asked["escalations"][0]["actions"]
+        assert asked["escalations"][0]["answer_at"].startswith("http://studio/#/escalations/")
         await client.call_tool("cancel_execution", {"run_id": asked["run_id"]})
 
     _with(folder, Offer(workflows=[SUMMARY, APPROVAL, "gone.json"]), scenario)
@@ -122,3 +123,49 @@ def test_the_studio_offers_what_its_settings_say_but_all_to_its_own_runs(folder:
         assert "execute_workflow" in limited and "single_task_summary" in limited
         assert "propose_lesson" not in limited
         assert "propose_lesson" in offered(client, "/mcp?tools=all")
+
+
+def _workflow(workflow_id: str, schema: Dict[str, Any]) -> str:
+    definition = json.loads((EXAMPLES_DIR / SUMMARY).read_text())
+    definition["workflow_id"] = workflow_id
+    definition["workflow_input"] = {"schema": {"source_type": "inline", "inline": schema}}
+    return json.dumps(definition)
+
+
+def test_every_input_schema_makes_a_tool(folder: Path) -> None:
+    fields = {"properties": {"text": {"type": "string"}}, "required": ["text"]}
+    closed = {**fields, "type": "object", "additionalProperties": False}
+    schemas = {
+        "untyped": fields,
+        "referring": {"$ref": "#/$defs/I", "$defs": {"I": closed}},
+        "combined": {"allOf": [closed]},
+    }
+    for name, schema in schemas.items():
+        (folder / "workflows" / f"{name}.json").write_text(_workflow(name, schema))
+
+    async def scenario(client: Client) -> None:
+        tools = {tool.name: tool.input_schema for tool in (await client.list_tools()).tools}
+        assert {*schemas, "get_workflows"} <= set(tools)
+        assert all(tool["type"] == "object" for tool in tools.values())
+        assert set(tools["referring"]["properties"]) == {"text", "_dry_run"}
+        assert "_dry_run" not in tools["combined"]["properties"]
+        for name in schemas:
+            done = await client.call_tool(name, {"text": "x"})
+            assert done.structured_content["status"] == "succeeded", name
+
+        slip = await client.call_tool("untyped", {"text": "x", "dry_run": True})
+        assert slip.is_error and "use '_dry_run'" in slip.content[0].text
+
+    _with(folder, Offer(workflows=[f"{name}.json" for name in schemas]), scenario)
+
+
+def test_two_workflows_never_share_a_name(folder: Path) -> None:
+    for file, workflow_id in (("a.json", "workflow_get_runs"), ("b.json", "get_runs")):
+        text = _workflow(workflow_id, {"type": "object"}).replace('"Single', f'"{file} Single')
+        (folder / "workflows" / file).write_text(text)
+
+    async def scenario(client: Client) -> None:
+        tools = [t for t in (await client.list_tools()).tools if t.name == "workflow_get_runs"]
+        assert [t.title[:6] for t in tools] == ["a.json"]
+
+    _with(folder, Offer(workflows=["a.json", "b.json"]), scenario)
