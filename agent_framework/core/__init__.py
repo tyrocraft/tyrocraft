@@ -52,6 +52,7 @@ from .escalations import (
     EscalationValidationError,
 )
 from .functions import FunctionContext, FunctionError
+from .limits import RunLimits
 from .log_handler import StoreLogHandler, log_records
 from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
 from .model_discovery import ModelDiscoveryError, discover_models
@@ -207,6 +208,7 @@ __all__ = [
     # Prompts
     "PromptLoader",
     # Workflow engine
+    "RunLimits",
     "WorkflowEngine",
     "WorkflowExecutionResult",
     "WorkflowStatusLogger",

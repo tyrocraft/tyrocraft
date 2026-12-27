@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from .. import __version__
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
+from ..core.limits import RunLimits
 from ..core.nosql_engine import resolve_store, store_problem
 
 SETTINGS_FILE = "studio.json"
@@ -278,17 +279,17 @@ class StudioSettings:
 
     def run_limits(self) -> Dict[str, Any]:
         """The time and token limits that are set, as ``WorkflowEngine`` arguments."""
-        limits = {
-            "default_timeout_seconds": self.workflow_timeout_seconds,
-            "default_node_timeout_seconds": self.node_timeout_seconds,
-            "timeout_override_seconds": self.workflow_timeout_override_seconds,
-            "node_timeout_override_seconds": self.node_timeout_override_seconds,
-            "default_max_tokens": self.default_max_tokens,
-            "max_tokens_override": self.max_tokens_override,
-            "default_token_budget": self.default_token_budget,
-            "token_budget_override": self.token_budget_override,
-        }
-        return {name: limit for name, limit in limits.items() if limit is not None}
+        limits = RunLimits(
+            default_node_timeout_seconds=self.node_timeout_seconds,
+            timeout_override_seconds=self.workflow_timeout_override_seconds,
+            node_timeout_override_seconds=self.node_timeout_override_seconds,
+            default_max_tokens=self.default_max_tokens,
+            max_tokens_override=self.max_tokens_override,
+            default_token_budget=self.default_token_budget,
+            token_budget_override=self.token_budget_override,
+        )
+        default = self.workflow_timeout_seconds
+        return {"limits": limits, **({"default_timeout_seconds": default} if default else {})}
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":

@@ -675,7 +675,7 @@ class TaskNodes(NodeBase):
             metadata=metadata_dict,
         )
 
-    def _prepare_task_node(self, node: Dict[str, Any]) -> Tuple[Any, ...]:
+    def _prepare_task_node(self, node: Dict[str, Any]) -> Tuple[Any, ...]:  # noqa: C901
         """A task node's agent config, model requirements, resolved config, input,
         LLM parameters, tokens left and configured ``max_tokens`` (blocking)."""
         node_id = node.get("node_id", "unknown")

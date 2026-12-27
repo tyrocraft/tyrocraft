@@ -457,7 +457,7 @@ dry_run_workflow, save_workflow. Or have it built from a description: build_work
 If a run failed: get_execution_status, then get_node_execution of the failed node."""
 
 
-def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer:
+def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer:  # noqa: C901
     """An MCP server whose tools call ``client``; the caller closes the client. ``studio``: the
     address of a Studio on the same runs, where people answer.
 

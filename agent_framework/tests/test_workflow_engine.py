@@ -13,6 +13,7 @@ import openai
 import pytest
 from openai import OpenAI
 
+from agent_framework.core.limits import RunLimits
 from agent_framework.core.prompt_loader import PromptLoader
 from agent_framework.core.schema_loader import SchemaLoader
 from agent_framework.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
@@ -5122,3 +5123,14 @@ def test_a_branch_output_is_stored_under_the_branch_node_id(container: dict) -> 
     assert result.success, result.error
     assert result.output == {"turn": 2}  # readable after the loop, as step.output
     assert '"turn": 1' in inputs[1]  # the second turn saw the first one's output
+
+
+def test_limits_are_one_argument_and_the_old_ones_still_work() -> None:
+    limits = RunLimits(max_tokens_override=100, default_token_budget=5)
+    assert WorkflowEngine(limits=limits)._limits == limits
+    with pytest.warns(DeprecationWarning, match=r"max_tokens_override: pass limits=RunLimits"):
+        assert WorkflowEngine(max_tokens_override=100)._limits.max_tokens_override == 100
+    with pytest.raises(ValueError, match="Pass limits or max_tokens_override, not both"):
+        WorkflowEngine(limits=limits, max_tokens_override=1)
+    with pytest.raises(AssertionError, match="limits"):
+        WorkflowEngine(limits={"max_tokens_override": 1})  # type: ignore[arg-type]
