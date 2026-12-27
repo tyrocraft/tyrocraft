@@ -44,7 +44,7 @@ Example:
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
@@ -140,14 +140,14 @@ def lesson_for_upstream(
     return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
 
 
-def given_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[str]:
-    """The reason a person gave at a human node: chosen from a list, else (also after
-    :data:`OTHER_REASON`) typed. None without one."""
+def given_reasons(response: Any, ignored: Collection[str] = ()) -> List[str]:
+    """The texts of a response's :data:`REASON_FIELDS`, except the ``ignored`` ones: one chosen
+    from a list, but not :data:`OTHER_REASON`, and what was typed."""
     if not isinstance(response, dict):
-        return None
-    given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
+        return []
+    given = [response.get(name) for name in REASON_FIELDS if name not in ignored]
     texts = [text.strip() for text in given if isinstance(text, str)]
-    return next((text for text in texts if text and text != OTHER_REASON), None)
+    return [text for text in texts if text and text.casefold() != OTHER_REASON.casefold()]
 
 
 def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[Tuple[str, str]]:
@@ -157,7 +157,7 @@ def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional
     None without a text in one of the :data:`REASON_FIELDS` (one that is part of what was
     shown is no reason), or if the data shown comes from several nodes or none.
     """
-    reason = given_reason(input_mapping, response)
+    reason = ": ".join(given_reasons(response, ignored=input_mapping))
     read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
     sources = set(read) - {"workflow_input", "available"}
     return (sources.pop(), reason) if reason and len(sources) == 1 else None

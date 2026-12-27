@@ -5,12 +5,12 @@ model, so only equal reasons are one:
 
 - **The same reason** in many of them: suggest to check it before a person is asked. If a
   field that people were shown was empty in these cases and hardly ever in others, the finding
-  names the field, but not what others had in it.
+  names the field, if the workflow itself does: a key of the data may be a person's name.
 - **Many rejections at a node without a list of reasons**: suggest to add one, since people
   rarely type the same.
 
 A rejection is an action with the outcome ``fail`` or the ID ``reject``. Its reason is the
-``reason`` or ``note`` of the response (:func:`~tyrocraft.core.agent_memory.given_reason`),
+``reason``, else the ``note`` of the response (:func:`~tyrocraft.core.agent_memory.given_reasons`),
 and a typed one is the same whatever its case and spaces. Decisions by timeout don't count,
 nor do the human nodes that :func:`~tyrocraft.core.decision_limits.takes_part` leaves out.
 """
@@ -20,7 +20,7 @@ import logging
 from collections import defaultdict
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
-from .agent_memory import OTHER_REASON, given_reason
+from .agent_memory import OTHER_REASON, given_reasons
 from .decision_limits import (
     decided_by,
     decisions_at,
@@ -37,8 +37,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE = 10, 0.20
 #: The list of reasons for a node whose author named none
 DEFAULT_REASONS = ("Information is missing", "Information is wrong", "Not allowed")
-#: The depth to which the objects people were shown are searched for empty fields
-_MAX_DEPTH = 3
+#: The keywords of a field with choices
+_CHOICES = {"enum", "oneOf", "anyOf"}
 _MAX_REASON_LENGTH = 100
 _EPSILON = 1e-9
 
@@ -46,8 +46,11 @@ Record = Dict[str, Any]
 
 
 def reasons_schema(reasons: Iterable[str]) -> Record:
-    """The response schema of a rejection: a reason from the list, or a typed one."""
-    listed = [reason for reason in dict.fromkeys(reasons) if reason != OTHER_REASON]
+    """The response schema of a rejection: a reason from the list (:data:`DEFAULT_REASONS` if
+    it is empty), or a typed one."""
+    texts = {_same(reason): reason.strip() for reason in reasons if reason.strip()}
+    texts.pop(_same(OTHER_REASON), None)
+    listed = list(texts.values()) or DEFAULT_REASONS
     return {
         "type": "object",
         "required": ["reason"],
@@ -75,17 +78,20 @@ def reason_findings(
         min_cases: How many rejections for the same reason (or, for a list of reasons, in
             all) a finding needs
         reason_share: Their share of all decisions at the node
-        equal_share: The share of the cases with an empty field that must have been rejected
-            for the reason, to name the field
+        equal_share: To name an empty field, the share of the cases with it that must have
+            been rejected for the reason, and of the other cases that must have it filled in
     """
     found: List[Record] = []
+    names = _declared(definition)
     for node in definition.get("nodes", []):
         if node.get("node_type") != "human":
             continue
         try:
             if takes_part(node):
                 records = decisions_at(store, definition.get("workflow_id"), node, last, since)
-                found += _findings(node, records, max(1, min_cases), reason_share, equal_share)
+                found += _findings(
+                    node, records, names, max(1, min_cases), reason_share, equal_share
+                )
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(
                 f"Node {node.get('node_id')}: looking for reasons for rejection failed",
@@ -95,7 +101,12 @@ def reason_findings(
 
 
 def _findings(
-    node: Record, records: List[Record], min_cases: int, reason_share: float, equal_share: float
+    node: Record,
+    records: List[Record],
+    names: Set[str],
+    min_cases: int,
+    reason_share: float,
+    equal_share: float,
 ) -> List[Record]:
     def enough(cases: Sequence[Record]) -> bool:
         return len(cases) >= min_cases and len(cases) >= reason_share * len(records) - _EPSILON
@@ -103,16 +114,16 @@ def _findings(
     rejected = [record for record in records if _rejects(record["resolution"])]
     by_reason: Dict[str, List[Tuple[str, Record]]] = defaultdict(list)
     for record in rejected:
-        reason = given_reason(node.get("input_mapping") or {}, record["resolution"]["response"])
-        if reason:
-            by_reason[" ".join(reason.casefold().split())].append((reason, record))
+        if reasons := given_reasons(record["resolution"].get("response")):
+            by_reason[_same(reasons[0])].append((reasons[0], record))
     found = []
     named = []
     for key, cases in sorted(by_reason.items(), key=lambda item: -len(item[1])):
         same = [record for _, record in cases]
         if enough(same):
             named.append(_short(cases[0][0]))  # as it was written last
-            found.append(_reason(node, key, named[-1], same, records, min_cases, equal_share))
+            empty = _empty_field(same, records, names, min_cases, equal_share)
+            found.append(_reason(node, key, named[-1], same, records, empty))
     needs = f"{min_cases} rejections for the same reason, and {percent(reason_share)} of"
     for finding in found:
         finding["evidence"]["needs"] = f"{needs} all decisions at the step"
@@ -122,6 +133,11 @@ def _findings(
         )
         found.append(offer)
     return found
+
+
+def _same(reason: str) -> str:
+    """The same for all spellings of a reason that count as one."""
+    return " ".join(reason.casefold().split())
 
 
 def _rejects(choice: Record) -> bool:
@@ -135,8 +151,7 @@ def _reason(
     reason: str,
     cases: List[Record],
     records: List[Record],
-    min_cases: int,
-    equal_share: float,
+    empty: Optional[Tuple[str, int, int]],
 ) -> Record:
     node_id = node["node_id"]
     evidence = {**_evidence(node, cases, records), "reason": reason}
@@ -145,13 +160,12 @@ def _reason(
         f"({percent(len(cases) / len(records))}) were rejections for “{reason}” "
         f"(by {people_and_period(evidence)})."
     )
-    if empty := _empty_field(cases, records, min_cases, equal_share):
+    if empty:
         field, among, others = empty
         evidence["empty_field"] = field
-        rest = len(records) - len(cases)
         detail += (
-            f" In {'all' if among == len(cases) else among} of them the field {field} was empty"
-            + (f", and in {others or 'none'} of the other {rest}." if rest else ".")
+            f" In {'all' if among == len(cases) else among} of them the field {field} was empty, "
+            f"and in {others or 'none'} of the other {len(records) - len(cases)}."
         )
     return {
         "kind": "reason",
@@ -170,8 +184,14 @@ def _offer_list(
     """Suggest a list of reasons, if an action that rejects has none."""
     node_id = node["node_id"]
     actions = node["human_config"]["actions"]
-    changed = [_with_list(action, named) if _rejects(action) else action for action in actions]
-    if changed == actions:
+    forms = {action["id"]: _with_list(action, named) for action in actions if _rejects(action)}
+    changes = [
+        # Only the form: a newer version of the workflow may have other actions
+        {"node_id": node_id, "path": f"human_config.actions.{name}.response_schema", "value": form}
+        for name, form in forms.items()
+        if form is not None
+    ]
+    if not changes:
         return None
     return {
         "kind": "reason",
@@ -186,26 +206,23 @@ def _offer_list(
         ),
         "value": len(rejected) / len(records),
         "evidence": _evidence(node, rejected, records),
-        "action": {
-            "label": "Add a list of reasons",
-            "changes": [{"node_id": node_id, "path": "human_config.actions", "value": changed}],
-        },
+        "action": {"label": "Add a list of reasons", "changes": changes},
     }
 
 
-def _with_list(action: Record, named: List[str]) -> Record:
-    """The action with a list of reasons; unchanged if it has one, or a form that can't be
-    extended here (in a file, or without fields)."""
+def _with_list(action: Record, named: List[str]) -> Optional[Record]:
+    """The response schema of an action with a list of reasons. None if it already lets people
+    choose something, or can't be extended here (in a file, or without fields)."""
     source = action.get("response_schema")
     offered = reasons_schema([*named, *DEFAULT_REASONS])
     if source is None:
-        return {**action, "response_schema": {"source_type": "inline", "inline": offered}}
+        return {"source_type": "inline", "inline": offered}
     form = source.get("inline")
     if not isinstance(form, dict) or not isinstance(form.get("properties"), dict):
-        return action
+        return None
     fields = form["properties"]
-    if "enum" in fields.get("reason", {}):
-        return action
+    if any(_CHOICES & set(field) for field in fields.values() if isinstance(field, dict)):
+        return None
     extended = {
         **form,
         "type": "object",
@@ -216,7 +233,7 @@ def _with_list(action: Record, named: List[str]) -> Record:
             "reason": offered["properties"]["reason"],
         },
     }
-    return {**action, "response_schema": {**source, "inline": extended}}
+    return {**source, "inline": extended}
 
 
 def _evidence(node: Record, cases: List[Record], records: List[Record]) -> Record:
@@ -230,37 +247,60 @@ def _evidence(node: Record, cases: List[Record], records: List[Record]) -> Recor
 
 
 def _empty_field(
-    cases: List[Record], records: List[Record], min_cases: int, equal_share: float
+    cases: List[Record],
+    records: List[Record],
+    names: Set[str],
+    min_cases: int,
+    equal_share: float,
 ) -> Optional[Tuple[str, int, int]]:
     """The field whose emptiness says best that people reject for the reason: how many of the
-    cases, and how many other decisions, had it empty. None if none says so clearly."""
+    cases, and how many other decisions, had it empty. None if none says so clearly: it must
+    be empty in ``min_cases`` of them, and filled in in as many others."""
     records = [record for record in records if isinstance(record.get("context"), dict)]
-    shown = [dict(_fields(record["context"])) for record in records]
+    shown = [dict(_fields(record["context"], names)) for record in records]
     chosen = {record["escalation_id"] for record in cases}
-    names: Set[str] = {name for fields in shown for name in fields}
+    is_case = [record["escalation_id"] in chosen for record in records]
     best = None
-    for name in sorted(names):
+    for name in sorted({name for fields in shown for name in fields}):
         empty = [
-            r["escalation_id"] in chosen
-            for r, f in zip(records, shown, strict=True)
-            if f.get(name, True)
+            case for case, fields in zip(is_case, shown, strict=True) if fields.get(name, True)
         ]
-        among = sum(empty)
-        if among < min_cases or among < equal_share * len(empty) - _EPSILON:
-            continue
-        if best is None or among > best[1]:
-            best = (name, among, len(empty) - among)
+        among, rest = sum(empty), len(records) - sum(is_case)
+        others = len(empty) - among
+        if (
+            among >= min_cases
+            and among >= equal_share * len(empty) - _EPSILON
+            and rest - others >= max(min_cases, equal_share * rest - _EPSILON)
+            and (best is None or among > best[1])
+        ):
+            best = (name, among, others)
     return best
 
 
-def _fields(value: Any, path: str = "", depth: int = 0) -> Iterator[Tuple[str, bool]]:
-    """The fields of an object, also inside others (``request.receipt``), and whether each is
-    empty."""
-    if not isinstance(value, dict) or depth == _MAX_DEPTH:
+def _declared(value: Any) -> Set[str]:
+    """The names of fields that the workflow itself has: inputs of nodes and properties of
+    inline schemas."""
+    names: Set[str] = set()
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key in ("properties", "input_mapping") and isinstance(inner, dict):
+                names |= set(inner)
+            names |= _declared(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            names |= _declared(inner)
+    return names
+
+
+def _fields(value: Any, names: Set[str], path: str = "") -> Iterator[Tuple[str, bool]]:
+    """The fields of an object with these names, also inside others (``request.receipt``), and
+    whether each is empty."""
+    if not isinstance(value, dict):
         return
-    for name, field in value.items():
+    for name in names & value.keys():
+        field = value[name]
         yield f"{path}{name}", field is None or field in ("", [], {}) or _blank(field)
-        yield from _fields(field, f"{path}{name}.", depth + 1)
+        yield from _fields(field, names, f"{path}{name}.")
 
 
 def _blank(value: Any) -> bool:
@@ -268,6 +308,7 @@ def _blank(value: Any) -> bool:
 
 
 def _short(reason: str) -> str:
+    reason = " ".join(reason.split())
     if len(reason) <= _MAX_REASON_LENGTH:
         return reason
     return reason[: _MAX_REASON_LENGTH - 1].rstrip() + "…"

@@ -1,6 +1,5 @@
 """Tests for reasons for rejection: counted without a model, and lists to choose them from."""
 
-import copy
 import json
 from typing import Any, Dict, List, Optional
 
@@ -24,6 +23,10 @@ from tyrocraft.core.rejection_reasons import DEFAULT_REASONS, reasons_schema
 from tyrocraft.core.workflow_validator import WorkflowValidator
 
 ANY = {"source_type": "inline", "inline": {"type": "object"}}
+REQUEST = {
+    "source_type": "inline",
+    "inline": {"type": "object", "properties": {"amount": {}, "receipt": {}, "comment": {}}},
+}
 LIST = {"source_type": "inline", "inline": reasons_schema(["Receipt is missing", "Too expensive"])}
 TYPED = {"type": "object", "properties": {"reason": {"type": "string"}, "by": {"type": "string"}}}
 APPROVE = {"id": "approve", "label": "Approve", "outcome": "continue"}
@@ -37,7 +40,7 @@ def _workflow(*actions: Dict[str, Any], **human: Any) -> Dict[str, Any]:
         "workflow_name": "Expenses",
         "version": "1.0.0",
         "execution_strategy": "sequential",
-        "workflow_input": {"schema": ANY},
+        "workflow_input": {"schema": REQUEST},
         "workflow_output": {"schema": ANY},
         "nodes": [
             {
@@ -171,11 +174,15 @@ class TestReasons:
         desk.decide(20, MISSING, action="edit", outcome="continue")
         assert desk.suggested() == []
 
-    def test_a_reason_that_people_were_shown_is_none(self, desk: Desk) -> None:
+    def test_also_where_people_are_shown_a_field_of_that_name(self, desk: Desk) -> None:
         definition = _workflow()
         definition["nodes"][0]["input_mapping"]["reason"] = {"from": "workflow_input.reason"}
         desk.decide(20, MISSING)
-        assert desk.suggested(definition) == []
+        assert len(desk.suggested(definition)) == 1
+
+    def test_a_reason_in_several_lines(self, desk: Desk) -> None:
+        desk.decide(10, {"reason": "No\nreceipt"})
+        assert "“No receipt”" in desk.suggested()[0]["title"]
 
     def test_timeouts_do_not_count(self, desk: Desk) -> None:
         for i in range(20):
@@ -207,7 +214,7 @@ class TestReasons:
     def test_a_broken_node_does_not_hide_the_rest(self, desk: Desk) -> None:
         desk.decide(10, MISSING)
         definition = _workflow()
-        broken = {**definition["nodes"][0], "input_mapping": 3}
+        broken = {**definition["nodes"][0], "human_config": {"actions": [3]}}
         definition["nodes"].insert(0, broken)
         assert len(desk.suggested(definition)) == 1
 
@@ -223,8 +230,8 @@ class TestReasons:
 class TestEmptyFields:
     @pytest.mark.parametrize("empty", [None, "", "  ", [], {}])
     def test_the_field_that_was_empty(self, desk: Desk, empty: Any) -> None:
-        desk.approve(28, shown={"amount": 7, "receipt": "a.pdf", "cost_center": None})
-        desk.decide(12, MISSING, shown={"amount": 9, "receipt": empty, "cost_center": None})
+        desk.approve(28, shown={"amount": 7, "receipt": "a.pdf", "comment": None})
+        desk.decide(12, MISSING, shown={"amount": 9, "receipt": empty, "comment": None})
         [found] = desk.suggested()
         assert found["evidence"]["empty_field"] == "request.receipt"
         assert (
@@ -240,14 +247,39 @@ class TestEmptyFields:
         [found] = desk.suggested()
         assert "In 12 of them the field request.receipt was empty" in found["detail"]
 
-    def test_a_field_that_is_often_empty_says_nothing(self, desk: Desk) -> None:
-        desk.approve(2, shown={"amount": 7})
-        desk.approve(20)
+    @pytest.mark.parametrize(
+        "approved, approved_empty, options",
+        [
+            (0, 0, {}),  # nothing to compare with
+            (9, 0, {}),
+            (0, 2, {}),  # always empty, whatever people decide
+            (0, 12, {"limit_share": 0.5}),
+            (20, 2, {}),
+        ],
+    )
+    def test_a_field_that_explains_nothing(
+        self, desk: Desk, approved: int, approved_empty: int, options: Any
+    ) -> None:
+        desk.approve(approved)
+        desk.approve(approved_empty, shown={"amount": 7})
         desk.decide(12, MISSING, shown={"amount": 9})
-        [found] = desk.suggested()
-        assert "empty_field" not in found["evidence"]
+        [found] = desk.suggested(**options)
+        assert "empty" not in found["detail"] and "empty_field" not in found["evidence"]
+
+    def test_exceptions_within_the_threshold(self, desk: Desk) -> None:
+        desk.approve(20)
+        desk.approve(2, shown={"amount": 7})
+        desk.decide(12, MISSING, shown={"amount": 9})
         [found] = desk.suggested(limit_share=0.8)
-        assert "and in 2 of the other 22" in found["detail"]
+        assert "and in 2 of the other 22." in found["detail"]
+
+    @pytest.mark.parametrize("empty", [{"Jane Doe": ""}, {}])
+    def test_a_key_of_the_data_is_never_shown(self, desk: Desk, empty: Any) -> None:
+        """Only the fields that the workflow itself names."""
+        desk.approve(20, shown={"by_name": {"John": "ok", "Jane Doe": "ok"}})
+        desk.decide(12, MISSING, shown={"by_name": empty})
+        [found] = desk.suggested()
+        assert "Jane" not in json.dumps(found) and "John" not in json.dumps(found)
 
 
 class TestListOfReasons:
@@ -259,16 +291,13 @@ class TestListOfReasons:
         assert found["id"] == "reason:ask:list"
         assert "10 of 40 decisions at ask (25%) were rejections" in found["detail"]
         [change] = found["action"]["changes"]
-        assert (change["node_id"], change["path"]) == ("ask", "human_config.actions")
-        changed = copy.deepcopy(definition)
-        changed["nodes"][0]["human_config"]["actions"] = change["value"]
-        assert WorkflowValidator().validate(changed) == (True, [])
-        approve, reject = change["value"]
-        assert approve == APPROVE
-        reasons = reject["response_schema"]["inline"]["properties"]["reason"]["enum"]
+        path = "human_config.actions.reject.response_schema"
+        assert (change["node_id"], change["path"]) == ("ask", path)
+        reasons = change["value"]["inline"]["properties"]["reason"]["enum"]
         assert reasons == [*DEFAULT_REASONS, "Other"]
+        changed = _workflow(APPROVE, {**REJECT, "response_schema": change["value"]})
+        assert WorkflowValidator().validate(changed) == (True, [])
         assert desk.suggested(changed) == []
-        assert "response_schema" not in REJECT
 
     def test_it_starts_with_the_typed_reasons_that_were_found(self, desk: Desk) -> None:
         desk.decide(10, {"reason": "Duplicate"})
@@ -276,17 +305,40 @@ class TestListOfReasons:
         definition = _workflow(APPROVE, {**REJECT, "response_schema": form})
         reason, offered = desk.suggested(definition)
         assert reason["evidence"]["reason"] == "Duplicate"
-        extended = offered["action"]["changes"][0]["value"][1]["response_schema"]["inline"]
+        extended = offered["action"]["changes"][0]["value"]["inline"]
         assert extended["properties"]["reason"]["enum"][0] == "Duplicate"
         assert extended["required"] == ["reason"] and "by" in extended["properties"]
         assert "enum" not in TYPED["properties"]["reason"]  # type: ignore[index]
 
-    def test_not_for_few_rejections_or_a_form_in_a_file(self, desk: Desk) -> None:
+    @pytest.mark.parametrize(
+        "form",
+        [
+            {"source_type": "file", "file_path": "reasons.json"},
+            ANY,
+            {**ANY, "inline": {"type": "object", "properties": {"grund": {"enum": ["a", "b"]}}}},
+            {**ANY, "inline": {"type": "object", "properties": {"reason": {"oneOf": [{}]}}}},
+        ],
+    )
+    def test_not_for_a_form_with_choices_or_one_to_leave_alone(self, desk: Desk, form: Any) -> None:
+        desk.decide(20)
+        assert desk.suggested(_workflow(APPROVE, {**REJECT, "response_schema": form})) == []
+
+    def test_not_for_few_rejections(self, desk: Desk) -> None:
         desk.decide(9)
         assert desk.suggested(_workflow(APPROVE, REJECT)) == []
-        desk.decide(9)
-        form = {"source_type": "file", "file_path": "reasons.json"}
-        assert desk.suggested(_workflow(APPROVE, {**REJECT, "response_schema": form})) == []
+
+
+@pytest.mark.parametrize(
+    "given, offered",
+    [
+        (["a", " a ", "A", "", "other", "b"], ["a", "b"]),
+        ([" Other"], list(DEFAULT_REASONS)),
+        ([], list(DEFAULT_REASONS)),
+    ],
+)
+def test_a_list_has_each_reason_once_and_other(given: List[str], offered: List[str]) -> None:
+    [listed] = [reasons_schema(given)["properties"]["reason"]["enum"]]
+    assert [x.casefold() for x in listed] == [x.casefold() for x in [*offered, "Other"]]
 
 
 def test_in_the_inbox(desk: Desk) -> None:

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from .mappings import copied_path, mapping_paths, redirect
-from .rejection_reasons import DEFAULT_REASONS, reasons_schema
+from .rejection_reasons import reasons_schema
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ CONTROL_FLOW_TYPES: Dict[str, ControlFlowType] = {
         "person must see. Never make asking a person a subtask. A rejection stops the "
         "workflow, unless a condition or switch reads the decision. Always list in `reasons` "
         "the two to six most likely reasons for a rejection, a few words each and in the "
-        'task\'s language, such as "Receipt is missing"; the person can type another one.',
+        "task's language, such as \"Receipt is missing\", but no 'other': the person can always type another one.",
         notes="*Approve* or *Reject* with a reason from a list; shows the outputs of the steps it depends on, else the "
         "workflow input. Running it needs an [escalation store](human-in-the-loop.md)",
     ),
@@ -821,9 +821,7 @@ class ControlFlow:
                     "outcome": "continue" if handled else "fail",
                     "response_schema": {
                         "source_type": "inline",
-                        "inline": reasons_schema(
-                            self.controls[control_id].get("reasons") or DEFAULT_REASONS
-                        ),
+                        "inline": reasons_schema(self.controls[control_id].get("reasons") or []),
                     },
                 },
             ],

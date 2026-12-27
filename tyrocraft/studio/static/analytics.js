@@ -384,7 +384,12 @@ function applyChanges(definition, changes) {
     }
     const keys = change.path.split(".");
     const last = keys.pop();
-    for (const key of keys) target = (target[key] ??= {});
+    for (const key of keys) {
+      // In a list such as a person's actions, the part with that ID
+      target = Array.isArray(target) ? target.find((part) => part?.id === key) : (target[key] ??= {});
+      if (!target) break;
+    }
+    if (!target) { problems.push(`no ${change.path} in this version`); continue; }
     if ("scale" in change) {
       if (typeof target[last] !== "number") { problems.push(`${change.path} is not a number to raise`); continue; }
       target[last] = Math.ceil((target[last] * change.scale) / 100) * 100;
