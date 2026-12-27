@@ -211,7 +211,8 @@ def _cases(
     since: str,
 ) -> List[_Case]:
     """What people decided at the node on the values at ``path``, of its last decisions: those
-    that this conditional asked for, and the same one of a run (as in a loop) only once."""
+    that this conditional asked for. A run (as in a loop) speaks for a value only once, but
+    each decision against it counts."""
     query: Record = {
         "node_id": person["node_id"],
         "workflow_id": workflow_id,
@@ -235,7 +236,8 @@ def _cases(
         value = _number(get_value_by_path(record.get("context"), shown))
         if value is not None:
             case = _Case(value, _approved(record["resolution"], person), record)
-            cases.setdefault((record["run_id"], value, case.approved), case)
+            repeated = record.get("run_id") if case.approved else record["escalation_id"]
+            cases.setdefault((case.approved, value, repeated), case)
     return list(cases.values())
 
 

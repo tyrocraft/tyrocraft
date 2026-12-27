@@ -276,6 +276,14 @@ class TestSuggestion:
             desk.decide([150], path=f"loop/{i}/check/ask", run_id="run")
         assert desk.suggested() == []
 
+    def test_every_rejection_of_a_run_counts(self, desk: Desk) -> None:
+        """The items of a loop may differ in more than the value."""
+        desk.decide([125] * 20)
+        assert len(desk.suggested()) == 1
+        for i in range(8):
+            desk.decide([125], "decline", path=f"loop/{i}/check/ask", run_id="run")
+        assert desk.suggested() == []
+
     def test_timeouts_do_not_count(self, desk: Desk) -> None:
         for amount in range(110, 130):
             asked = desk.escalations.create(
@@ -448,6 +456,15 @@ class TestChecks:
     """After the limit was raised: the random checks, and what they lead to."""
 
     CONTROL = {"condition": "workflow_input.amount > 100", "share": 0.2}
+
+    def test_wrong_checks_of_one_run(self, desk: Desk) -> None:
+        raised = _workflow("workflow_input.amount > 150", control=self.CONTROL)
+        for i in range(2):
+            path = f"loop/{i}/check/ask"
+            desk.decide([125], "reject", path=path, run_id="run", control=True)
+        [found] = desk.suggested(raised)
+        assert found["id"] == "limit:check:restore:150"
+        assert len(found["evidence"]["exceptions"]) == 2
 
     def test_wrong_checks_restore_the_limit(self, desk: Desk) -> None:
         raised = _workflow("workflow_input.amount > 150", control=self.CONTROL)
