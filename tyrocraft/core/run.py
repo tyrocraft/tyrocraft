@@ -68,13 +68,6 @@ T = TypeVar("T")
 #: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
 CANCEL_POLL_SECONDS = 1.0
 
-#: For the child run about to start: the runs whose workflow nodes run it, nearest first,
-#: and the workflow node's ID. The child is started with the engine's ``execute_async``,
-#: which has no arguments for them (and which a subclass may override).
-_caller: contextvars.ContextVar[Optional[Tuple[Tuple[str, ...], str]]] = contextvars.ContextVar(
-    "caller", default=None
-)
-
 
 @dataclass
 class WorkflowExecutionResult:
@@ -136,8 +129,9 @@ class Run:
         self._ancestors: Tuple[str, ...] = ()
         #: The run and node ID of the workflow node running this run (a child run)
         self._parent: Optional[Tuple[str, str]] = None
-        if caller := _caller.get():
-            self._ancestors, node_id = caller
+        if self._engine._caller:
+            self._ancestors, node_id = self._engine._caller
+            self._engine._caller = None  # a run that one of the nodes starts isn't a child
             self._parent = (self._ancestors[0], node_id)
         self._checkpoints = RunCheckpoints(engine._checkpoints, self._run_id, engine._escalations)
         self._schema_resolver = SchemaResolver(engine._schema_loader, engine._prompt_loader)
@@ -154,11 +148,9 @@ class Run:
     ) -> WorkflowExecutionResult:
         """See :meth:`WorkflowEngine.execute_async`."""
         run_token = current_run_id.set(self._run_id)
-        caller_token = _caller.set(None)  # a run that one of the nodes starts isn't a child
         try:
             return await self._execute_recorded(workflow_input, timeout_seconds, available)
         finally:
-            _caller.reset(caller_token)
             current_run_id.reset(run_token)
 
     async def _execute_recorded(
@@ -456,6 +448,8 @@ class Run:
         finally:
             if self._scope_token is not None:
                 request_scope.reset(self._scope_token)
+                # Its callbacks refer to this run: free both now, not when gc finds the cycle
+                del self._executor
             if self._mcp_tools is not None:
                 await self._mcp_tools.aclose()
 
@@ -812,16 +806,17 @@ class Run:
         node_run_id = current_node_run_id.get()
         if status is not None and node_run_id:
             await report_status_async(status.node_child_run, node_run_id, run_id)
-        run = self._engine.execute_async(
+        ancestors = (self._run_id, *self._ancestors)
+        # A copy: what a subclass's execute_async sets on it is for this child run only
+        engine = copy.copy(self._engine)
+        engine._caller = (ancestors, node_id)
+        run = engine.execute_async(
             definition, workflow_input, run_id=run_id, available=self._schema_resolver.available
         )
-        # A fresh context: the child's nodes are not nested in this node
-        context = contextvars.Context()
-        ancestors = (self._run_id, *self._ancestors)
-        context.run(_caller.set, (ancestors, node_id))
         try:
             with self._executor.clock.paused():
-                result = await asyncio.create_task(run, context=context)
+                # A fresh context: the child's nodes are not nested in this node
+                result = await asyncio.create_task(run, context=contextvars.Context())
         except WorkflowError as e:
             raise ChildRunError(f"Workflow '{file}' (run {run_id}) failed: {e}", run_id) from e
         finally:

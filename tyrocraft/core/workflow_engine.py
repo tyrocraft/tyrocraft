@@ -355,6 +355,9 @@ class WorkflowEngine:
         self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs, assets=assets)
         self._assets = assets
         self._workflows_dir = workflows_dir
+        #: Only on the copy that starts a child run: the runs whose workflow nodes run it,
+        #: nearest first, and the workflow node's ID
+        self._caller: Optional[Tuple[Tuple[str, ...], str]] = None
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._limits = limits

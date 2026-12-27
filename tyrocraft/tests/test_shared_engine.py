@@ -1,7 +1,9 @@
 """Several runs on one ``WorkflowEngine``, at the same time and one after the other (#635, #636)."""
 
 import asyncio
+import gc
 import json
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -13,6 +15,7 @@ from tyrocraft.core.checkpoints import CheckpointStore
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.nosql_engine import TinyDBEngine
 from tyrocraft.core.run import Run
+from tyrocraft.dry_run import DryRunClient
 
 OBJECT = {"source_type": "inline", "inline": {"type": "object"}}
 
@@ -191,6 +194,7 @@ def test_a_child_that_refuses_its_input_does_not_call_its_parents_hooks(tmp_path
     engine = _engine(_step, workflows_dir=tmp_path)
     engine.register_hook("failed", lambda context: called.append(context["workflow_id"]))
     child = _workflow(2)
+    child["hooks"] = {"on_error": "failed"}  # nor its own: it didn't start
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
     child["workflow_input"] = {"schema": {"source_type": "inline", "inline": schema}}
     parent = _calling(tmp_path / "child.json", child)
@@ -217,6 +221,68 @@ def test_a_subclass_executes_its_child_runs_too(tmp_path: Path) -> None:
     assert executed == [parent["workflow_id"], "shared_2"]
     parents = {run.workflow_id: run.parent_run_id for run in status.query()}
     assert parents == {parent["workflow_id"]: None, "shared_2": "r"}
+
+
+def test_what_a_subclass_sets_for_a_child_run_ends_with_it(tmp_path: Path) -> None:
+    """Else a dry run could become a real one (review of #25)."""
+    clients: List[Any] = []
+
+    class Own(WorkflowEngine):
+        async def execute_async(self, workflow_definition: Any, *args: Any, **kwargs: Any) -> Any:
+            clients.append(self._llm_client)
+            if workflow_definition["workflow_id"] == "shared_2":
+                self.set_llm_client(None)
+            return await super().execute_async(workflow_definition, *args, **kwargs)
+
+    dry = DryRunClient()
+    engine = Own(dry, workflows_dir=tmp_path)
+    engine.register_function("step", _step)
+    parent = _calling(tmp_path / "first.json", _workflow(2))
+    [second] = _calling(tmp_path / "second.json", _workflow(3))["nodes"]
+    parent["nodes"].append({**second, "node_id": "later", "dependencies": ["call"]})
+    parent["nodes"][0]["output_mapping"]["consumed_by"] = ["later"]
+    result = engine.execute(parent, {"x": 1})
+    assert result.success, result.error
+    assert clients == [dry, dry, dry]
+
+
+def test_a_child_run_keeps_its_parent_however_a_subclass_executes_it(tmp_path: Path) -> None:
+    """In a thread without this context, and after a run on another engine (review of #25)."""
+    status = WorkflowStatusLogger(TinyDBEngine(str(tmp_path / "store.json")))
+    other = _engine(_step, status_logger=status)
+
+    class Own(WorkflowEngine):
+        async def execute_async(self, workflow_definition: Any, *args: Any, **kwargs: Any) -> Any:
+            await other.execute_async(_workflow(3), {"x": 1})
+            run = super().execute_async(workflow_definition, *args, **kwargs)
+            return await asyncio.get_running_loop().run_in_executor(None, asyncio.run, run)
+
+    engine = Own(workflows_dir=tmp_path, status_logger=status)
+    engine.register_function("step", _step)
+    result = engine.execute(_calling(tmp_path / "child.json", _workflow(2)), {"x": 1}, run_id="r")
+    assert result.success, result.error
+    parents = {(run.workflow_id, run.parent_run_id) for run in status.query()}
+    assert parents == {("shared_1", None), ("shared_2", "r"), ("shared_3", None)}
+
+
+def test_a_finished_run_is_freed_at_once(
+    engine: WorkflowEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not when the garbage collector runs, which doesn't see how large the outputs are."""
+    executors: List[Any] = []
+    initialize = Run._initialize
+
+    def record(self: Run, *args: Any) -> None:
+        initialize(self, *args)
+        executors.append(weakref.ref(self._executor))
+
+    monkeypatch.setattr(Run, "_initialize", record)
+    gc.disable()
+    try:
+        assert engine.execute(_workflow(), {"x": 1}).success
+        assert [ref() for ref in executors] == [None]
+    finally:
+        gc.enable()
 
 
 def test_a_run_that_a_function_starts_is_not_a_child_run(tmp_path: Path) -> None:
