@@ -92,7 +92,8 @@ jobs:
         with:
           name: dist
           path: dist/
-      - run: uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz
+      # With attestations, so that users can verify where the files come from
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   # Built for every release; pushed to ghcr.io only if the repository variable PUBLISH_IMAGE is true
   image:
