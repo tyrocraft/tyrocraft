@@ -5,13 +5,14 @@ name the server ``agent-framework`` (see the bundled ``mcp.json``) connect to it
 any other MCP client. The setting ``mcp_server`` switches it off, at once.
 """
 
+import os
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Optional
 
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
-from ..application.context import AppContext
+from ..application.context import MCP_URL_VARIABLE, AppContext
 from ..interfaces.client import AsyncLocalClient
 from ..interfaces.guard import ALLOWED_ORIGINS
 
@@ -30,7 +31,9 @@ class McpEndpoint:
 
         from ..mcp_server import build_server
 
-        server = build_server(AsyncLocalClient(self.ctx))
+        address = os.environ.get(MCP_URL_VARIABLE)  # agent-framework studio sets it
+        studio = address.removesuffix("/mcp") if address else None
+        server = build_server(AsyncLocalClient(self.ctx), studio)
         # Stateless: a client goes on after a restart, and none keeps a connection open
         server.streamable_http_app(
             stateless_http=True,

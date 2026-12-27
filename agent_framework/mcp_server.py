@@ -56,6 +56,8 @@ error.
 schema: no LLM, placeholder results.
 """
 
+import asyncio
+import json
 import re
 from difflib import get_close_matches
 from typing import (
@@ -93,6 +95,37 @@ RunStatus = Literal[
 ]
 
 
+#: What get_node_execution says about a node execution itself
+_NODE_KEYS = (
+    "node_id",
+    "node_run_id",
+    "node_type",
+    "status",
+    "error",
+    "error_type",
+    "rejected",
+    "started_at",
+    "duration_ms",
+    "parent_node_id",
+    "loop_iteration",
+    "child_run_id",
+    "escalation_id",
+)
+
+#: What get_node_execution says about a node's requests to the model
+_LLM_KEYS = (
+    "model",
+    "endpoint_host",
+    "attempts",
+    "llm_attempts",
+    "llm_parameters",
+    "max_tokens_configured",
+    "total_tokens",
+    "confidence",
+    "validation_errors",
+    "correction_errors",
+)
+
 #: What get_runs returns of a run
 _RUN_KEYS = (
     "run_id",
@@ -110,11 +143,145 @@ _RUN_KEYS = (
 )
 
 
+#: Most characters of JSON a tool returns unless asked for more: an answer is part of an agent's
+#: context. What is cut off can be fetched, and the answer says how
+MAX_RESULT_CHARS = 20_000
+#: ... of the context of a question to a person, and of the start of what is cut off
+MAX_CONTEXT_CHARS, PREVIEW_CHARS = 4_000, 1_000
+#: Most node executions a run's status lists: beyond that the failed ones and the latest
+MAX_STATUS_NODES = 100
+#: get_execution_events waits at most this long: less than the 30 s after which clients, ours
+#: to a Studio included, give up on an answer
+MAX_WAIT_SECONDS, WAIT_POLL_SECONDS = 25, 0.5
+
+_STEP = re.compile(r"\.?([^.\[\]]+)|\[(-?\d+)\]|\[(\d*):(\d*)\]")
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _at(value: Any, path: str) -> Any:
+    """The part of ``value`` at ``path``: ``report.sections[0].text[0:5000]`` (a range of a
+    list or text)."""
+    position = 0
+    while position < len(path):
+        rest = path[position:].removeprefix(".")
+        if isinstance(value, dict) and (key := _dotted_key(value, rest)):
+            value, position = value[key], len(path) - len(rest) + len(key)
+            continue
+        step = _STEP.match(path, position)
+        try:
+            if step is None:
+                raise KeyError
+            name, index, start, end = step.groups()
+            if name is not None:
+                value = value[name]
+            elif index is not None:
+                value = value[int(index)]
+            else:
+                value = value[int(start or 0) : int(end) if end else None]
+        except (KeyError, IndexError, TypeError):
+            here = path[:position] or "the top"
+            has = f"; there are: {', '.join(map(str, value))}" if isinstance(value, dict) else ""
+            raise ToolError(f"Nothing at {path!r}: it ends at {here}{has}") from None
+        position = step.end()
+    return value
+
+
+def _dotted_key(value: Run, path: str) -> Optional[str]:
+    """The longest key of ``value`` that ``path`` starts with, if it has a dot or bracket
+    itself, as ``report.md``."""
+    keys = [k for k in value if path == k or path.startswith((f"{k}.", f"{k}["))]
+    key = max(keys, key=len, default="")
+    return key if re.search(r"[.\[\]]", key) else None
+
+
+def _limited(name: str, value: Any, path: Optional[str], limit: int = MAX_RESULT_CHARS) -> Run:
+    """``{name: value}``, or for a longer value how to get it: its size, how it begins, and
+    the sizes of its parts. ``path``: only that part (:func:`_at`)."""
+    if path:
+        value = _at(value, path)
+    size = _size(value)
+    if size <= limit:
+        return {name: value, f"{name}_truncated": False}
+    items = (
+        value.items()
+        if isinstance(value, dict)
+        else enumerate(value)
+        if isinstance(value, list)
+        else ()
+    )
+    prefix = f"{path}." if path and isinstance(value, dict) else path or ""
+    parts = {
+        f"{prefix}{key}" if isinstance(value, dict) else f"{prefix}[{key}]": _size(part)
+        for key, part in items
+    }
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return {
+        name: None,
+        f"{name}_truncated": True,
+        f"{name}_size": size,
+        f"{name}_preview": text[:PREVIEW_CHARS],
+        f"{name}_parts": dict(list(parts.items())[:50]),
+    }
+
+
+def _page(name: str, items: List[Any], offset: int = 0, limit: Optional[int] = None) -> Run:
+    """``items`` from ``offset`` on, as many as ``limit`` and the size of an answer allow, with
+    ``next_offset`` if there are more."""
+    chosen: List[Any] = []
+    size = 0
+    for item in items[offset : None if limit is None else offset + limit]:
+        size += _size(item)
+        if chosen and size > MAX_RESULT_CHARS:
+            break
+        chosen.append(item)
+    end = offset + len(chosen)
+    return {name: chosen, **({"total": len(items), "next_offset": end} if end < len(items) else {})}
+
+
+def _question(escalation: Run, studio: Optional[str]) -> Run:
+    """What a run asks a person, so that an agent can put it to them; only people answer."""
+    keys = ("escalation_id", "node_id", "status", "kind", "title", "message", "timeout_at")
+    actions = [
+        {key: action.get(key) for key in ("id", "label", "description", "outcome")}
+        for action in escalation.get("actions") or []
+    ]
+    return {
+        **{key: escalation.get(key) for key in keys},
+        **_limited("context", escalation.get("context"), None, MAX_CONTEXT_CHARS),
+        "actions": actions,
+        "on_timeout": escalation.get("on_timeout"),
+        "approves_calls": [
+            {key: call.get(key) for key in ("server", "tool", "arguments")}
+            for call in escalation.get("calls") or []
+        ],
+        "answer_at": f"{studio}/#/escalations/{escalation['escalation_id']}" if studio else None,
+    }
+
+
+def _shown_nodes(nodes: List[Run]) -> List[Run]:
+    keys = ("node_id", "node_run_id", "node_type", "status", "error")
+    where = ("parent_node_id", "loop_iteration", "child_run_id")
+    if len(nodes) > MAX_STATUS_NODES:
+        last = len(nodes) - MAX_STATUS_NODES // 2
+        nodes = [n for i, n in enumerate(nodes) if i >= last or n.get("status") == "failed"]
+        nodes = nodes[-MAX_STATUS_NODES:]
+    return [
+        {
+            **{key: node.get(key) for key in keys},
+            **{key: node[key] for key in where if node.get(key) is not None},
+        }
+        for node in nodes
+    ]
+
+
 def _is_dry_run(run: Run) -> bool:
     return DRY_RUN_TAG in (run.get("tags") or [])
 
 
-def _status(run: Run) -> Run:
+def _status(run: Run, output_path: Optional[str] = None, studio: Optional[str] = None) -> Run:
     """The parts of a Studio run (``/api/runs/{run_id}``) an MCP client acts on."""
     build = run["build"]
     # A build_workflow run's own output is the builder's working; its result is the build
@@ -122,6 +289,12 @@ def _status(run: Run) -> Run:
     output = (
         None if built_here else next((p for p in run["payloads"] if p["kind"] == "output"), None)
     )
+    built = build.get("workflow_definition") if build else None
+    if output and output["truncated"]:  # by the store: the rest is lost
+        result = {"output": None, "output_truncated": True, "output_preview": output["preview"]}
+    else:
+        path = None if built else output_path
+        result = _limited("output", output["data"] if output else None, path)
     return {
         **{
             key: run.get(key)
@@ -138,21 +311,18 @@ def _status(run: Run) -> Run:
             )
         },
         "dry_run": _is_dry_run(run),
-        "output": output["data"] if output else None,
-        "output_truncated": bool(output and output["truncated"]),
-        "nodes": [
-            {key: node.get(key) for key in ("node_id", "node_type", "status", "error")}
-            for node in run["nodes"]
-        ],
+        **result,
+        "nodes": (nodes := _shown_nodes(run["nodes"])),
+        "nodes_omitted": len(run["nodes"]) - len(nodes),
         "escalations": [
-            {key: e.get(key) for key in ("escalation_id", "node_id", "status", "reason")}
+            _question(e, studio)
             for e in run["escalations"]
             if e.get("status") in ("open", "claimed")
         ],
         "build": build
         and {
-            key: build.get(key)
-            for key in ("status", "workflow_definition", "validation", "error", "build_run_id")
+            **{key: build.get(key) for key in ("status", "validation", "error", "build_run_id")},
+            **_limited("workflow_definition", built, output_path if built else None),
         },
     }
 
@@ -204,8 +374,9 @@ def _similar(name: str, known: Iterable[str]) -> str:
     return f"; did you mean: {', '.join(choices)}" if choices else ""
 
 
-def build_server(client: AsyncClient) -> MCPServer:
-    """An MCP server whose tools call ``client``; the caller closes the client.
+def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer:
+    """An MCP server whose tools call ``client``; the caller closes the client. ``studio``: the
+    address of a Studio on the same runs, where people answer.
 
     An ``AsyncLocalClient`` never runs schedules: a Studio serving the same store does.
     """
@@ -252,19 +423,38 @@ def build_server(client: AsyncClient) -> MCPServer:
             raise ToolError(f"No workflow has the ID '{workflow_id}'{_similar(workflow_id, ids)}")
 
     @tool("List workflows", READS)
-    async def get_workflows() -> Dict[str, Any]:
+    async def get_workflows(
+        search: Optional[str] = None,
+        prebuilt: bool = True,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> Dict[str, Any]:
         """List the stored workflows, then the prebuilt ones, by file.
 
-        Pass a ``file`` to get_workflow_definition and execute_workflow.
+        ``search``: only those with these words in their name, ID, file or description.
+        ``prebuilt: false`` leaves the package's own out. With ``next_offset`` in the
+        answer there are more. Pass a ``file`` to get_workflow_definition and
+        execute_workflow.
         """
-        listing = await call(client.list_workflows)
-        return {"workflows": listing["workflows"]}
+        listed = (await call(client.list_workflows))["workflows"]
+        words = (search or "").lower().split()
+
+        def matches(workflow: Dict[str, Any]) -> bool:
+            keys = ("workflow_name", "workflow_id", "file", "description")
+            text = " ".join(str(workflow.get(key) or "") for key in keys).lower()
+            return (prebuilt or not workflow.get("prebuilt")) and all(w in text for w in words)
+
+        return _page("workflows", [w for w in listed if matches(w)], offset)
 
     @tool("Get a workflow's definition", READS)
     async def get_workflow_definition(
-        file: str, type: Literal["full", "input", "output"] = "full"
+        file: str,
+        type: Literal["full", "input", "output"] = "full",
+        path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """A workflow's definition (``full``), or its input or output JSON Schema.
+
+        One of more than 20,000 characters is not returned at once, but with the sizes
+        of its parts: read them one by one with ``path``, e.g. ``nodes[0]``.
 
         ``input`` also gives an ``example`` input to start from: the first
         example, else every property with placeholder values.
@@ -273,13 +463,16 @@ def build_server(client: AsyncClient) -> MCPServer:
         if type == "input":
             return {
                 "file": file,
-                "schema": detail["input_schema"],
+                **_limited("schema", detail["input_schema"], path),
                 "example": detail["run"]["input"],
             }
         if type == "output":
-            return {"file": file, "schema": detail["output_schema"]}
-        keys = ("file", "prebuilt", "revision", "definition", "valid", "errors", "plan")
-        return {key: detail[key] for key in keys}
+            return {"file": file, **_limited("schema", detail["output_schema"], path)}
+        keys = ("file", "prebuilt", "revision", "valid", "errors")
+        about = {key: detail[key] for key in keys}
+        definition = _limited("definition", detail["definition"], path)
+        whole = not path and not definition["definition_truncated"]
+        return {**about, **definition, **({"plan": detail["plan"]} if whole else {})}
 
     @tool("Validate a workflow", READS)
     async def validate_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
@@ -334,25 +527,88 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await known_file(client.start_run, file, workflow_input, dry_run)
 
     @tool("Get a run's status", READS)
-    async def get_execution_status(run_id: str) -> Dict[str, Any]:
+    async def get_execution_status(
+        run_id: str, output_path: Optional[str] = None
+    ) -> Dict[str, Any]:
         """A run's ``status`` (running, suspended, succeeded, failed or cancelled) and outcome.
 
-        Also its ``output``, ``nodes``, open ``escalations`` (a suspended run
-        waits for a person in the Studio's Inbox) and, for build_workflow, the
-        ``build``. ``dry_run``: no model and no person was asked, the output is a
+        Also its ``output``, ``nodes`` (get_node_execution tells more about one), and
+        for build_workflow the ``build``. ``escalations``: what a suspended run asks a
+        person. Tell them the question, its context and actions, and where to answer
+        (``answer_at``): you can't answer for them.
+
+        An output (or built definition) of more than 20,000 characters is not
+        returned at once, but with the sizes of its parts: read them one by one with
+        ``output_path``, e.g. ``report.sections[0]`` or ``text[0:15000]``. ``dry_run``: no model and no person was asked, the output is a
         placeholder, not a result.
         """
-        return _status(await call(client.get_run, run_id))
+        return _status(await call(client.get_run, run_id), output_path, studio)
+
+    @tool("Get a node execution", READS)
+    async def get_node_execution(
+        run_id: str,
+        node_run_id: str,
+        path: Optional[str] = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> Dict[str, Any]:
+        """One node execution of a run, to find out why it failed or did what it did.
+
+        ``node_run_id`` is in the ``nodes`` of get_execution_status. ``data``: its
+        ``input`` and ``output``; more than 20,000 characters are given as the sizes of
+        their parts, to read with ``path``, e.g. ``input.items[0]``. ``cut_off``: which of
+        them was too large to be stored whole, and is only its beginning. ``llm``: model,
+        parameters and attempts, with the errors that made it correct its answer.
+        ``tool_calls`` and ``lessons`` as recorded. What the model answered when that
+        wasn't valid is not stored.
+        """
+        node = await call(client.get_node_run, run_id, node_run_id)
+        payloads = {p["kind"]: p for p in node.pop("payloads")}
+        data = {
+            kind: payload["preview"] if payload["truncated"] else payload["data"]
+            for kind, payload in payloads.items()
+        }
+        return {
+            **{key: node[key] for key in _NODE_KEYS if node.get(key) is not None},
+            **_limited("data", data, path),
+            "cut_off": [kind for kind, payload in payloads.items() if payload["truncated"]],
+            "llm": {key: node[key] for key in _LLM_KEYS if node.get(key) is not None},
+            **_page("tool_calls", node.get("tool_call_records") or [], offset),
+            "lessons": node.get("lessons"),
+        }
 
     @tool("Get a run's events", READS)
     async def get_execution_events(
-        run_id: str, after: Annotated[int, Field(ge=0)] = 0
+        run_id: str,
+        after: Annotated[int, Field(ge=0)] = 0,
+        wait_seconds: Annotated[float, Field(ge=0, le=MAX_WAIT_SECONDS)] = 0,
+        limit: Annotated[int, Field(ge=1)] = 100,
     ) -> Dict[str, Any]:
         """The run's events after ``after`` (an event's ``seq``), oldest first:
-        status changes of the run, its nodes, escalations and build. Pass
-        ``next_after`` as ``after`` to get only newer ones; ``finished``: no more
-        will come."""
-        return await call(client.run_events, run_id, after)
+        status changes of the run, its nodes, escalations and build.
+
+        Follow a run without polling: call it with ``wait_seconds`` (up to 25). It
+        answers as soon as there is something new, the run has ended or waits for a
+        person, or the time is up; then pass ``next_after`` as ``after``. ``finished``:
+        no more will come. ``status``: the run's, if it changed.
+        """
+        deadline = asyncio.get_running_loop().time() + wait_seconds
+        while True:
+            page = await call(client.run_events, run_id, after)
+            left = deadline - asyncio.get_running_loop().time()
+            if page["events"] or page["finished"] or left <= 0:
+                break
+            await asyncio.sleep(min(WAIT_POLL_SECONDS, left))  # no thread or connection is held
+        found = _page("events", page["events"], 0, limit)
+        cut = found.pop("total", None) is not None
+        found.pop("next_offset", None)
+        status = [event["status"] for event in found["events"] if event["kind"] == "run"][-1:]
+        return {
+            **page,
+            **found,
+            "next_after": found["events"][-1]["seq"] if found["events"] else after,
+            "finished": page["finished"] and not cut,
+            **({"status": status[0]} if status else {}),
+        }
 
     @tool("Resume a run", ACTS)
     async def resume_execution(
@@ -384,6 +640,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         workflow_id: Optional[str] = None,
         status: Optional[RunStatus] = None,
         limit: Annotated[int, Field(ge=1)] = 20,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """The newest runs, of all workflows or one, also those started elsewhere.
 
@@ -392,13 +649,12 @@ def build_server(client: AsyncClient) -> MCPServer:
         """
         if workflow_id is not None:
             await check_workflow(workflow_id)
-        listing = await call(client.list_runs, workflow_id, status, limit)
-        return {
-            "runs": [
-                {**{key: run[key] for key in _RUN_KEYS if key in run}, "dry_run": _is_dry_run(run)}
-                for run in listing["runs"]
-            ]
-        }
+        listing = await call(client.list_runs, workflow_id, status, offset + limit)
+        runs = [
+            {**{key: run[key] for key in _RUN_KEYS if key in run}, "dry_run": _is_dry_run(run)}
+            for run in listing["runs"]
+        ]
+        return _page("runs", runs, offset)
 
     @tool("Get a workflow's analytics", READS)
     async def get_workflow_analytics(
@@ -417,7 +673,9 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await call(client.workflow_analytics, workflow_id, None, last)
 
     @tool("List recommendations", READS)
-    async def get_recommendations(workflow_id: Optional[str] = None) -> Dict[str, Any]:
+    async def get_recommendations(
+        workflow_id: Optional[str] = None, offset: Annotated[int, Field(ge=0)] = 0
+    ) -> Dict[str, Any]:
         """Changes to nodes that the statistics of the runs speak for, with their evidence,
         for each workflow that has any or for one.
 
@@ -431,18 +689,19 @@ def build_server(client: AsyncClient) -> MCPServer:
         else:
             await check_workflow(workflow_id)
             items = [await call(client.workflow_recommendations, workflow_id)]
-        return {
-            "workflows": [
-                {key: item[key] for key in ("workflow_id", "recommendations")}
-                for item in items
-                if item["recommendations"]
-            ]
-        }
+        found = [
+            {key: item[key] for key in ("workflow_id", "recommendations")}
+            for item in items
+            if item["recommendations"]
+        ]
+        return _page("workflows", found, offset)
 
     @tool("List lessons", READS)
     async def get_lessons(
         workflow_id: Optional[str] = None,
         status: Optional[Literal["active", "proposed", "rejected"]] = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1)] = 50,
     ) -> Dict[str, Any]:
         """The lessons nodes learned from earlier runs, newest first, of all workflows or one.
 
@@ -450,16 +709,18 @@ def build_server(client: AsyncClient) -> MCPServer:
         mistake; ``clean_runs``: runs in a row without it since; ``injected``: executions
         told the lesson, ``recurred`` of which made the mistake all the same.
         ``current: false``: not used, the node's prompt or schema changed. ``proposed``
-        ones wait for a person's approval.
+        ones wait for a person's approval. With ``next_offset`` there are more.
         """
         listing = await call(client.list_lessons, workflow_id, status)
         if workflow_id is not None and not listing["lessons"]:
             await check_workflow(workflow_id)
-        return {"lessons": listing["lessons"]}
+        return _page("lessons", listing["lessons"], offset, limit)
 
     @tool("List decisions", READS)
     async def get_decisions(
-        workflow_id: Optional[str] = None, limit: Annotated[int, Field(ge=1)] = 50
+        workflow_id: Optional[str] = None,
+        limit: Annotated[int, Field(ge=1)] = 50,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
         """What people decided on suggested lessons, changes of lessons and recommendations,
         newest first, of all workflows or one.
@@ -469,10 +730,10 @@ def build_server(client: AsyncClient) -> MCPServer:
         kind from each source were accepted. ``effect``: the node before and after an
         applied recommendation.
         """
-        listing = await call(client.list_decisions, workflow_id, limit)
+        listing = await call(client.list_decisions, workflow_id, offset + limit)
         if workflow_id is not None and not listing["decisions"]:
             await check_workflow(workflow_id)
-        return listing
+        return {**listing, **_page("decisions", listing["decisions"], offset)}
 
     @tool("Propose a lesson", ADDS)
     async def propose_lesson(
@@ -560,16 +821,20 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await call(client.list_improvement_targets, scope, limit)
 
     @tool("Get evidence for an improvement", READS)
-    async def get_improvement_evidence(target_id: str) -> Dict[str, Any]:
+    async def get_improvement_evidence(
+        target_id: str, offset: Annotated[int, Field(ge=0)] = 0, whole: bool = False
+    ) -> Dict[str, Any]:
         """What is known about a target's nodes, without data of their runs.
 
         Each of ``nodes`` is a system prompt and output schema with its ``uses`` in
         workflows: the node's rates, with its lessons and without them, the fields and rules of its ``errors``, its
         ``lessons``, open ``recommendations`` and earlier ``decisions``. ``run_id``: its
         latest run, for propose_lesson. ``related``: the uses of the prompt
-        with another ``output_schema``.
+        with another ``output_schema``. With ``next_offset`` there are more nodes;
+        ``whole``: all at once, however long.
         """
-        return await call(client.improvement_evidence, target_id)
+        evidence = await call(client.improvement_evidence, target_id)
+        return evidence if whole else {**evidence, **_page("nodes", evidence["nodes"], offset)}
 
     @tool("Record a review", ADDS)
     async def record_improvement_review(target_id: str, summary: str) -> Dict[str, Any]:

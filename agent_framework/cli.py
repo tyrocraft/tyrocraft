@@ -501,7 +501,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             if not args.server and not args.no_worker:
                 # Not only on its first run: a session that ended may have left runs behind
                 await anyio.to_thread.run_sync(client.ctx.worker)
-            server = build_server(client)
+            server = build_server(client, args.server)
             if args.http:
                 await _serve_http(server, args.host, args.port, args.allowed_host, token)
             else:
