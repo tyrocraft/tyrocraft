@@ -14,7 +14,9 @@ mypy agent_framework                     # strict type checking (targets Python 
 python -m agent_framework.scripts.generate_docs --check   # generated docs current, links valid
 ```
 
-CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and the tests on Python 3.11–3.14 for every push and pull request. `scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv`, after regenerating the documentation, and writes a Markdown summary to `.ci_local.md`.
+CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and the tests on Python 3.11–3.14 for every push and pull request. `scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
+
+`uv.lock` pins the dependencies for development and CI, so that a new release elsewhere can't break a pull request; users of the package get the ranges of `pyproject.toml`. Run `uv lock` after changing those, and `uv lock --upgrade` for newer versions.
 
 Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
@@ -72,7 +74,8 @@ def test_component_execution():
 - **Several processes** need a SQLite store; TinyDB works in one process only. A finished run doesn't mean that its job is finished: wait for the job (`_finished_job` in `test_worker.py`).
 - **Agent memory.** The control group withholds lessons from some executions: set `control_share: 0` where a test expects a lesson in a prompt.
 - **A new [operation](ARCHITECTURE.md#layers)** needs a call in `client_contract.py`, its module in `MODULES` of `test_client_local.py` and its route in the count of `test_api.py`.
-- **Side by side.** Don't use `pytest-xdist`: some tests share state within a file or across files. Only fixed parts of the suite may run at the same time, for example `test_studio.py`, `test_studio_*.py`, the files before them and those after.
+- **Any order, side by side.** The tests run in random order (`pytest-randomly`), and with `-n auto --dist loadgroup` spread over all cores (`pytest-xdist`), so a test can't rely on another one. Repeat an order with the seed that pytest prints: `--randomly-seed=N`. Tests that need each other belong in one class with `@pytest.mark.xdist_group("name")`.
+- **Time limit.** A test that takes more than 180 seconds fails with the stack of every thread (`pytest-timeout`).
 
 ## Adding a bundled component
 

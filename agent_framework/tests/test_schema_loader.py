@@ -514,7 +514,8 @@ class TestSharedBetweenLoaders:
     """A new loader (every run has one) reuses what another one resolved."""
 
     @pytest.fixture
-    def schemas(self, tmp_path: Path) -> Path:
+    def schemas(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.setattr("agent_framework.core.schema_loader._shared", {})
         (tmp_path / "part.json").write_text('{"type": "integer"}')
         (tmp_path / "outer.json").write_text(
             '{"type": "object", "properties": {"a": {"$ref": "part.json"}, "b": {"$ref": "part.json"}}}'
