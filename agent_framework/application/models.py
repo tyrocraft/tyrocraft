@@ -1165,6 +1165,8 @@ class WorkflowDetail(WorkflowDescription):
         None, description="Of the file or revision: what a save that replaces it has to name"
     )
     revision: Optional[int]
+    saved_at: Optional[str] = Field(None, description="When the revision was saved")
+    saved_by: Optional[str] = Field(None, description="Its author, if one was given")
     input_schema: Optional[Object]
     output_schema: Optional[Object]
     run: RunForm = Field(description="available, model and an example input")

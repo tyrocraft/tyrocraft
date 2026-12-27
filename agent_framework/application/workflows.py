@@ -136,7 +136,8 @@ def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
             entry = classify(asset.json())
         except ValueError as e:
             entry = {"definition": None, "error": f"Not readable as JSON: {e}"}
-        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **entry}
+        saved = {"saved_at": asset.created_at, "saved_by": asset.created_by}
+        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **saved, **entry}
     return entries
 
 
@@ -443,7 +444,7 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
         {
             "file": file,
             "prebuilt": entry.get("prebuilt", False),
-            "revision": entry.get("revision"),
+            **{key: entry.get(key) for key in ("revision", "saved_at", "saved_by")},
             "content_version": _content_version(entry),
             **detail,
             "input_schema": schemas.get("workflow_input"),

@@ -162,3 +162,32 @@ def test_init_starts_a_project_whose_dry_run_succeeds(nowhere: Path, capsys: Any
     _run(capsys, "init", "other", "--base-url", "http://llm/v1", "--model", "m")
     settings = json.loads(Path("other/studio.json").read_text())
     assert (settings["base_url"], settings["model"]) == ("http://llm/v1", "m")
+
+
+def test_mcp_refuses_options_that_offer_nothing(capsys: Any) -> None:
+    for args, said in (
+        (["--tools", ","], "name at least one of run, author, improve"),
+        (["--tools", "runs"], "runs is none of"),
+        (["--read-only", "--workflow-tool", "x.json"], "leave out --workflow-tool"),
+    ):
+        code, _, err = _run(capsys, "mcp", *args)
+        assert code == 2 and said in err
+
+
+def test_saving_settings_says_that_the_key_waits(capsys: Any, monkeypatch: Any) -> None:
+    from agent_framework.application.models import SettingsView
+    from agent_framework.interfaces.client import HttpClient
+
+    asked = []
+
+    def send(self: Any, call: Any) -> Any:
+        asked.append(call.params)
+        settings = {"base_url": "http://new/v1"}
+        return SettingsView.model_construct(settings=settings, api_key_withheld=len(asked) == 1)
+
+    monkeypatch.setattr(HttpClient, "send", send)
+    args = ["settings", "set", '{"base_url": "http://new/v1"}', "--server", "http://localhost:1"]
+    _, _, err = _run(capsys, *args)
+    assert "http://new/v1 doesn't get the API key yet" in err
+    _, _, err = _run(capsys, *args, "--send-key")
+    assert err == "" and [q["send_key"] for q in asked] == [None, "1"]

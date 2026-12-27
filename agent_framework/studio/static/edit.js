@@ -75,14 +75,38 @@
     return false;
   }
 
+  // Where a schema is kept that isn't inline: its name (as GET api/schemas/{name} takes it) and,
+  // for a reference, the part of it (#/$defs/order); null: inline, or not given
+  function schemaPlace(source) {
+    const [file, part = ""] = String((source?.source_type === "file" ? source.file_path
+      : source?.source_type === "reference" ? source.reference : null) ?? "").split("#");
+    return file ? { name: file.replace(/\.json$/, ""), part } : null;
+  }
+
+  // The names of the schemas that the workflow's input and its nodes keep in files
+  function schemaNames(definition) {
+    const sources = [definition.workflow_input?.schema, ...definition.nodes.filter(Boolean).flatMap((node) => {
+      const config = node.agent_component || node.tool_config || node.function_config;
+      return [config?.input_schema, config?.output_schema];
+    })];
+    return [...new Set(sources.map(schemaPlace).filter(Boolean).map(({ name }) => name))];
+  }
+
+  // A schema source's schema, if it is inline or among schemas (resolved, by name)
+  function schemaOf(source, schemas) {
+    const place = schemaPlace(source);
+    if (!place) return source?.inline;
+    return place.part.split("/").slice(1).reduce((at, key) => at?.[key], schemas[place.name]);
+  }
+
   // The inputs a node takes: its tool's parameters (tools: GET api/tools), else the fields of
-  // its inline input schema; the required ones first
-  function inputNames(node, tools = []) {
+  // its input schema; the required ones first
+  function inputNames(node, tools = [], schemas = {}) {
     if (node.node_type === "tool") {
       const tool = tools.find(({ tool_id: id }) => id === `${node.tool_config?.server}/${node.tool_config?.tool}`);
       return [...new Set([...(tool?.required_parameters || []), ...(tool?.parameters || [])])];
     }
-    const schema = node.agent_component?.input_schema?.inline;
+    const schema = schemaOf(node.agent_component?.input_schema, schemas);
     const names = Object.keys(schema?.properties || {});
     const required = Array.isArray(schema?.required) ? schema.required : [];
     return [...names.filter((name) => required.includes(name)), ...names.filter((name) => !required.includes(name))];
@@ -187,8 +211,8 @@
 
   // Paths that node id could read: the workflow input, the item of the loops around it and the
   // other nodes' outputs, each with the fields that an inline schema declares
-  function sourcePaths(definition, id) {
-    const fields = (path, source) => [path, ...Object.keys(source?.inline?.properties || {}).map((name) => `${path}.${name}`)];
+  function sourcePaths(definition, id, schemas = {}) {
+    const fields = (path, source) => [path, ...Object.keys(schemaOf(source, schemas)?.properties || {}).map((name) => `${path}.${name}`)];
     const paths = fields("workflow_input", definition.workflow_input?.schema);
     for (let inner = id, seen = new Set(); inner !== null && !seen.has(inner); inner = containerOf(definition, inner)) {
       seen.add(inner);
@@ -346,7 +370,7 @@
 
   const api = {
     MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory,
-    valueText, parseValue, mappingText, switchMapping, sourcePaths, connectReads, inputNames,
+    valueText, parseValue, mappingText, switchMapping, sourcePaths, connectReads, inputNames, schemaNames,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;

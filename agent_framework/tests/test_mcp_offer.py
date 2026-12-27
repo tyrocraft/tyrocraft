@@ -20,7 +20,13 @@ from agent_framework.application.project_settings import (  # noqa: E402
     save_settings,
 )
 from agent_framework.interfaces.client import AsyncLocalClient  # noqa: E402
-from agent_framework.mcp_server import READ_ONLY, TOOL_SETS, Offer, build_server  # noqa: E402
+from agent_framework.mcp_server import (  # noqa: E402
+    READ_ONLY,
+    TOOL_SETS,
+    Offer,
+    _arguments,
+    build_server,
+)
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 from agent_framework.tests.test_human_in_the_loop import SchemaClient  # noqa: E402
@@ -169,3 +175,57 @@ def test_two_workflows_never_share_a_name(folder: Path) -> None:
         assert [t.title[:6] for t in tools] == ["a.json"]
 
     _with(folder, Offer(workflows=["a.json", "b.json"]), scenario)
+
+
+def test_one_unusual_workflow_does_not_hide_the_other_tools(folder: Path) -> None:
+    (folder / "workflows" / "list.json").write_text(_workflow("listing", {"type": "array"}))
+
+    async def scenario(client: Client) -> None:
+        names = await _names(client)
+        assert "single_task_summary" in names and "get_runs" in names
+
+    _with(folder, Offer(workflows=["list.json", SUMMARY]), scenario)
+
+
+def test_the_dry_run_is_never_mistaken(folder: Path) -> None:
+    text = {"text": {"type": "string"}}
+    flag = {"type": "boolean"}
+    schemas = {
+        "open": {"type": "object", "properties": text},
+        "own": {
+            "type": "object",
+            "properties": {**text, "_dry_run": flag},
+            "required": ["_dry_run"],
+        },
+        "either": {"anyOf": [{"type": "object", "properties": {**text, "dry_run": flag}}]},
+    }
+    for name, schema in schemas.items():
+        (folder / "workflows" / f"{name}.json").write_text(_workflow(name, schema))
+
+    async def scenario(client: Client) -> None:
+        for slip in ("dry_run", "_dryrun", "dryRun"):
+            refused = await client.call_tool("open", {"text": "x", slip: True})
+            assert refused.is_error and "use '_dry_run'" in refused.content[0].text
+        refused = await client.call_tool("open", {"text": "x", "_dry_run": "false"})
+        assert refused.is_error and "true or false" in refused.content[0].text
+        # A field of the workflow itself goes to the workflow
+        own = await client.call_tool("own", {"text": "x", "_dry_run": True})
+        assert own.structured_content["dry_run"] is False
+        either = await client.call_tool("either", {"text": "x", "dry_run": True})
+        assert either.structured_content["dry_run"] is False
+
+    _with(folder, Offer(workflows=[f"{name}.json" for name in schemas]), scenario)
+
+
+def test_references_at_the_top_of_a_schema_are_followed() -> None:
+    fields = {"properties": {"a": {"$ref": "#/$defs/n"}}}
+    root = {"$defs": {"a/b": fields, "n": {"type": "string"}}}
+    for schema in (
+        {"$ref": "#/$defs/a~1b", **root},
+        {"$ref": "#/$defs/a%7E1b", **root},
+        {"$ref": "#/x/0", "x": [{**fields, "$defs": {"m": {}}}], **root},
+    ):
+        found = _arguments(schema)
+        assert set(found["properties"]) == {"a", "_dry_run"}, schema
+        assert "n" in found["$defs"]
+    assert set(_arguments({"$ref": "#/$defs/gone", **root})["properties"]) == {"_dry_run"}

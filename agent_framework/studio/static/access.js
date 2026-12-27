@@ -12,7 +12,7 @@ function focusKey(element) {
       || e.getAttribute("aria-label") || e.getAttribute("placeholder") || text || e.className;
   };
   const row = element.closest("tr");
-  const rowKey = row ? row.querySelector("a[href]")?.getAttribute("href") ?? row.dataset.nodeRun ?? row.cells[0]?.textContent : "";
+  const rowKey = row ? row.querySelector("a[href]")?.getAttribute("href") ?? row.dataset.id ?? row.dataset.nodeRun ?? row.cells[0]?.textContent : "";
   return [rowKey, element.localName, element === row ? "row" : named(element)].join("|");
 }
 

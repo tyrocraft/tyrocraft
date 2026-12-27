@@ -77,6 +77,7 @@ class TestWorkflowEngineSetup:
             ("model_endpoints", [], "<class 'list'>. Must be Mapping-type."),
         ],
     )
+    @pytest.mark.filterwarnings("ignore:.*pass limits=:DeprecationWarning")
     def test_invalid_argument(self, argument, value, message):
         with pytest.raises(AssertionError) as error:
             WorkflowEngine(llm_client=Mock(spec=OpenAI), **{argument: value})
@@ -4429,7 +4430,9 @@ class TestTimeoutEnforcement:
         ],
     )
     def test_workflow_timeout_precedence(self, client, options, own, expected):
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        default = {k: v for k, v in options.items() if k == "default_timeout_seconds"}
+        limits = RunLimits(**{k: v for k, v in options.items() if k not in default})
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, limits=limits, **default)
         config = {"workflow_timeout": {"value": own, "unit": "seconds"}} if own else {}
         workflow = self._workflow([self._task("task1")], global_config=config)
         assert engine.execute(workflow, {}).success
@@ -4454,7 +4457,8 @@ class TestTimeoutEnforcement:
         ],
     )
     def test_node_timeout_precedence(self, client, options, own, constraint, expected):
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        limits = RunLimits(**options)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, limits=limits)
         timeout = {"timeout": {"value": own, "unit": "seconds"}} if own else {}
         constraints = dict(self.CONSTRAINTS)
         if constraint:
@@ -4477,7 +4481,7 @@ class TestTimeoutEnforcement:
 
         client.chat.completions.create.side_effect = slow
         engine = WorkflowEngine(
-            default_model="gpt-4", llm_client=client, **{f"{option}_seconds": 1}
+            default_model="gpt-4", llm_client=client, limits=RunLimits(**{f"{option}_seconds": 1})
         )
         loop = {
             "node_id": "repeat",
@@ -4504,7 +4508,7 @@ class TestTimeoutEnforcement:
     )
     def test_timeout_options_are_positive(self, client, option):
         with pytest.raises(AssertionError, match=option):
-            WorkflowEngine(llm_client=client, **{option: 0})
+            WorkflowEngine(llm_client=client, limits=RunLimits(**{option: 0}))
 
     def test_typed_constraint_limits_each_attempt(self, client, caplog):
         engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
@@ -4598,7 +4602,8 @@ class TestConstraintEnforcement:
         ],
     )
     def test_max_tokens_precedence(self, client, options, own, expected):
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        limits = RunLimits(**options)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, limits=limits)
         node = self._task("task1")
         if own:
             node["agent_component"]["execution_config"] = {"max_tokens": own}
@@ -4606,7 +4611,9 @@ class TestConstraintEnforcement:
         assert self._requests(client)[0].get("max_tokens") == expected
 
     def test_default_max_tokens_yields_to_the_global_config(self, client):
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, default_max_tokens=500)
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=client, limits=RunLimits(default_max_tokens=500)
+        )
         config = {"default_execution_config": {"max_tokens": 900}}
         workflow = self._workflow([self._task("task1")], global_config=config)
         assert engine.execute(workflow, {}).success
@@ -4643,7 +4650,10 @@ class TestConstraintEnforcement:
             with ModelRegistry(db_path=options["model_registry_path"]) as registry:
                 registry.add_models([model])
         engine = WorkflowEngine(
-            default_model="m", llm_client=client, max_tokens_override=9000, **options
+            default_model="m",
+            llm_client=client,
+            limits=RunLimits(max_tokens_override=9000),
+            **options,
         )
         result = engine.execute(self._workflow([self._task("task1")]), {})
         assert result.success, result.error
@@ -4661,7 +4671,8 @@ class TestConstraintEnforcement:
         ],
     )
     def test_token_budget_precedence(self, client, options, own, expected):
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        limits = RunLimits(**options)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, limits=limits)
         constraints = {**self.CONSTRAINTS, "token_budget": own}
         workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
         result = engine.execute(workflow, {})
@@ -4685,8 +4696,7 @@ class TestConstraintEnforcement:
             default_model="gpt-4",
             llm_client=client,
             workflows_dir=tmp_path,
-            max_tokens_override=9000,
-            token_budget_override=1000,
+            limits=RunLimits(max_tokens_override=9000, token_budget_override=1000),
         )
         result = engine.execute(self._workflow(nodes), {})
         assert result.success, result.error
@@ -4703,7 +4713,7 @@ class TestConstraintEnforcement:
     )
     def test_token_options_are_positive(self, client, option):
         with pytest.raises(AssertionError, match=option):
-            WorkflowEngine(llm_client=client, **{option: 0})
+            WorkflowEngine(llm_client=client, limits=RunLimits(**{option: 0}))
 
     @pytest.mark.parametrize("strategy", ["sequential", "dag"])
     def test_exhausted_budget_stops_scheduling_and_keeps_outputs(self, client, strategy):
@@ -5134,3 +5144,23 @@ def test_limits_are_one_argument_and_the_old_ones_still_work() -> None:
         WorkflowEngine(limits=limits, max_tokens_override=1)
     with pytest.raises(AssertionError, match="limits"):
         WorkflowEngine(limits={"max_tokens_override": 1})  # type: ignore[arg-type]
+
+
+def test_arguments_by_position_still_work_with_a_warning() -> None:
+    import inspect
+
+    from agent_framework.core.workflow_engine import _BY_POSITION
+
+    parameters = list(inspect.signature(WorkflowEngine.__init__).parameters)
+    assert [*parameters[3:]] == [*_BY_POSITION, "limits"]  # none left out, in the old order
+    limits = RunLimits(default_max_tokens=7)
+    with pytest.warns(DeprecationWarning, match="schema_loader, .*: give the arguments") as seen:
+        engine = WorkflowEngine(
+            None, None, None, 3, 60, None, None, None, None, "m", workflows_dir="w", limits=limits
+        )
+    assert seen[0].filename == __file__
+    assert (engine._max_parallel, engine._default_timeout_seconds) == (3, 60)
+    assert (engine._default_model, engine._workflows_dir) == ("m", "w")
+    assert engine._limits == limits
+    with pytest.raises(TypeError, match="at most 30 arguments"):
+        WorkflowEngine(*[None] * 40)

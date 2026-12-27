@@ -166,3 +166,82 @@ def test_a_live_update_keeps_the_focus_and_says_what_is_new(
             """,
         )
     assert found == [True, True, "1 new run", "h1", True, "Skip to content", "h1"]
+
+
+@needs_browser
+def test_the_focus_stays_on_every_page_that_updates_itself(
+    studio: TestClient,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    _, second = _asked(studio), _asked(studio)
+    reply = "reply_approval.json"
+    given = studio.get(f"/api/workflows/{reply}").json()["run"]["input"]
+    another = json.loads((tmp_path / "workflows" / SUMMARY).read_text())
+    #: What makes each page update itself
+    changes = {
+        "request": ["runs", {"file": reply, "input": given}],
+        "file": ["workflows/another.json", {**another, "workflow_id": "another"}],
+        "answer": [
+            f"escalations/{second['escalation_id']}/resolve",
+            {"responder": "Ann", "action": "approve"},
+        ],
+    }
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open("");
+            await page.evaluate(() => localStorage.setItem("workflow-studio.prefs", JSON.stringify({{ refreshSeconds: 2 }})));
+            const here = () => page.evaluate(() => {{
+                const e = document.activeElement;
+                const row = e.closest("tr");
+                return e === document.body ? "lost" : row ? row.dataset.id ?? row.querySelector("a").getAttribute("href") : e.textContent;
+            }});
+            const stays = async (hash, control, kind, changed) => {{
+                await open(hash);
+                await page.reload();
+                await control().focus();
+                const before = await here();
+                const status = await page.evaluate(([path, body]) => fetch(`api/${{path}}`, {{ method: "POST",
+                    headers: {{ "content-type": "application/json" }}, body: JSON.stringify(body) }}).then((r) => r.status), changes[kind]);
+                if (status > 299) throw new Error(`${{kind}}: ${{status}}`);
+                await until(changed);
+                await page.waitForTimeout(150);
+                const after = await here();
+                return before !== "lost" && before === after ? true : [before, after];
+            }};
+            const changes = {json.dumps(changes)};
+            const rows = page.locator("main tbody tr");
+            return [
+                await stays("#/inbox", () => rows.first(), "request", async () => await rows.count() === 3),
+                await stays("#/workflows", () => rows.first().getByRole("link").first(), "file",
+                    async () => await page.getByText("another.json").count() > 0),
+                await stays("#/runs/{second["run_id"]}", () => page.getByRole("tab", {{ name: "Timeline" }}), "answer",
+                    async () => await page.locator(".run-hero.succeeded").count() === 1),
+            ];
+            """,
+        )
+    assert found == [True, True, True]
+
+
+@needs_browser
+def test_the_steps_of_a_run_fit_beside_its_panel(studio: TestClient) -> None:  # noqa: F811
+    for _ in range(3):  # with a baseline
+        asked = _asked(studio)
+        answer = {"responder": "Ann", "action": "approve"}
+        studio.post(f"/api/escalations/{asked['escalation_id']}/resolve", json=answer)
+        address = f"/api/runs/{asked['run_id']}"
+        _wait_for(lambda a=address: studio.get(a).json()["status"] == "succeeded")
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await page.setViewportSize({{ width: 1440, height: 900 }});
+            await open("#/runs/{asked["run_id"]}?tab=nodes");
+            const table = page.locator(".run-main .table-scroll:visible");
+            await table.waitFor();
+            await page.waitForTimeout(300);
+            return [await table.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), await table.getByText("Input / output").first().isVisible()];
+            """,
+        )
+    assert found == [True, True]
