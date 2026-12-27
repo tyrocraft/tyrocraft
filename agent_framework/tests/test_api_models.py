@@ -127,21 +127,23 @@ def checking(app: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+@pytest.mark.xdist_group("api_models")  # the fixture below needs the whole class
 class TestResponsesMatchTheirModels(ClientContract):
     """The client contract over HTTP, every response body checked against its model."""
 
     equivalent_errors = {Unavailable: Conflict}
+
+    @pytest.fixture(scope="class", autouse=True)
+    def every_json_route_is_reached(self, request: pytest.FixtureRequest) -> Iterator[None]:
+        """After the last test, if all of the class ran: they called every JSON route."""
+        yield
+        ran = {i.originalname for i in request.session.items if i.cls is type(self)}
+        if ran == {name for name in dir(self) if name.startswith("test_")}:
+            routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
+            assert routes - REACHED == set()
 
     @pytest.fixture
     def client(self, project: Project) -> Iterator[Client]:
         app = create_app(**project.options, schedule_interval_seconds=None)
         with TestClient(checking(app)) as http, HttpClient(http=http) as client:
             yield client
-
-
-def test_the_contract_reached_every_json_route() -> None:
-    """Runs after :class:`TestResponsesMatchTheirModels` (skipped without it)."""
-    if not REACHED:
-        pytest.skip("the client contract over HTTP did not run")
-    routes = {f"{method} {route.path}" for route in json_routes() for method in route.methods}
-    assert routes - REACHED == set()
