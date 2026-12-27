@@ -1,17 +1,22 @@
 # Tyrocraft
 
-A framework (beta) for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
+**Workflows for AI, tools and people. They learn from experience, you stay in control.**
+
+A Python framework (beta) for building, validating and running workflows, with intelligent model selection and automatic error recovery.
 
 ## Overview
 
-Tyrocraft provides a complete solution for orchestrating LLM-powered workflows on-premise. Workflows of tools, people and rules also run [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
+Tyrocraft runs workflows of language models, tools, rules and people on-premise, also [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
 
+- **Learning Under Human Control**: Steps learn from their mistakes, and from people once a person has approved the lesson
 - **Validation-First Design**: All inputs/outputs validated against JSON schemas with automatic correction
 - **Token Efficiency**: Optimized for local LLM deployments with schema-guided generation
 - **Modular Architecture**: Components can be used independently or composed into workflows
 
 ## Key Features
 
+- **Learning from Experience**: With [agent memory](docs/guide/running-workflows.md#agent-memory), steps that call a model learn from their validation errors. If a workflow opts in, people's reasons and corrections are proposed as lessons too, and used once approved. A control group shows whether lessons help. Steps without a model don't learn yet
+- **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
 <!-- BEGIN GENERATED: schema-enums -->
 - **4 Execution Strategies**: `sequential`, `parallel`, `dag`, `single_task`
 - **10 Node Types**: `task`, `group`, `aggregator`, `conditional`, `loop`, `switch`, `human`, `function`, `tool`, `workflow`
@@ -20,7 +25,6 @@ Tyrocraft provides a complete solution for orchestrating LLM-powered workflows o
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
-- **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
 - **MCP Server**: The Studio, or `tyrocraft mcp`, lets MCP clients such as Claude Code list, build, save, validate and run your workflows
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Human-in-the-Loop**: Human nodes suspend a run until a person approves, edits or rejects, through an escalation store any application can answer

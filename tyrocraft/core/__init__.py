@@ -1,6 +1,6 @@
 """Core: the workflow engine, LLM components, schema and prompt loaders, stores and run records.
 
-This package provides the foundational components for building LLM-based agents:
+This package provides the foundational components for building workflows:
 - SchemaLoader: Load JSON schemas from directory and resolve references
 - SchemaValidator: Validate data and extract schema constraints
 - SchemaComparator: Compare schemas to find shared elements

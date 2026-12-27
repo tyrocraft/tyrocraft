@@ -220,7 +220,7 @@ def _overview(helps: Dict[str, str]) -> str:
     from .interfaces.command_help import SECTIONS
 
     column = max(map(len, helps)) + 4
-    lines = ["Validated LLM agent workflows."]
+    lines = ["Workflows for AI, tools and people."]
     for title, names in SECTIONS:
         lines += ["", f"{title}:"]
         for name in names:

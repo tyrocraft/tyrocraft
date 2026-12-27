@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Python ≥3.11 framework for validated LLM agent workflows. Code: `tyrocraft/`
+Python ≥3.11 framework for validated workflows of AI, tools and people. Code: `tyrocraft/`
 (`core/`, `components/`, `schemas/`, `prompts/`), tests: `tyrocraft/tests/`,
 docs: `README.md`, `docs/`. Read only what the task touches.
 

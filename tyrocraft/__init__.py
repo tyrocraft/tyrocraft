@@ -1,6 +1,6 @@
-"""Tyrocraft - Core infrastructure for building LLM-based agents.
+"""Tyrocraft - Workflows for AI, tools and people.
 
-This framework provides validated, reliable components for building agent systems
+This framework provides validated, reliable components for building workflows
 with automatic validation, error handling, and retry logic.
 
 Main Components:
