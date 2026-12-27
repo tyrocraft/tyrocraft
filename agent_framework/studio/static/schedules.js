@@ -81,7 +81,7 @@ async function renderSchedules(data) {
         gridColumns([1, 0.5, 0.5, 0.5, 0.5], 1),
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Cron"), el("th", {}, "Next run"), el("th", {}, "Last run"),
-          el("th", {}, "Enabled"), el("th", {}, ""))),
+          el("th", {}, "Enabled"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
         el("tbody", {}, rows)))
       : el("p", { class: "empty" }, "No schedules yet: create one to run a workflow every day, hour or week."),
     message);

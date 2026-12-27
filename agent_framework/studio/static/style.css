@@ -226,12 +226,12 @@ nav .count:empty { display: none; }
 
 /* ── Page ────────────────────────────────────────────────────────────── */
 main { padding: var(--space-6) var(--space-7) var(--space-9); max-width: var(--page-w); margin: 0 auto; }
-h2 { font-size: var(--text-xl); font-weight: var(--bold); letter-spacing: -0.02em; margin: var(--space-2) 0 var(--space-5); }
+h1 { font-size: var(--text-xl); font-weight: var(--bold); letter-spacing: -0.02em; margin: var(--space-2) 0 var(--space-5); }
 h3 { font-size: var(--text-l); font-weight: var(--strong); margin: var(--space-7) 0 var(--space-4); }
 .log-heading { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-7) 0 var(--space-4); }
 .log-heading h3 { margin: 0; }
 h4 { font-weight: var(--strong); }
-h2.mono { font-size: var(--text-xl); letter-spacing: 0; }
+h1.mono { font-size: var(--text-xl); letter-spacing: 0; }
 p { margin: var(--space-3) 0; }
 /* Links have no colour of their own: the underline marks them. Links drawn as controls or cards set text-decoration: none */
 a, button.link {
@@ -671,7 +671,8 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
 .setting.check { display: flex; gap: var(--space-3); }
 .mcp-servers, .workflow-switches { display: grid; gap: var(--space-4); min-width: 0; }
 .mcp-server p, .workflow-switch p { margin: var(--space-1) 0; overflow-wrap: anywhere; }
-.mcp-server .setting.check, .workflow-switch .setting.check { margin: var(--space-2) 0; }
+.workflow-switch code { overflow-wrap: anywhere; }
+.mcp-server .setting.check, .workflow-switch .setting.check { min-width: 0; margin: var(--space-2) 0; }
 .mcp-server .setting.check.unattended { margin-left: var(--space-6); }
 .mcp-server details { margin-left: var(--space-6); }
 .settings-facts { display: grid; grid-template-columns: var(--w-s) 1fr; gap: var(--space-3) var(--space-5); margin: var(--space-3) 0; }
@@ -832,7 +833,7 @@ nav details.more.active > summary { color: var(--accent); background: var(--acce
 .page-meta { margin: var(--space-2) 0 0; font-size: var(--text-s); overflow-wrap: anywhere; }
 .page-meta .mono { font-size: var(--text-xs); }
 .page-title { flex: 1; min-width: var(--w-m); }
-.page-title h2 { margin: 0; }
+.page-title h1 { margin: 0; }
 .page-title p { margin: var(--space-2) 0 0; max-width: var(--w-3xl); }
 .page-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 
@@ -860,7 +861,7 @@ button.chip:not(.link) {
 }
 button.chip:not(.link):hover { color: var(--fg); }
 button.chip.on:not(.link) { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
-.chip-count { font-variant-numeric: tabular-nums; opacity: 0.75; font-weight: var(--strong); }
+.chip-count { font-variant-numeric: tabular-nums; font-weight: var(--strong); }
 .switch-label { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--text-s); color: var(--muted); cursor: pointer; }
 
 /* Mini nodes: a run's nodes in the run list, drawn as in the graph; only what needs a look is filled */
@@ -897,6 +898,8 @@ button.plan-toggle { flex: none; font-size: var(--text-xs); }
 
 /* Run list */
 .table-scroll { overflow-x: auto; border-radius: var(--radius); }
+/* It goes on to the right (access.js) */
+.table-scroll.overflows { box-shadow: inset calc(-1 * var(--space-4)) 0 var(--space-4) calc(-1 * var(--space-4)) var(--muted); }
 table.runs td { vertical-align: middle; }
 .run-name > a, span.run-name { color: var(--fg); font-weight: var(--strong); }
 .run-meta { color: var(--muted); font-size: var(--text-xs); max-width: min(var(--w-2xl), 42vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -924,8 +927,8 @@ nav.breadcrumb a:hover { background: none; text-decoration-line: underline; }
 .run-hero.succeeded .hero-text { border-color: var(--ok-line); }
 .run-hero.failed .hero-text { border-color: var(--bad-line); }
 .run-hero.suspended .hero-text { border-color: var(--wait-line); }
-.hero-text h2 { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.hero-text h2 button.link { font-size: inherit; font-weight: inherit; color: var(--bad); text-decoration-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+.hero-text h1 { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.hero-text h1 button.link { font-size: inherit; font-weight: inherit; color: var(--bad); text-decoration-color: color-mix(in srgb, var(--bad) 50%, transparent); }
 .hero-name { margin: var(--space-1) 0 0; font-weight: var(--medium); }
 /* An error's cause, its full text folded away */
 .error-text { overflow-wrap: anywhere; }
@@ -1218,6 +1221,9 @@ dialog.create-dialog .run-panel > h3 { display: none; }
 }
 
 /* ---- Workflows and Schemas lists ---- */
+h1:focus, main:focus { outline: none; }
+.skip:not(:focus) { position: absolute; width: var(--line); height: var(--line); min-width: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); }
+.skip:focus { position: fixed; z-index: 100; top: var(--space-3); left: var(--space-3); }
 .sr-only { position: absolute; width: var(--line); height: var(--line); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 input.list-search { flex: 0 1 var(--w-l); min-width: var(--w-s); }
 .workflow-cell .status { margin-left: var(--space-3); vertical-align: baseline; }
@@ -1270,7 +1276,7 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
 .help-nav { position: sticky; top: var(--sticky-top); flex-direction: column; margin-left: calc(-1 * var(--space-4)); }
 .help-page { font-size: var(--text-l); }
 .help-page :is(h2, h3) { scroll-margin-top: var(--sticky-top); }
-.help-page h2 { margin-top: 0; }
+.help-page h1 { margin-top: 0; }
 .help-page .table-scroll, .help-page img { margin: var(--space-5) 0 var(--space-6); }
 .help-page td:first-child code { white-space: nowrap; }
 .help-page li { margin: var(--space-3) 0; }
