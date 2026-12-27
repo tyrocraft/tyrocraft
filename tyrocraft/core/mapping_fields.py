@@ -50,7 +50,8 @@ def field_problems(
 ) -> Tuple[List[str], List[str]]:
     """The fields of ``input_mapping`` that their sources' ``schemas`` (:func:`source_schemas`)
     forbid (errors) or don't declare (warnings). Those that are ``optional`` or have a
-    ``default`` may be missing. One that a human node checks (``auto_reject``) has to be declared."""
+    ``default`` may be missing. So may one that a human node
+    checks (``auto_reject``), but it is compared too: undeclared, it is hardly ever empty."""
     errors: List[str] = []
     warnings: List[str] = []
     for node in definition.get("nodes") or []:
@@ -66,9 +67,10 @@ def field_problems(
         for entry in (node.get("human_config") or {}).get("auto_reject") or []:
             read = read_by(node, entry["if_empty"])
             if read and (found := _undeclared(schemas, read)):
-                errors.append(
+                lacks, forbidden = found
+                (errors if forbidden else warnings).append(
                     f"Human node '{node['node_id']}' auto_reject for '{entry['if_empty']}' reads "
-                    f"'{read}', but {found[0]}"
+                    f"'{read}', but {lacks}"
                 )
     return errors, warnings
 
@@ -85,6 +87,8 @@ def declares(schemas: Dict[str, Any], path: str) -> bool:
         if not all(isinstance(found, dict) for found in inside):
             return False
         current = [option for found in inside for option in _alternatives(found, schema)]
+        if not current:  # only null
+            return False
     return True
 
 

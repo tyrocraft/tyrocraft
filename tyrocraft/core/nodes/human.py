@@ -147,7 +147,9 @@ class HumanNodes(NodeBase):
         """The ``auto_reject`` entry that can answer instead of a person, if any."""
         if not (node.get("human_config") or {}).get("auto_reject"):
             return None
-        schemas, _ = source_schemas(self._definition, self._schema_resolver)
+        schemas: Dict[str, Any] = {}
+        if not self._ancestors:  # what another workflow didn't pass on may have failed there
+            schemas, _ = source_schemas(self._definition, self._schema_resolver)
         entry = matching_entry(node, context, schemas)
         if entry is None:
             return None

@@ -32,24 +32,27 @@ def rejects(choice: Record) -> bool:
 def is_empty(shown: Any, field: str, node: Record, schemas: Dict[str, Any]) -> bool:
     """Whether a field of what people are shown at the node (``request.receipt``) is empty for
     sure: null, blank or without content; or missing, although ``schemas``
-    (:func:`~tyrocraft.core.mapping_fields.source_schemas`) have it there."""
+    (:func:`~tyrocraft.core.mapping_fields.source_schemas`) have it there. Without schemas,
+    a missing field is never empty."""
     if not isinstance(shown, dict):
         return False
     path = read_by(node, field)
-    from_input = path is not None and path.split(".")[0] == "workflow_input"
+    declared = path is not None and declares(schemas, path)
     first, *inner = field.split(".")
     entry = (node.get("input_mapping") or {}).get(first) or {}
-    if not from_input:
-        # A step that failed and was skipped leaves nothing, {} or the default
-        given = shown.get(first)
-        if given is None or given == {} or ("default" in entry and given == entry["default"]):
+    given = shown.get(first)
+    if given is None or given == {} or ("default" in entry and given == entry["default"]):
+        # Nothing came from the source. A step may have failed and been skipped, so only the
+        # workflow's input says that there is nothing
+        from_input = path is not None and path.split(".")[0] == "workflow_input"
+        if not from_input or not declared:
             return False
     value: Any = shown
     for name in (first, *inner):
         if isinstance(value, dict) and name in value:
             value = value[name]
         elif value is None or isinstance(value, dict):
-            return path is not None and declares(schemas, path)
+            return declared
         else:
             return False  # not the object it should be
     return _blank(value)

@@ -9,6 +9,7 @@ import pytest
 
 from tyrocraft.core import EscalationStore, WorkflowEngine, WorkflowStatusLogger
 from tyrocraft.core.auto_reject import is_empty
+from tyrocraft.core.mapping_fields import field_problems
 from tyrocraft.core.workflow_validator import WorkflowValidator
 from tyrocraft.dry_run import DryRunClient
 from tyrocraft.tests.test_rejection_reasons import (
@@ -179,6 +180,33 @@ class TestEngine:
         assert people.run(definition).success
         assert [e.checked_field for e in people.asked] == [None]
 
+    @pytest.mark.parametrize("receipt, asked", [(None, 1), ("", 0)])
+    def test_in_a_workflow_that_another_runs(
+        self, people: People, tmp_path: Any, receipt: Optional[str], asked: int
+    ) -> None:
+        """What the other one didn't pass on may have failed there."""
+        (tmp_path / "child.json").write_text(json.dumps(_rejecting()), encoding="utf-8")
+        people.engine = WorkflowEngine(
+            status_logger=people.status, escalations=people.escalations, workflows_dir=tmp_path
+        )
+        parent = _workflow()
+        parent["workflow_id"] = "parent"
+        parent["nodes"] = [
+            {
+                "node_id": "kid",
+                "node_type": "workflow",
+                "name": "Kid",
+                "dependencies": [],
+                "input_mapping": {
+                    "amount": {"from": "workflow_input.amount"},
+                    "receipt": {"from": "workflow_input.receipt", "optional": True},
+                },
+                "workflow_config": {"workflow": "child.json"},
+            }
+        ]
+        assert people.run(parent, receipt).success is bool(asked)
+        assert len(people.asked) == asked
+
     def test_a_retry_around_it_does_not_overrule_a_person(
         self, people: People, monkeypatch: Any
     ) -> None:
@@ -247,6 +275,7 @@ FORM = {
         "amount": {},
         "receipt": {},
         "details": {"type": "object", "properties": {"receipt": {}}},
+        "nothing": {"anyOf": [{"type": "null"}]},
         "either": {"anyOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]},
     },
 }
@@ -261,6 +290,11 @@ INPUT = _node(
     receipt={"from": "$.workflow_input.receipt", "optional": True},
     wrong={"from": "workflow_input.reciept", "optional": True},
     fixed={"value": "No. ${workflow_input.receipt}"},
+    blank={"from": "workflow_input.receipt", "default": ""},
+    filled={"from": "workflow_input.receipt", "default": "-"},
+    misspelled={"from": "workflow_input.reciept", "default": ""},
+    parts={"from": "workflow_input.details", "default": {"receipt": ""}},
+    moved={"from": "workflow_input.detail", "default": {"receipt": ""}},
 )
 STEP = _node(
     request={"from": "read.output", "optional": True},
@@ -287,6 +321,13 @@ STEP = _node(
         (INPUT, {"request": {"amount": 1}}, "request.details.receipt", True),
         (INPUT, {}, "receipt", True),
         (STEP, {"request": {"amount": 1}}, "request.receipt", True),
+        # Only the default
+        (INPUT, {"blank": ""}, "blank", True),
+        (INPUT, {"filled": "-"}, "filled", False),
+        (INPUT, {"misspelled": ""}, "misspelled", False),
+        (INPUT, {"parts": {"receipt": ""}}, "parts.receipt", True),
+        (INPUT, {"moved": {"receipt": ""}}, "moved.receipt", False),
+        (INPUT, {"request": {"nothing": None}}, "request.nothing.at_all", False),
         # Missing, but maybe misspelled, elsewhere, or not always there
         (INPUT, {"request": {"amount": 1}}, "request.recipt", False),
         (INPUT, {}, "wrong", False),
@@ -346,11 +387,14 @@ class TestValidation:
     def test_a_field_elsewhere_or_misspelled(
         self, people: People, field: str, error: Optional[str]
     ) -> None:
-        """The run is refused, and if it isn't checked before, a person is asked."""
-        definition = _rejecting({**ENTRY, "if_empty": field})
-        problems = people.engine.preflight(definition, {"amount": 5})
-        assert (error in problems[0]) if error else problems == []
+        """There is a warning, and a person is asked."""
+        definition = copy.deepcopy(_rejecting({**ENTRY, "if_empty": field}))
+        schemas = {"workflow_input": definition["workflow_input"]["schema"]["inline"]}
+        errors, warnings = field_problems(definition, schemas)
+        assert errors == [] and (error in warnings[0] if error else warnings == [])
         assert people.run(definition, None).success is bool(error)
+        schemas["workflow_input"]["additionalProperties"] = False
+        assert len(people.engine.preflight(definition, {"amount": 5})) == bool(error)
 
     def test_the_share_is_required(self) -> None:
         entry = {k: v for k, v in ENTRY.items() if k != "check_share"}
