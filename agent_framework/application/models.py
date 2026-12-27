@@ -985,6 +985,9 @@ class RunList(Model):
     runs: List[ListedRun]
     workflow_ids: List[str] = Field(description="The workflow IDs of all runs (for filters)")
     overview: Optional[RunsOverview] = Field(None, description="Only with ``overview=true``")
+    total: Optional[int] = Field(
+        None, description="How many runs match, with ``limit``, whatever part of them is listed"
+    )
 
 
 class BuildRecord(Record):

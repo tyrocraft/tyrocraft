@@ -103,7 +103,7 @@ function group(label, ...buttons) {
   return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
 }
 
-function badge(status, label = status) {
+function badge(status, label = window.studioLib.word(status)) {
   return el("span", { class: `status ${status}` }, label || "unknown");
 }
 
@@ -637,6 +637,23 @@ function lessonsPanel(node, lessons) {
       : el("p", { class: "muted" }, "Nothing: no output was rejected."));
 }
 
+// What a succeeded run returned, first on its page; a build's and a chat's result has its own place
+const LONG_RESULT = 1500; // characters of JSON from which it opens folded
+function resultCard(run, output) {
+  if (run.status !== "succeeded" || run.build || (run.escalations || []).some((e) => e.presentation === "chat")) return null;
+  if (!output) return null; // not recorded: the tab says how to
+  const dry = window.studioLib.isDryRun(run);
+  const long = JSON.stringify(output.data ?? output.preview ?? "").length > LONG_RESULT;
+  const panel = payloadPanel(output, dry ? "Result (placeholder of a dry run)" : "Result", "run:result", `${run.run_id}_output`, run.output_schema);
+  const folded = long && treeState.get("run:result:open") !== true;
+  const card = el("section", { class: folded ? "result-card folded" : "result-card" }, panel,
+    long ? el("button", { type: "button", class: "link", "aria-expanded": String(!folded), onclick: () => {
+      treeState.set("run:result:open", folded);
+      card.replaceWith(resultCard(run, output));
+    } }, folded ? "Show all" : "Show less") : null);
+  return card;
+}
+
 // Input on the left, output on the right, with their schemas; name: the downloads' file name stem
 function payloadPair(input, output, key, name, schemas, titles = ["Input", "Output"]) {
   return el("div", { class: "payload-pair" }, payloadPanels(input, output, key, name, schemas, titles));
@@ -898,9 +915,16 @@ const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiti
 function renderList(data, params) {
   const lib = window.studioLib;
   const go = () => { location.hash = `#/?${params}`; };
+  setTimeout(() => {
+    if (searchFocus === null) return;
+    const box = document.querySelector(".run-search");
+    box?.focus();
+    box?.setSelectionRange(searchFocus, searchFocus);
+    searchFocus = null;
+  });
   const hideDry = params.get("hide_dry") === "1";
   const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
-  const runs = lib.filterRuns(data.runs, group, hideDry);
+  const runs = data.runs; // filtered by the server
   // Over all runs, whatever part of them is listed (Settings → Runs per page)
   const byStatus = hideDry ? data.overview.real_counts : data.overview.counts;
   const counts = lib.statusCounts(byStatus);
@@ -934,7 +958,21 @@ function renderList(data, params) {
 
   const rows = runs.map((run) => runRow(run, longest));
 
-  const filtered = group !== "all" || hideDry || params.get("workflow_id");
+  const filtered = group !== "all" || hideDry || ["workflow_id", "q", "days"].some((name) => params.get(name));
+  // Sent once typing pauses; the redraw keeps the text and the focus
+  const search = el("input", { type: "search", class: "run-search", placeholder: "Run ID, workflow or error", "aria-label": "Search runs" });
+  search.value = params.get("q") || "";
+  search.addEventListener("input", () => {
+    clearTimeout(searching);
+    searching = setTimeout(() => {
+      if (search.value.trim()) params.set("q", search.value.trim()); else params.delete("q");
+      searchFocus = search.selectionStart;
+      go();
+    }, 300);
+  });
+  const period = choice(params.get("days") || "", [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]],
+    (value) => { if (value) params.set("days", value); else params.delete("days"); go(); });
+  period.setAttribute("aria-label", "Started");
   show(
     pageHead("Runs", "Everything your workflows did, newest first.",
       linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
@@ -955,18 +993,21 @@ function renderList(data, params) {
           ...(hideDry ? { checked: "" } : {}),
           onchange: (event) => { if (event.target.checked) params.set("hide_dry", "1"); else params.delete("hide_dry"); go(); },
         }), "Hide dry runs"),
-      workflowSelect),
-    data.runs.length < data.overview.counts.all
-      ? el("p", { class: "muted list-cut" }, `The newest ${data.runs.length} of ${data.overview.counts.all} runs are listed (`,
-        el("a", { href: "#/settings" }, "Runs per page"), ").")
-      : null,
+      search, period, workflowSelect),
     rows.length
-      ? runTable(rows)
+      ? [runTable(rows), rows.length < data.total
+        ? el("p", { class: "list-more" }, el("span", { class: "muted" }, `The newest ${rows.length} of ${data.total}. `),
+          el("button", { type: "button", onclick: () => { params.set("show", String(rows.length + pageSize())); go(); } }, "Load more"))
+        : null]
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
             el("a", { href: "#/create?start" }, "create a workflow"), "."]));
 }
+
+let searching = null; // the pause after typing into the search of the run list
+let searchFocus = null; // where the cursor was in it, to put it back after the redraw
+const pageSize = () => prefs().runsLimit || 50;
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
 // GET api/analytics/workflows/{id}). Rates are null below the minimum sample: shown as "–".
@@ -1373,6 +1414,7 @@ async function renderRun(run) {
           : null)),
     actions.details,
     answerPanel(run),
+    resultCard(run, payloads["run:output"]),
     buildPanel(run),
     el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
       tile("Duration", duration(run.duration_ms) || "–", {
@@ -3497,6 +3539,29 @@ function finishedItems(runs) {
   ];
 }
 
+// The Inbox last seen: after an answer, the next request comes from there
+let inboxShown = { filter: "open", severity: "" };
+
+// When a request decides itself soon, and how
+function deadline(e) {
+  const soon = window.studioLib.requestDeadline(e);
+  return soon ? el("div", { class: soon.urgent ? "error small" : "small deadline" }, soon.text) : null;
+}
+
+// After an answer: the way to the next open request, or back to the Inbox
+function nextRequest(e) {
+  const place = el("p", { class: "next-request" });
+  const { filter, severity } = inboxShown;
+  const query = INBOX_FILTERS[filter === "resolved" ? "open" : filter].query();
+  fetchJson(`api/escalations?${new URLSearchParams(query)}`).then(({ escalations }) => {
+    const left = escalations.filter((other) => other.escalation_id !== e.escalation_id && (!severity || other.severity === severity));
+    fill(place, left.length
+      ? linkButton(`#/escalations/${encodeURIComponent(left[0].escalation_id)}`, `Next request (${left.length} left)`, { primary: true, iconName: "arrow" })
+      : ["No more open requests. ", el("a", { href: "#/inbox" }, "Back to the Inbox")]);
+  }, () => fill(place, el("a", { href: "#/inbox" }, "Back to the Inbox")));
+  return place;
+}
+
 async function renderInbox(data, filter, severity) {
   const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
   const [recommended, proposed] = await Promise.all([recommendationItems(filter), waitingLessons(filter)]);
@@ -3510,7 +3575,10 @@ async function renderInbox(data, filter, severity) {
     SEVERITIES.map((level) =>
       el("a", { href: address(filter, level === severity ? "" : level), class: level === severity ? "chip on" : "chip",
         ...(level === severity ? { "aria-current": "true", title: "Show all severities" } : {}) }, `${level[0].toUpperCase()}${level.slice(1)}`)));
+  const lib = window.studioLib;
+  const line = (e) => lib.requestLine(e);
   const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
+  inboxShown = { filter, severity };
   const rows = data.escalations.filter((e) => !severity || e.severity === severity).map((e) =>
     el("tr", {
       class: "clickable",
@@ -3518,11 +3586,13 @@ async function renderInbox(data, filter, severity) {
       onclick: () => open(e),
       onkeydown: (event) => { if (event.key === "Enter") open(e); },
     },
-    el("td", {}, e.title, el("div", { class: "muted" }, e.kind.replace("_", " "))),
+    el("td", {}, e.title,
+      line(e) ? el("div", { class: "request-line" }, line(e)) : null,
+      el("div", { class: "muted" }, lib.requestKind(e.kind))),
     el("td", {}, badge(`severity-${e.severity}`, e.severity)),
     el("td", {}, e.workflow_id ?? "", el("div", { class: "muted" }, e.node_id ?? "")),
     el("td", {}, badge(e.status)),
-    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
+    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? [waited(e.created_at), deadline(e)] : time(e.resolution?.resolved_at)),
     el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
   const name = responder();
   // Empty states say what would show up here, and how to get there
@@ -3542,7 +3612,7 @@ async function renderInbox(data, filter, severity) {
     finished,
     recommended,
     proposed,
-    finished || recommended || proposed ? el("h3", {}, "Escalations") : null,
+    finished || recommended || proposed ? el("h3", {}, "Requests") : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1.5, 0.5, 1], 3),
@@ -3859,13 +3929,14 @@ function renderEscalation(e) {
               ? valueView(e.resolution.response, `resolution:${e.escalation_id}`,
                 e.actions.find((action) => action.id === e.resolution.action)?.response_schema)
               : null]
-          : el("p", { class: "muted" }, `This request was ${e.status}.`))),
+          : el("p", { class: "muted" }, `This request was ${window.studioLib.word(e.status)}.`)),
+        active ? null : nextRequest(e)),
       el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "About this escalation" },
         el("dl", { class: "panel-facts" }, [
           ["Status", badge(e.status)],
           ["Severity", badge(`severity-${e.severity}`, e.severity)],
           active ? ["Waiting", waited(e.created_at)] : null,
-          ["Kind", e.kind.replace("_", " ")],
+          ["Kind", window.studioLib.requestKind(e.kind)],
           ["Workflow", e.workflow_file
             ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
           ["Step", e.node_id],
@@ -3874,7 +3945,7 @@ function renderEscalation(e) {
             : e.run_id, "wide"],
           ["Created", time(e.created_at), "wide"],
           active ? null : ["Resolved", time(e.resolution?.resolved_at), "wide"],
-          active && e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`, "wide"] : null,
+          active && e.timeout_at ? ["Times out", [`${time(e.timeout_at)} (then: ${e.on_timeout})`, deadline(e)], "wide"] : null,
           ["Claimed by", e.claimed_by, "wide"],
         ].filter((fact) => fact?.[1]).map(([term, value, wide]) => el("div", { class: wide || "" }, el("dt", {}, term), el("dd", {}, value)))),
         claim))),
@@ -4340,8 +4411,14 @@ async function route() {
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const query = new URLSearchParams({ route: "true", overview: "true" });
-    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
-    if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
+    const statuses = window.studioLib.STATUS_GROUPS[params.get("status")];
+    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id"));
+    if (statuses) query.set("status", statuses.join(","));
+    if (params.get("hide_dry") === "1") query.set("dry_runs", "false");
+    if (params.get("q")) query.set("search", params.get("q"));
+    // Whole hours, so that the address stays the same between refreshes
+    if (Number(params.get("days"))) query.set("since", new Date(Math.floor(Date.now() / 3600e3 - params.get("days") * 24) * 3600e3).toISOString());
+    query.set("limit", Math.max(pageSize(), Number(params.get("show")) || 0));
     page = {
       url: `api/runs?${query}`,
       events: "api/events",

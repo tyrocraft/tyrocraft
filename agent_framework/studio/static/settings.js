@@ -5,7 +5,7 @@
 
 const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 const PREFS_KEY = "workflow-studio.prefs";
-const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG", logsLevel: "" };
+const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 50, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG", logsLevel: "" };
 
 function prefs() {
   try {
@@ -78,7 +78,7 @@ function preferencesSection() {
       choice(p.refreshSeconds, [[2, "2 s"], [5, "5 s"], [10, "10 s"], [30, "30 s"], [60, "1 min"]],
         (v) => setPref("refreshSeconds", Number(v)))),
     settingRow("Runs per page",
-      choice(p.runsLimit, [[25, "25"], [50, "50"], [100, "100"], [0, "All"]], (v) => setPref("runsLimit", Number(v)))),
+      choice(p.runsLimit, [[25, "25"], [50, "50"], [100, "100"], [200, "200"]], (v) => setPref("runsLimit", Number(v)))),
     settingRow("Inbox opens on",
       choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
         (v) => setPref("inboxFilter", v))),

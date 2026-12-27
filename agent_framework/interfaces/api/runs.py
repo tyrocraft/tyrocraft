@@ -38,11 +38,16 @@ async def list_runs(
     route: bool = False,
     finished_after: Optional[str] = None,
     overview: bool = False,
+    search: Optional[str] = None,
+    since: Optional[str] = None,
+    dry_runs: bool = True,
 ) -> RunList:
     """Runs, most recent first, and the workflow IDs of all runs (for filters);
     ``route``: each run with the nodes it ran, as its graph shows them; ``finished_after``:
     only runs that ended after this time (UTC, ISO 8601); ``overview``: with the numbers of
-    runs by status and the figures of the last day, over all runs."""
+    runs by status and the figures of the last day, over all runs; ``search``: words in the
+    ID, workflow or error; ``since``: started after this time; ``status``: also several with
+    commas, and ``rejected``."""
     return await run_in_threadpool(
         runs_uc.list_runs,
         ctx,
@@ -52,6 +57,9 @@ async def list_runs(
         route=route,
         finished_after=finished_after or None,
         overview=overview,
+        search=search or None,
+        since=since or None,
+        dry_runs=dry_runs,
     )
 
 

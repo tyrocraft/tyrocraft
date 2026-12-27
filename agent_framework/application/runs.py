@@ -362,15 +362,36 @@ def list_runs(
     route: bool = False,
     finished_after: Optional[str] = None,
     overview: bool = False,
+    search: Optional[str] = None,
+    since: Optional[str] = None,
+    dry_runs: bool = True,
 ) -> RunList:
     """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``);
     ``route``: each with the nodes it ran, as its graph shows them; ``finished_after``: only
     those that ended after this time (UTC, ISO 8601); ``overview``: figures over all runs of
-    the workflow or of all workflows, whatever is listed."""
+    the workflow or of all workflows, whatever is listed.
+
+    ``status``: one or several with commas; ``rejected`` are the failed runs that a person
+    rejected, and ``failed`` then the others. ``search``: words that all occur in the run's ID,
+    workflow or error; ``since``: only runs started after this time; ``dry_runs`` False: only
+    real ones. With ``limit``, ``total`` says how many match."""
     with ctx.status() as status_logger:
-        runs = status_logger.query(
-            workflow_id=workflow_id, status=status, limit=limit, finished_after=finished_after
-        )
+        if search or since or not dry_runs or "," in (status or "") or status == "rejected":
+            matching = _matching(
+                status_logger, workflow_id, status, finished_after, since, dry_runs
+            )
+            words = (search or "").lower().split()
+            matching = [run for run in matching if all(w in _searched(run) for w in words)]
+            runs, total = matching[:limit], len(matching)
+        else:
+            runs = status_logger.query(
+                workflow_id=workflow_id, status=status, limit=limit, finished_after=finished_after
+            )
+            of = {"workflow_id": workflow_id, "status": status}
+            query: Record = {key: value for key, value in of.items() if value is not None}
+            if finished_after is not None:
+                query["finished_at"] = {"$gt": finished_after}
+            total = status_logger.store.count(status_logger.runs_collection, query) if limit else 0
         store = status_logger.store
         workflow_ids = store.distinct(status_logger.runs_collection, "workflow_id")
         routes = _routes(status_logger, [run.run_id for run in runs]) if route else {}
@@ -381,8 +402,39 @@ def list_runs(
         )
         for run in runs
     ]
-    more = {"overview": figures} if figures else {}
+    more: Record = {"overview": figures} if figures else {}
+    if limit:
+        more["total"] = total
     return RunList(runs=listed, workflow_ids=workflow_ids, **more)
+
+
+def _matching(
+    status: WorkflowStatusLogger,
+    workflow_id: Optional[str],
+    wanted: Optional[str],
+    finished_after: Optional[str],
+    since: Optional[str],
+    dry_runs: bool,
+) -> List[RunSummary]:
+    statuses = [s for s in (wanted or "").split(",") if s]
+    stored = {FAILED if s == "rejected" else s for s in statuses}
+    runs = status.query(
+        workflow_id=workflow_id,
+        status=next(iter(stored)) if len(stored) == 1 else None,
+        since=since,
+        finished_after=finished_after,
+    )
+    return [
+        run
+        for run in runs
+        if (not statuses or ("rejected" if run.rejected else run.status) in statuses)
+        and (dry_runs or not run.dry_run)
+    ]
+
+
+def _searched(run: RunSummary) -> str:
+    found = (run.run_id, run.workflow_id, run.workflow_name, run.error)
+    return " ".join(str(text) for text in found if text).lower()
 
 
 def _overview(status: WorkflowStatusLogger, workflow_id: Optional[str]) -> RunsOverview:
