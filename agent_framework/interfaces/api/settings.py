@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from ...application import assets as assets_uc
 from ...application import settings as settings_uc
 from ...application.context import AppContext
-from ...application.errors import Conflict
+from ...application.errors import Conflict, Forbidden
 from ...application.models import (
     AssetsCopied,
     Browse,
@@ -101,6 +101,12 @@ def _for_caller(view: SettingsView, request: Request) -> SettingsView:
     return view.model_copy(update={"locked": [*settings_uc.FILE_ONLY, *network]})
 
 
+def _writes_files(request: Request) -> None:
+    """403 for a request over the network: it could write files, an ``mcp.json`` too, anywhere."""
+    if not is_local(request):
+        raise Forbidden("Files can only be copied on the machine the Studio runs on")
+
+
 async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -> M:
     """The JSON body as ``model``; 409 without a settings file (checked first)."""
     if ctx.settings_path is None:
@@ -112,6 +118,7 @@ async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -
 async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
     """Copy the latest assets between the store and folders, for the Settings page."""
     copy = await _settings_request(request, ctx, CopyAssetsRequest)
+    _writes_files(request)
     return await run_in_threadpool(
         lambda: assets_uc.copy_assets(
             ctx,
@@ -130,6 +137,7 @@ async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
 async def copy_store(request: Request, ctx: Ctx) -> StoreCopied:
     """Copy everything in the status store to an empty or new store."""
     copy = await _settings_request(request, ctx, CopyStoreRequest)
+    _writes_files(request)
     return await run_in_threadpool(
         lambda: assets_uc.copy_store(ctx, copy.target, dry_run=copy.dry_run)
     )

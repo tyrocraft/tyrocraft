@@ -200,7 +200,7 @@ Origin = Literal["process", "local", "network"]
 
 #: Settings that can't be changed by a request, and those only by one from this machine
 FILE_ONLY = ("api_key_env",)
-LOCAL_ONLY = ("mcp", "unattended_tools")
+LOCAL_ONLY = ("mcp", "model_registry", "unattended_tools")  # a registry names servers
 
 
 def _refused(old: StudioSettings, new: StudioSettings, origin: Origin) -> Dict[str, str]:
@@ -231,6 +231,13 @@ def save_settings(
         Conflict: No settings file to save to
         Invalid: The settings can't be used (``errors`` maps each field to why)
     """
+    with ctx.settings_guard:
+        return _save_settings(ctx, document, origin, send_key)
+
+
+def _save_settings(
+    ctx: "AppContext", document: Any, origin: Origin, send_key: bool
+) -> SettingsView:
     check_editable(ctx)
     assert ctx.settings_path is not None
     try:
