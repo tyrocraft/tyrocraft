@@ -10,6 +10,7 @@ from agent_framework.application import schedules as uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Invalid, NotFound
 from agent_framework.application.models import dump
+from agent_framework.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from agent_framework.core.records import Schedule
 from agent_framework.dry_run import DryRunClient
 from agent_framework.runtime.scheduler import ScheduleWaits
@@ -127,7 +128,7 @@ class TestShipped:
         off = uc.update_schedule(ctx, shipped.schedule_id, {"enabled": False})
         assert not off.enabled and off.workflow_id == shipped.workflow_id
         ctx.settings.mcp_server = None
-        ctx.settings.mcp_disabled = ["agent-framework"]
+        ctx.settings.mcp_disabled = [OWN_MCP_SERVER]
         with pytest.raises(ScheduleWaits, match="the MCP server"):
             uc.launch_scheduled(ctx, shipped)
         ctx.settings.mcp_disabled = []

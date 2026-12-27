@@ -49,7 +49,11 @@ from agent_framework.application.errors import (
     Unavailable,
 )
 from agent_framework.application.models import Run, ScheduleList, dump
-from agent_framework.application.project_settings import StudioSettings, save_settings
+from agent_framework.application.project_settings import (
+    OWN_MCP_SERVER,
+    StudioSettings,
+    save_settings,
+)
 from agent_framework.core import PREBUILT_WORKFLOWS_DIR, NodeMemory, WorkflowStatusLogger
 from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.nosql_engine import open_store
@@ -750,8 +754,8 @@ class ClientContract:
 
     def test_list_mcp_servers(self, client: Client) -> None:
         servers = {s.server: s for s in client.list_mcp_servers().servers}
-        assert set(servers) == {"agent-framework", "basic-tools"}
-        assert servers["agent-framework"].error  # no Studio serves it, which hides no other
+        assert set(servers) == {OWN_MCP_SERVER, "basic-tools"}
+        assert servers[OWN_MCP_SERVER].error  # no Studio serves it, which hides no other
         assert "calculate" in {tool.tool for tool in servers["basic-tools"].tools}
 
     def test_list_builder_workflows(self, client: Client) -> None:

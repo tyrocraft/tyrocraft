@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from agent_framework.application import settings as settings_uc  # noqa: E402
 from agent_framework.application.context import MCP_URL_VARIABLE, AppContext  # noqa: E402
 from agent_framework.application.errors import Invalid  # noqa: E402
+from agent_framework.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from agent_framework.core import (  # noqa: E402
     NodeMemory,
     WorkflowEngine,
@@ -85,7 +86,7 @@ def _finished(url: str, run_id: str) -> Dict[str, Any]:
 
 
 def test_a_run_calls_the_studio_it_runs_in(tmp_path: Path, monkeypatch: Any) -> None:
-    workflow = _workflow(_task("ask", [{"server": "agent-framework", "tool": "get_lessons"}]))
+    workflow = _workflow(_task("ask", [{"server": OWN_MCP_SERVER, "tool": "get_lessons"}]))
     (tmp_path / "ask.json").write_text(json.dumps(workflow))
     llm = ScriptedLLM(_message(calls=[("agent-framework__get_lessons", {})]), _answer(answer="1"))
     app = create_app(tmp_path / "s.sqlite", tmp_path, llm_client=llm.client, default_model="m")
@@ -97,7 +98,7 @@ def test_a_run_calls_the_studio_it_runs_in(tmp_path: Path, monkeypatch: Any) -> 
         run = _finished(url, started.json()["run_id"])
     assert run["status"] == "succeeded", run["error"]
     assert [(c["server"], c["tool"], c["status"]) for c in run["tool_calls"]] == [
-        ("agent-framework", "get_lessons", "succeeded")
+        (OWN_MCP_SERVER, "get_lessons", "succeeded")
     ]
     assert "Be brief." in llm.tool_results(1)[0]
 
@@ -131,8 +132,8 @@ class TestConfiguration:
         own.write_text(json.dumps({"mcpServers": {"crm": {"url": "http://crm/mcp"}}}))
         ctx = AppContext.from_settings(tmp_path / "s.json", mcp_servers=own)
         servers = ctx.mcp_config()
-        assert set(servers) == {"agent-framework", "basic-tools", "crm"}
-        bundled = servers["agent-framework"]
+        assert set(servers) == {OWN_MCP_SERVER, "basic-tools", "crm"}
+        bundled = servers[OWN_MCP_SERVER]
         assert not bundled.builder and servers["crm"].builder
         assert bundled.has_side_effects("execute_workflow")
         assert not bundled.has_side_effects("suggest_lesson_change")
@@ -144,9 +145,9 @@ class TestConfiguration:
             ctx.mcp_config()
 
     def test_a_server_of_the_same_name_replaces_it(self, tmp_path: Path) -> None:
-        servers = {"agent-framework": {"url": "http://elsewhere/mcp"}}
+        servers = {OWN_MCP_SERVER: {"url": "http://elsewhere/mcp"}}
         ctx = AppContext.from_settings(tmp_path / "s.json", mcp_servers=servers)
-        assert ctx.mcp_config()["agent-framework"].url == "http://elsewhere/mcp"
+        assert ctx.mcp_config()[OWN_MCP_SERVER].url == "http://elsewhere/mcp"
 
     def test_its_side_effects_are_tools_it_has(self, tmp_path: Path) -> None:
         import asyncio
@@ -156,12 +157,12 @@ class TestConfiguration:
 
         ctx = AppContext.from_settings(tmp_path / "s.json")
         tools = asyncio.run(build_server(AsyncLocalClient(ctx)).list_tools())
-        side_effects = ctx.mcp_config()["agent-framework"].side_effect_tools
+        side_effects = ctx.mcp_config()[OWN_MCP_SERVER].side_effect_tools
         assert side_effects <= {tool.name for tool in tools}
 
     def test_it_is_not_offered_to_the_workflow_builder(self, tmp_path: Path) -> None:
         listed = settings_uc.list_tools(AppContext.from_settings(tmp_path / "s.json"))
-        assert "agent-framework" not in {tool.server for tool in listed.tools}
+        assert OWN_MCP_SERVER not in {tool.server for tool in listed.tools}
         assert listed.error is None  # nor asked: no Studio runs
 
 
@@ -231,7 +232,7 @@ class TestSwitchedOff:
         ctx = self._context(tmp_path, "calc/add", "basic-tools")
         listed = settings_uc.list_mcp_servers(ctx)
         servers = {s.server: s for s in listed.servers}
-        assert set(servers) == {"agent-framework", "basic-tools", "calc", "bad"}
+        assert set(servers) == {OWN_MCP_SERVER, "basic-tools", "calc", "bad"}
         assert servers["bad"].enabled and "bad" in str(servers["bad"].error)
         assert (servers["basic-tools"].enabled, servers["basic-tools"].tools) == (False, [])
         assert servers["basic-tools"].error is None

@@ -24,6 +24,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from agent_framework.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
@@ -2202,7 +2203,7 @@ def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> N
         )
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
-    assert out["servers"] == ["agent-framework", "basic-tools", "broken"]
+    assert out["servers"] == [OWN_MCP_SERVER, "basic-tools", "broken"]
     assert "Cannot connect to MCP server 'broken'" in out["broken"]
     assert out["summary"] == "7 of 8 tools on"
     assert out["saved"] == ["gone", "basic-tools/convert_units", "broken"]
