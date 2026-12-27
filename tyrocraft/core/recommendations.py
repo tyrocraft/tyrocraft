@@ -20,12 +20,17 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   reads, or a ``for_each`` loop ran several iterations, or a ``sequential`` group its
   members, at the same time, also inside other nodes. The estimate is an upper limit, from
   the nodes' median durations (:func:`~tyrocraft.core.analytics.node_durations`).
+- ``limit`` (only with the ``definition``): a condition asks a person beyond a limit, and
+  people nearly always approve up to another one: move it there. Or they don't approve too
+  many of the random checks since then: move it back
+  (:mod:`~tyrocraft.core.decision_limits`).
 
 A comparison needs ``min_executions`` on both sides. ``delta`` and
 ``min_executions`` are the trend thresholds of
 :func:`~tyrocraft.core.analytics.workflow_analytics`. Each recommendation
-has a stable ``id``, its ``evidence``, the ``value`` it rests on (a rate
-difference, an error's share, or the share of the run time to gain) and, where the change is clear, an
+has a stable ``id``, its ``evidence`` (with the thresholds it met, in words, as ``needs``), the ``value`` it rests on (a rate
+difference, an error's share, the share of the run time to gain, or how far a limit
+moves, as a share of it) and, where the change is clear, an
 ``action``: ``changes`` to a copy of the workflow definition (``path`` from the
 definition or, with ``node_id``, from that node; ``value`` to set, or ``scale``
 to multiply a number by).
@@ -69,6 +74,12 @@ from .analytics import (
     node_durations,
 )
 from .assets import content_hash
+from .decision_limits import (
+    DEFAULT_CHECK_SHARE,
+    DEFAULT_LIMIT_CASES,
+    DEFAULT_LIMIT_SHARE,
+    limit_findings,
+)
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, Recommendation, RecommendationItem
@@ -742,10 +753,17 @@ def recommendations(
     error_share: float = DEFAULT_ERROR_SHARE,
     since: str = "",
     definition: Optional[Dict[str, Any]] = None,
+    limit_cases: int = DEFAULT_LIMIT_CASES,
+    limit_share: float = DEFAULT_LIMIT_SHARE,
+    check_share: float = DEFAULT_CHECK_SHARE,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
-    or those of them started ``since`` a time. ``speed`` needs the workflow's
-    ``definition``."""
+    or those of them started ``since`` a time. ``speed`` and ``limit`` need the workflow's
+    ``definition``.
+
+    ``limit`` looks at the last ``last`` decisions at each human node instead: a new limit
+    needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
+    ``check_share`` of the cases it exempts to a person."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -777,7 +795,31 @@ def recommendations(
         )
     if definition is not None:
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
+        moved = limit_findings(
+            status.store,
+            {**definition, "workflow_id": workflow_id},
+            last,
+            since,
+            limit_cases,
+            limit_share,
+            check_share,
+        )
+        found += [_rec(**finding) for finding in moved]
+    compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
+    needs = {
+        "lessons": f"{compared}, by more than chance",
+        "error": f"{min_executions} executions with the error and {error_share * 100:g}% of all",
+        "speed": f"{min_executions} executions of each step, and {delta * 100:g}% and "
+        f"{_seconds(MIN_GAIN_MS)} of the run time to gain",
+    }
+    for recommendation in found:  # the thresholds it met, in words
+        kind, evidence = recommendation["kind"], recommendation["evidence"]
+        evidence.setdefault("needs", needs.get(kind, compared))
     return found
+
+
+def _points(delta: float) -> str:
+    return f"{delta * 100:g} percentage points"
 
 
 def _first_seen_segments(executions: List[Record], dimension: str) -> List[Record]:

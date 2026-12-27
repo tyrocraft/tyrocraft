@@ -199,6 +199,7 @@ class Escalation(Record):
     claimed_at: Optional[str] = None
     resolution: Optional[Resolution] = None
     presentation: Optional[str] = Field(None, description="How a run page asks (on a run)")
+    control: bool = Field(False, description="Asked only as a random check of a condition's limit")
 
 
 class EscalationEvent(Record):

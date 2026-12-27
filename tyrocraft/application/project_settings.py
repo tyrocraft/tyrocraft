@@ -15,9 +15,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 from .. import __version__
+from ..core.analytics import DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
+from ..core.decision_limits import DEFAULT_CHECK_SHARE, DEFAULT_LIMIT_CASES, DEFAULT_LIMIT_SHARE
+from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
 from ..core.nosql_engine import resolve_store, store_problem
+from ..core.recommendations import DEFAULT_ERROR_SHARE
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -39,6 +43,10 @@ INT_SETTINGS = {
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
+    "recommendation_error_share": 100,  # percent
+    "recommendation_limit_cases": None,
+    "recommendation_limit_share": 100,  # percent
+    "recommendation_check_share": 100,  # percent
     "hold_back_decisions": None,
     "hold_back_below": 100,  # percent
     "event_retention_days": None,
@@ -186,29 +194,62 @@ class StudioSettings:
             "default_text": "50",
         },
     )
+    # Thresholds of trends and recommendations. The names of the ``recommendation_`` settings
+    # are those of the options of ``core.recommendations.recommendations``
     degradation_delta: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Analytics: how much a rate must move between the newest 10 runs and the rest to be a trend, in percentage points",
-            "default_text": "10",
+            "help": "Trends and [recommendations](analytics.md#thresholds): how much a rate must differ, in percentage points: between the newest 10 runs and the rest for a trend, between two groups of executions for a recommendation",
+            "default_text": f"{DEFAULT_DELTA * 100:.0f}",
         },
     )
     degradation_min_executions: Optional[int] = field(
         default=None,
-        metadata={"help": "Analytics: how many executions a trend needs", "default_text": "10"},
+        metadata={
+            "help": "Trends and recommendations: how many executions each side of such a comparison needs",
+            "default_text": f"{DEFAULT_MIN_EXECUTIONS}",
+        },
+    )
+    recommendation_error_share: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from validation errors: the percentage of a node's executions that must get the same error",
+            "default_text": f"{DEFAULT_ERROR_SHARE * 100:.0f}",
+        },
+    )
+    recommendation_limit_cases: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs",
+            "default_text": f"{DEFAULT_LIMIT_CASES}",
+        },
+    )
+    recommendation_limit_share: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions: the percentage of these decisions that must be approvals",
+            "default_text": f"{DEFAULT_LIMIT_SHARE * 100:.0f}",
+        },
+    )
+    recommendation_check_share: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions: the percentage of the cases a new limit exempts that still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
+            "default_text": f"{DEFAULT_CHECK_SHARE * 100:.0f}",
+        },
     )
     hold_back_decisions: Optional[int] = field(
         default=None,
         metadata={
             "help": "The Inbox [holds back](analytics.md#recommendations) suggestions that people keep declining: it looks at the last N decisions on a source's suggestions of one kind in the workflow",
-            "default_text": "10",
+            "default_text": f"{HOLD_BACK_DECISIONS}",
         },
     )
     hold_back_below: Optional[int] = field(
         default=None,
         metadata={
             "help": "It holds them back when less than this percentage of those decisions accepted",
-            "default_text": "10",
+            "default_text": f"{HOLD_BACK_BELOW * 100:.0f}",
         },
     )
     event_retention_days: Optional[int] = field(

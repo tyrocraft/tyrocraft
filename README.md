@@ -15,7 +15,7 @@ Tyrocraft runs workflows of language models, tools, rules and people on-premise,
 
 ## Key Features
 
-- **Learning from Experience**: With [agent memory](docs/guide/running-workflows.md#agent-memory), steps that call a model learn from their validation errors. If a workflow opts in, people's reasons and corrections are proposed as lessons too, and used once approved. A control group shows whether lessons help. Steps without a model don't learn yet
+- **Learning from Experience**: With [agent memory](docs/guide/running-workflows.md#agent-memory), steps that call a model learn from their validation errors. If a workflow opts in, people's reasons and corrections are proposed as lessons too, and used once approved. A control group shows whether lessons help. People's decisions teach workflows without a model too: they [suggest new limits](docs/guide/analytics.md#decision-limits) for the conditions that ask a person
 - **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
 <!-- BEGIN GENERATED: schema-enums -->
 - **4 Execution Strategies**: `sequential`, `parallel`, `dag`, `single_task`

@@ -211,6 +211,7 @@ class EscalationStore:
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
         calls: Iterable[Dict[str, Any]] = (),
+        control: bool = False,
     ) -> Escalation:
         """Open an escalation.
 
@@ -228,6 +229,7 @@ class EscalationStore:
             calls: The tool calls that actions approve (their ``approves``), shown to
                 the person: ``{node_id, server, tool, arguments}`` each, redacted like
                 ``context``; ``arguments`` None: not known yet (see :meth:`use_approval`)
+            control: Asked only as a random check of a condition's limit
         Raises:
             ValueError: If the actions are empty or not unique, ``on_timeout``
                 names no action, or a timeout has no ``on_timeout``
@@ -273,6 +275,7 @@ class EscalationStore:
             "claimed_by": None,
             "claimed_at": None,
             "resolution": None,
+            **({"control": True} if control else {}),
         }
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)

@@ -390,9 +390,19 @@ class AppContext:
         return {k: v for k, v in options.items() if v is not None}
 
     def recommendation_options(self) -> Dict[str, Any]:
-        """The trend thresholds as options of recommendations (unset: their defaults)."""
+        """The thresholds as options of recommendations (unset: their defaults)."""
         options = self.analytics_options()
         options.pop("last", None)  # recommendations look at 200 runs, not the baseline's
+        settings = self.settings
+        if settings.recommendation_limit_cases is not None:
+            options["limit_cases"] = settings.recommendation_limit_cases
+        for option, percent in (
+            ("error_share", settings.recommendation_error_share),
+            ("limit_share", settings.recommendation_limit_share),
+            ("check_share", settings.recommendation_check_share),
+        ):
+            if percent is not None:
+                options[option] = percent / 100
         return options
 
     def hold_back_options(self) -> Dict[str, Any]:

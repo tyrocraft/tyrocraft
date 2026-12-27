@@ -34,6 +34,10 @@ for escalation in escalations.query(status="open"):
 - **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
 - **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](stores.md)). Processes sharing a TinyDB file check separately, so with TinyDB let one process answer if two people might answer at the same instant.
 
+## Asking less often
+
+When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a wrong limit is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_limits` switches the suggestions off for a node, or on for one that approves tool calls.
+
 ## When a node fails
 
 With the error handling strategy `escalate` and `"wait_for_human": true`, a node whose retries are used up waits for a person instead of failing (the `escalation_handler`, if any, is still called first, e.g. to notify someone):

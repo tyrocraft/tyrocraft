@@ -354,6 +354,25 @@
         "if_false": {
           "type": "string",
           "description": "Node ID to execute if condition is false"
+        },
+        "control": {
+          "type": "object",
+          "description": "Random checks after the limit of the condition was changed so that fewer cases go to a person: a share of the cases that would go to a person by this condition, but don't by the one above, still go there. One of the branches must be a human node.",
+          "required": ["condition", "share"],
+          "properties": {
+            "condition": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The condition before the change"
+            },
+            "share": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Share of these cases that still go to a person, picked at random (0: none)"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -609,6 +628,10 @@
           "description": "Take on_timeout after waiting this long (needs on_timeout)"
         },
         "on_timeout": { "type": "string", "description": "The id of the action taken when timeout_seconds passes" },
+        "suggest_limits": {
+          "type": "boolean",
+          "description": "Whether recommendations may suggest to ask this node less often, when a condition with a limit leads to it and people nearly always take the first action. Unset: yes, unless an action approves tool calls."
+        },
         "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/human_action" } }
       },
       "additionalProperties": false

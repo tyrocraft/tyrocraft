@@ -93,6 +93,20 @@ _finished_members: ContextVar[Optional[Dict[str, "NodeExecutionResult"]]] = Cont
     "finished_members", default=None
 )
 
+# Whether the running human node is only asked at random, to check a limit
+_is_check: ContextVar[bool] = ContextVar("is_check", default=False)
+
+
+@contextmanager
+def asked_as_check(decision: Mapping[str, Any]) -> Iterator[None]:
+    """Run the branch of a conditional's ``decision``: if its ``control`` chose it, the
+    escalation of the branch, a human node, says so."""
+    token = _is_check.set(bool(decision.get("control")))
+    try:
+        yield
+    finally:
+        _is_check.reset(token)
+
 
 HookFunction = Callable[[Dict[str, Any]], Any]
 
@@ -500,6 +514,8 @@ class NodeBase:
         node_run_id = current_node_run_id.get()
         # The node's checkpoint path (#306): the same node on a rerun, whatever its title
         path = "/".join(current_path.get()) or node_id
+        # Only if needed: a store of a user's own may not know it
+        control = {"control": True} if kind == "human_task" and _is_check.get() else {}
 
         def take_over_or_open() -> Escalation:
             return store.resume(self._run_id, path, kind, node_run_id) or store.create(
@@ -518,6 +534,7 @@ class NodeBase:
                 timeout_seconds=timeout_seconds,
                 on_timeout=on_timeout,
                 calls=calls,
+                **control,
             )
 
         escalation = await asyncio.to_thread(take_over_or_open)
