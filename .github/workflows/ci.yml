@@ -59,6 +59,8 @@ jobs:
         run: uv run --no-sync ruff format --check agent_framework examples
       - name: mypy
         run: uv run --no-sync mypy agent_framework
+      - name: eslint
+        run: scripts/check_js.sh
       - name: docs
         # Generated sections current and relative links valid (docs/DEVELOPMENT.md)
         run: uv run --no-sync python -m agent_framework.scripts.generate_docs --check
