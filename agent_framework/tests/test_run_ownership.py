@@ -184,8 +184,11 @@ def test_ctrl_c_cancels_the_run(
     assert capsys.readouterr().err.strip() == f"interrupted: run {ids[0]} is cancelled"
 
 
+@pytest.mark.parametrize(
+    "sigint", [signal.SIG_DFL, signal.SIG_IGN]
+)  # ignored after "&" in a script
 def test_a_worker_hands_its_runs_back_on_sigterm(
-    project: Path, contexts: Callable[[], AppContext]
+    project: Path, contexts: Callable[[], AppContext], sigint: signal.Handlers
 ) -> None:
     ctx = contexts()
     ctx.run_worker = False
@@ -193,11 +196,12 @@ def test_a_worker_hands_its_runs_back_on_sigterm(
     process = subprocess.Popen(
         [sys.executable, "-c", MAIN, "worker", "--store", str(project / "s.sqlite")],
         cwd=project,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, sigint),
     )
     try:
         _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == "suspended")
         process.send_signal(signal.SIGTERM)
-        assert process.wait(40) == 0  # one to two seconds, unless the machine is busy
+        assert process.wait(20) == 0
     finally:
         process.kill()
     store = ctx.run_store()
