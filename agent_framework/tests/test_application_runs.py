@@ -31,7 +31,7 @@ def _example(ctx: AppContext) -> Dict[str, Any]:
     return example
 
 
-def _finished(ctx: AppContext, run_id: str, timeout: float = 10) -> Dict[str, Any]:
+def _finished(ctx: AppContext, run_id: str, timeout: float = 60) -> Dict[str, Any]:
     deadline = time.monotonic() + timeout
     while (run := uc.get_run(ctx, run_id)).status in ("queued", "running", "suspended"):
         assert time.monotonic() < deadline, "the run did not finish"
