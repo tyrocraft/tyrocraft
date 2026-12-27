@@ -1,0 +1,124 @@
+"""What the MCP server offers: tool sets, reading only, and workflows as tools (#592, #595)."""
+
+import asyncio
+import json
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+pytest.importorskip("mcp")
+pytest.importorskip("fastapi")
+
+from mcp import Client  # noqa: E402
+
+from agent_framework.application.context import AppContext  # noqa: E402
+from agent_framework.application.project_settings import (  # noqa: E402
+    StudioSettings,
+    load_settings,
+    save_settings,
+)
+from agent_framework.interfaces.client import AsyncLocalClient  # noqa: E402
+from agent_framework.mcp_server import READ_ONLY, TOOL_SETS, Offer, build_server  # noqa: E402
+from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
+from agent_framework.tests.test_human_in_the_loop import SchemaClient  # noqa: E402
+
+SUMMARY, APPROVAL = "single_task_summary.json", "reply_approval.json"
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    (tmp_path / "workflows").mkdir()
+    for file in (SUMMARY, APPROVAL):
+        shutil.copy(EXAMPLES_DIR / file, tmp_path / "workflows" / file)
+    return tmp_path
+
+
+def _with(folder: Path, offer: Offer, scenario: Any) -> Any:
+    async def run() -> Any:
+        ctx = AppContext.from_settings(
+            folder / "s.sqlite", folder / "workflows", llm_client=SchemaClient(), default_model="m"
+        )
+        async with (
+            AsyncLocalClient(ctx) as client,
+            Client(build_server(client, None, lambda: offer)) as c,
+        ):
+            return await scenario(c)
+
+    return asyncio.run(run())
+
+
+async def _names(client: Client) -> List[str]:
+    return [tool.name for tool in (await client.list_tools()).tools]
+
+
+def test_a_client_gets_the_sets_it_was_given(folder: Path) -> None:
+    async def names(client: Client) -> List[str]:
+        return await _names(client)
+
+    everything = _with(folder, Offer(), names)
+    assert set(everything) == frozenset().union(*TOOL_SETS.values())  # each is in a set
+    for name, tools in TOOL_SETS.items():
+        assert set(_with(folder, Offer([name]), names)) == tools
+    assert set(_with(folder, Offer(["run", "author"]), names)) == (
+        TOOL_SETS["run"] | TOOL_SETS["author"]
+    )
+
+    async def reading(client: Client) -> Any:
+        tools = (await client.list_tools()).tools
+        refused = await client.call_tool("cancel_execution", {"run_id": "r"})
+        return all(t.annotations.read_only_hint for t in tools), len(tools), refused
+
+    only, count, refused = _with(folder, Offer([READ_ONLY], [SUMMARY]), reading)
+    assert only and count == 16
+    assert refused.is_error and "isn't offered" in refused.content[0].text
+
+
+def test_a_workflow_is_a_typed_tool_that_returns_its_output(folder: Path) -> None:
+    given = {"text": "Some text to summarize.", "max_points": 2}
+
+    async def scenario(client: Client) -> None:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        tool = tools["single_task_summary"]
+        assert set(tool.input_schema["properties"]) == {"text", "max_points", "_dry_run"}
+        assert "gone" not in tools
+        done = (await client.call_tool("single_task_summary", given)).structured_content
+        assert done["status"] == "succeeded" and "headline" in done["output"]
+        assert done["dry_run"] is False
+        tried = await client.call_tool("single_task_summary", {**given, "_dry_run": True})
+        assert tried.structured_content["dry_run"] is True
+        wrong = await client.call_tool("single_task_summary", {"max_points": 2})
+        assert wrong.is_error and "'text' is a required property" in wrong.content[0].text
+
+        example = json.loads((EXAMPLES_DIR / APPROVAL).read_text())["workflow_input"]["examples"][0]
+        asked = (await client.call_tool("reply_approval", example)).structured_content
+        assert asked["status"] == "suspended" and asked["escalations"][0]["actions"]
+        await client.call_tool("cancel_execution", {"run_id": asked["run_id"]})
+
+    _with(folder, Offer(workflows=[SUMMARY, APPROVAL, "gone.json"]), scenario)
+
+
+def test_the_studio_offers_what_its_settings_say_but_all_to_its_own_runs(folder: Path) -> None:
+    settings = folder / "studio.json"
+    base = StudioSettings(store="s.sqlite", workflows="workflows")
+    save_settings(settings, base.merged({"mcp_tools": ["run"], "mcp_workflows": [SUMMARY]}))
+    assert load_settings(settings).mcp_tools == ["run"]
+    assert "mcp_tools" in StudioSettings(mcp_tools=["everything"]).problems(folder)
+
+    from starlette.testclient import TestClient
+
+    listing: Dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    headers = {"accept": "application/json, text/event-stream"}
+
+    def offered(client: TestClient, address: str) -> str:
+        answer = client.post(address, json=listing, headers=headers)
+        assert answer.status_code == 200, answer.text
+        return answer.text
+
+    with TestClient(create_app(settings_path=settings, llm_client=SchemaClient())) as client:
+        limited = offered(client, "/mcp")
+        assert "execute_workflow" in limited and "single_task_summary" in limited
+        assert "propose_lesson" not in limited
+        assert "propose_lesson" in offered(client, "/mcp?tools=all")

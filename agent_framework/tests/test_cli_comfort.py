@@ -1,6 +1,7 @@
 """The command line for people: help, a file by its path, no traces of commands that only read (#613)."""
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -139,3 +140,19 @@ def test_a_file_finds_its_schemas_and_prompts(capsys: Any) -> None:
     options = ["--input", given, "--dry-run", "--schemas", "schemas", "--prompts", "prompts"]
     code, out, err = _run(capsys, "run", "flow.json", *options)
     assert code == 0, err + out
+
+
+def test_init_starts_a_project_whose_dry_run_succeeds(nowhere: Path, capsys: Any) -> None:
+    code, out, _ = _run(capsys, "init", "demo")
+    assert code == 0 and "cd demo\n" in out
+    command = next(line for line in out.splitlines() if "--dry-run" in line).split()
+    assert _run(capsys, "init", "demo")[0] == 2  # nothing is overwritten
+
+    os.chdir("demo")
+    code, out, err = _run(capsys, *command[1:])
+    assert (code, err) == (0, "") and "status: succeeded" in out
+    assert not list((nowhere / "home").iterdir())
+    os.chdir("..")
+    _run(capsys, "init", "other", "--base-url", "http://llm/v1", "--model", "m")
+    settings = json.loads(Path("other/studio.json").read_text())
+    assert (settings["base_url"], settings["model"]) == ("http://llm/v1", "m")

@@ -601,3 +601,14 @@ def test_run_is_above_the_graph_on_a_phone_and_the_menu_works_by_keyboard(
             """,
         )
     assert found == [True, 5, True, True]
+
+
+def test_health_is_that_of_the_store(studio: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert studio.get("/health").json() == {"status": "ok"}
+
+    def broken() -> Any:
+        raise OSError("disk I/O error in /secret/place")
+
+    monkeypatch.setattr(studio.app.state.ctx, "run_store", broken)  # type: ignore[attr-defined]
+    answer = studio.get("/health")
+    assert answer.status_code == 503 and "secret" not in answer.text

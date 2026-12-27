@@ -123,6 +123,19 @@ class StudioSettings:
             "default_text": "`on`",
         },
     )
+    mcp_tools: List[str] = field(
+        default_factory=list,
+        metadata={
+            "help": "What the Studio's MCP server offers its clients: `run`, `author` and `improve` ([tool sets](mcp.md#tool-sets)), and `read-only` to leave out tools that change something. Not a login: workflows that name the server `agent-framework` get every tool",
+            "default_text": "all tools",
+        },
+    )
+    mcp_workflows: List[str] = field(
+        default_factory=list,
+        metadata={
+            "help": "Workflows (files as in the list) that the Studio's MCP server offers as [tools of their own](mcp.md#workflows-as-tools)",
+        },
+    )
     mcp_disabled: List[str] = field(
         default_factory=list,
         metadata={
@@ -309,7 +322,10 @@ class StudioSettings:
             elif name == "mcp_disabled":
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                     errors[name] = "must be a list of <server> or <server>/<tool> names"
-            elif name == "builder_workflows":
+            elif name == "mcp_tools":
+                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+                    errors[name] = "must be a list of tool sets"
+            elif name in ("builder_workflows", "mcp_workflows"):
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                     errors[name] = "must be a list of workflow files"
             elif name == "unattended_tools":
@@ -410,6 +426,9 @@ class StudioSettings:
             )
         if self.mcp_server not in (None, "on", "off"):
             errors["mcp_server"] = "must be on or off"
+        known_sets = ("run", "author", "improve", "read-only")
+        if unknown := [name for name in self.mcp_tools if name not in known_sets]:
+            errors["mcp_tools"] = f"{', '.join(unknown)}: must be of {', '.join(known_sets)}"
         if self.log_level not in (None, LOG_OFF, *LOG_LEVELS):
             errors["log_level"] = f"must be one of {', '.join((LOG_OFF, *LOG_LEVELS))}"
         if self.model and not self.base_url:

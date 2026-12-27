@@ -7,7 +7,7 @@ from typing import Dict, Tuple
 #: The top-level help: its sections, each with its commands
 SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("Run workflows", ("run", "runs", "escalations", "schedules", "logs", "events")),
-    ("Build workflows", ("workflows", "build", "bpmn", "schemas", "models", "tools")),
+    ("Build workflows", ("init", "workflows", "build", "bpmn", "schemas", "models", "tools")),
     (
         "Review and improve",
         ("analytics", "recommendations", "lessons", "improvement", "decisions", "show-again"),
