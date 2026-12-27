@@ -24,13 +24,11 @@ import logging
 import re
 import sys
 from bisect import bisect_left, bisect_right
-from collections import Counter
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from .dependency_graph import get_child_node_ids
-from .escalations import RESOLVED, EscalationStore
+from .escalations import PATH, RESOLVED, EscalationStore
 from .mappings import copied_path
 from .nosql_engine import NoSQLEngine
 from .schema_utils import get_value_by_path
@@ -117,7 +115,6 @@ def limit_findings(
         check_share: The share of the cases a new limit exempts that still goes to a person
     """
     nodes = {node["node_id"]: node for node in definition.get("nodes", [])}
-    askers = _askers(nodes)
     found = []
     for node_id, node in nodes.items():
         try:
@@ -135,23 +132,9 @@ def limit_findings(
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(f"Node {node_id}: looking for a decision limit failed", exc_info=True)
             continue
-        # A decision doesn't say which of several nodes asked for it
-        if finding and askers[finding["evidence"]["asked_node"]] == 1:
+        if finding:
             found.append(finding)
     return found
-
-
-def _askers(nodes: Dict[str, Record]) -> Dict[str, int]:
-    """How many branches and other places run each node."""
-    askers: Dict[str, int] = Counter()
-    for node in nodes.values():
-        try:
-            children = get_child_node_ids(node)
-        except (AttributeError, TypeError):  # an invalid node, which can't run any
-            continue
-        for child in children:
-            askers[child] += 1
-    return askers
 
 
 def _finding(
@@ -177,7 +160,7 @@ def _finding(
         or (earlier.limit > limit.limit) is limit.above
     ):
         earlier = None  # it asks nobody whom the present limit doesn't
-    cases = _cases(store, workflow_id, person, limit.path, last, since)
+    cases = _cases(store, workflow_id, node["node_id"], person, limit.path, last, since)
     if earlier:
         checks = [c for c in cases if earlier.asks(c.value) and not limit.asks(c.value)]
         if wrong := _wrong_checks(checks, equal_share):
@@ -221,12 +204,14 @@ def _asked(node: Record, nodes: Dict[str, Record]) -> Optional[Tuple[_Limit, Rec
 def _cases(
     store: NoSQLEngine,
     workflow_id: Optional[str],
+    node_id: str,
     person: Record,
     path: str,
     last: Optional[int],
     since: str,
 ) -> List[_Case]:
-    """What people decided at the node on the values at ``path``, of its last decisions."""
+    """What people decided at the node on the values at ``path``, of its last decisions: those
+    that this conditional asked for, and the same one of a run (as in a loop) only once."""
     query: Record = {
         "node_id": person["node_id"],
         "workflow_id": workflow_id,
@@ -242,12 +227,16 @@ def _cases(
         sys.maxsize if last is None else last,
     )
     shown = _shown_as(person, path)
-    cases = []
+    asked = [node_id, person["node_id"]]
+    cases: Dict[Tuple[Any, ...], _Case] = {}
     for record in records:
-        value = _number(get_value_by_path(record.get("context"), shown)) if shown else None
+        if shown is None or str(record.get(PATH)).split("/")[-2:] != asked:
+            continue
+        value = _number(get_value_by_path(record.get("context"), shown))
         if value is not None:
-            cases.append(_Case(value, _approved(record["resolution"], person), record))
-    return cases
+            case = _Case(value, _approved(record["resolution"], person), record)
+            cases.setdefault((record["run_id"], value, case.approved), case)
+    return list(cases.values())
 
 
 def _shown_as(person: Record, path: str) -> Optional[str]:

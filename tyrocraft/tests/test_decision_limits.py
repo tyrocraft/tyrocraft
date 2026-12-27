@@ -19,7 +19,6 @@ from tyrocraft.core import (
     WorkflowEngine,
     WorkflowStatusLogger,
 )
-from tyrocraft.core.decision_limits import limit_findings
 from tyrocraft.core.decisions import decisions
 from tyrocraft.core.recommendations import (
     accept_recommendation,
@@ -115,10 +114,14 @@ class Desk:
                 [{k: v for k, v in a.items() if k != "response_schema"} for a in ACTIONS]
                 if response is None
                 else [{**a, "response_schema": {}} for a in ACTIONS],
-                run_id=f"run-{self._runs}",
                 workflow_id="expenses",
                 node_id="ask",
-                **{**ask, "context": ask["context"] or {"amount": amount}},
+                **{
+                    "run_id": f"run-{self._runs}",
+                    "path": "check/ask",
+                    **ask,
+                    "context": ask["context"] or {"amount": amount},
+                },
             )
             responder = self.people[self._runs % len(self.people)]
             self.escalations.resolve(asked.escalation_id, action, response, responder)
@@ -243,12 +246,11 @@ class TestSuggestion:
     def test_a_broken_node_does_not_hide_the_rest(self, desk: Desk) -> None:
         desk.decide(range(110, 150))
         definition = _workflow()
-        definition["nodes"].append({**definition["nodes"][1], "node_id": "ask_too"})
         for i, broken in enumerate(
             [
-                {"if_true": "ask_too", "control": "x"},
+                {"control": "x"},
                 {"if_true": ["ask"]},
-                {"if_true": "ask_too", "control": {"condition": 1}},
+                {"control": {"condition": 1}},
             ]
         ):
             node = copy.deepcopy(definition["nodes"][0])
@@ -256,30 +258,23 @@ class TestSuggestion:
             node["conditional_config"].update(broken)
             definition["nodes"].insert(0, node)
         assert "limit:check:100" in [r["id"] for r in desk.suggested(definition)]
-        definition["nodes"].append({"node_id": "loop", "node_type": "loop", "loop_config": None})
-        assert "check" in [f["node_id"] for f in limit_findings(desk.status.store, definition, 200)]
 
-    @pytest.mark.parametrize(
-        "other",
-        [
-            {
-                "node_type": "conditional",
-                "conditional_config": {"condition": "workflow_input.amount > 50", "if_true": "ask"},
-            },
-            {
-                "node_type": "switch",
-                "switch_config": {"switch_field": "workflow_input.kind", "cases": {"gift": "ask"}},
-            },
-        ],
-    )
-    def test_a_person_asked_from_several_places(self, desk: Desk, other: Any) -> None:
-        """A decision doesn't say which limit it was about: approvals of one don't raise another."""
-        definition = _workflow()
-        desk.decide(range(110, 150))
-        assert len(desk.suggested(definition)) == 1
-        definition["nodes"].append({"node_id": "other", "name": "Other", **other})
-        assert WorkflowValidator().validate(definition) == (True, [])
-        assert desk.suggested(definition) == []
+    @pytest.mark.parametrize("path", ["check_gift/ask", "ask", "flaky", "check/ask/0", None])
+    def test_only_the_decisions_that_the_limit_asked_for(self, desk: Desk, path: Any) -> None:
+        """Not those of another limit with the same person, or of a node that failed."""
+        desk.decide(range(110, 150), path=path)
+        desk.decide([120, 130], "reject")
+        assert desk.suggested() == []
+
+    def test_a_limit_inside_a_loop(self, desk: Desk) -> None:
+        for i, amount in enumerate(range(110, 130)):
+            desk.decide([amount], path=f"loop/{i}/check/ask", run_id="run")
+        assert len(desk.suggested()) == 1
+
+    def test_the_same_question_of_a_run_counts_once(self, desk: Desk) -> None:
+        for i in range(30):
+            desk.decide([150], path=f"loop/{i}/check/ask", run_id="run")
+        assert desk.suggested() == []
 
     def test_timeouts_do_not_count(self, desk: Desk) -> None:
         for amount in range(110, 130):
@@ -290,6 +285,7 @@ class TestSuggestion:
                 run_id="run",
                 workflow_id="expenses",
                 node_id="ask",
+                path="check/ask",
                 context={"amount": amount},
                 timeout_seconds=0.0001,
                 on_timeout="approve",
@@ -577,6 +573,34 @@ class TestEngine:
         control["share"] = 0
         assert runs.asked(raised, [120] * 10) == []
 
+    def test_limits_that_ask_at_the_same_node(self, runs: Runs) -> None:
+        """Each learns from its own questions, also inside a group that lists the branches."""
+        definition = _workflow()
+        travel, ask = definition["nodes"]
+        gift = {**travel, "node_id": "check_gift"}
+        route = {
+            "node_id": "kind",
+            "node_type": "switch",
+            "name": "Kind",
+            "dependencies": [],
+            "switch_config": {
+                "switch_field": "workflow_input.kind",
+                "cases": {"gift": "check_gift"},
+                "default": "check",
+            },
+        }
+        group = {
+            "node_id": "group",
+            "node_type": "group",
+            "name": "Group",
+            "dependencies": [],
+            "group_nodes": ["kind", "check", "check_gift", "ask"],
+        }
+        definition["nodes"] = [group, route, travel, gift, ask]
+        assert len(runs.asked(definition, range(110, 130))) == 20
+        found = recommendations(runs.status, "expenses", definition=definition)
+        assert [r["node_id"] for r in found if r["kind"] == "limit"] == ["check"]
+
     def test_a_control_never_spares_a_person(self, runs: Runs) -> None:
         """Left over after the limit was lowered again, below the old one."""
         control = {"condition": "workflow_input.amount > 100", "share": 1}
@@ -631,6 +655,7 @@ def test_the_bundled_example_is_a_candidate(desk: Desk) -> None:
             run_id="run",
             workflow_id="expense_approval",
             node_id="approve",
+            path="check_limit/approve",
             context={"amount": amount},
         )
         desk.escalations.resolve(asked.escalation_id, "approve", responder="ada")
