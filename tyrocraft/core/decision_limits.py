@@ -293,16 +293,21 @@ def _new_limit(
     approvals = [0, *accumulate(approved for _, approved in asked)]
     checks = [case for case in cases if limit.asks(case.value) and case.record.get("control")]
 
-    def enough(start: int, end: int) -> bool:
-        equal = approvals[end] - approvals[start]
-        return end - start >= min_cases and equal >= equal_share * (end - start) - _EPSILON
+    def steady(end: int) -> bool:
+        """Whether the last ``min_cases`` before ``end`` are equal enough. Of cases with the
+        same value, those that belong to them count by the share of all that are approved."""
+        cut = distances[end - min_cases]
+        first, rest = bisect_left(distances, cut), bisect_right(distances, cut)
+        share = (approvals[rest] - approvals[first]) / (rest - first)
+        equal = approvals[end] - approvals[rest] + share * (min_cases - (end - rest))
+        return equal >= equal_share * min_cases - _EPSILON
 
     ends = []  # the distances to go to, nearest first; cases with equal values stay together
     for distance in sorted(set(distances)):
         first, end = bisect_left(distances, distance), bisect_right(distances, distance)
         if end < min_cases:
             continue
-        if not enough(bisect_left(distances, distances[end - min_cases]), end):
+        if not steady(end):
             break
         if 2 * (approvals[end] - approvals[first]) > end - first:
             ends.append(distance)
@@ -314,7 +319,9 @@ def _new_limit(
             end = (bisect_left if new.asks(new.limit) else bisect_right)(distances, reach)
             outer = end - bisect_right(distances, reach / 2)
             if (
-                enough(0, end)
+                end >= min_cases
+                and approvals[end] >= equal_share * end - _EPSILON
+                and distances[end - 1] in ends  # rounded, it may end at another value
                 and 2 * outer >= min_cases
                 and not _wrong_checks([c for c in checks if not new.asks(c.value)], equal_share)
             ):
