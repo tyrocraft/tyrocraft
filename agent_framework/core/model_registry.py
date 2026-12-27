@@ -433,7 +433,7 @@ class ModelRegistry:
         # Ensure score is in [0, 1]
         score = max(0.0, min(1.0, score))
 
-        return cast("float", score)
+        return score
 
     def _format_for_recommender(self, model: Dict[str, Any]) -> Dict[str, Any]:
         """

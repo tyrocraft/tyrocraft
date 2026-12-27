@@ -75,7 +75,8 @@ def client_endpoint(llm_client: Any) -> Optional[Tuple[str, Optional[str]]]:
     any other client (a dry run's, a test double)."""
     client = getattr(llm_client, "async_client", llm_client)
     url = getattr(client, "base_url", None)
-    if not isinstance(url, (str, httpx.URL)) or not str(url):
+    # The URL of httpx, or of httpx2 (openai from version 3); a test double has another type
+    if not (isinstance(url, str) or type(url).__name__ == "URL") or not str(url):
         return None
     key = getattr(client, "api_key", None)
     return str(url), key if isinstance(key, str) else None
