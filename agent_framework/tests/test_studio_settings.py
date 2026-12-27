@@ -367,7 +367,11 @@ def test_copying_everything_to_a_new_store(tmp_path: Path) -> None:
 
         assert copy("new.json").json()["copied"] == everything
         with open_store(str(tmp_path / "new.json")) as new:
-            copied = {c: new.find(c) for c in new.list_collections() if c not in shipped}
+            copied = {
+                c: new.find(c)
+                for c in new.list_collections()
+                if c not in {*shipped, "store_format"}
+            }
             assert copied == expected
 
         refused = copy("new.json", dry_run=True)
