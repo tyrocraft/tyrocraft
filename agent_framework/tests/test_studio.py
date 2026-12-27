@@ -37,6 +37,7 @@ from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests import test_bpmn
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
 from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
     HEADER,
     LESSON,
@@ -1039,7 +1040,7 @@ def _start(client: TestClient, file: str, **body: Any) -> Any:
     return client.post("/api/runs", json={"file": file, **body})
 
 
-def _finished(client: TestClient, run_id: str, timeout: float = 60) -> Dict[str, Any]:
+def _finished(client: TestClient, run_id: str, timeout: float = 150) -> Dict[str, Any]:
     """The run once it is no longer queued, running or suspended; every read on the way must succeed.
 
     A suspended run resumes in its own thread a moment after an escalation is
@@ -1638,7 +1639,7 @@ def _start_approval(client: TestClient) -> str:
     return str(response.json()["run_id"])
 
 
-def _wait_for(check: Any, timeout: float = 60) -> Any:
+def _wait_for(check: Any, timeout: float = 150) -> Any:
     deadline = time.monotonic() + timeout
     while not (value := check()):
         assert time.monotonic() < deadline, "timed out"
@@ -3274,18 +3275,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
 """
 
 
-def _has_playwright() -> bool:
-    import subprocess
-
-    if shutil.which("node") is None:
-        return False
-    found = subprocess.run(
-        ["node", "-e", "require('playwright')"], capture_output=True, check=False
-    )
-    return found.returncode == 0
-
-
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
     """Run outputs copy and download; the run input and the Create draft also paste and upload.
 

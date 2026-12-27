@@ -14,7 +14,14 @@ mypy agent_framework                     # strict type checking (targets Python 
 python -m agent_framework.scripts.generate_docs --check   # generated docs current, links valid
 ```
 
-CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and the tests on Python 3.11–3.14 for every push and pull request. `scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
+CI runs in two parts:
+
+- **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; the tests marked `browser` in a real browser. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that branch protection requires.
+- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that.
+
+A test in a browser takes `@needs_browser` from `agent_framework/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
+
+`scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
 
 `uv.lock` pins the dependencies for development and CI, so that a new release elsewhere can't break a pull request; users of the package get the ranges of `pyproject.toml`. Run `uv lock` after changing those, and `uv lock --upgrade` for newer versions.
 

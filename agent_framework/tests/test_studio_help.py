@@ -15,7 +15,8 @@ import pytest
 pytest.importorskip("fastapi")
 
 from agent_framework.scripts.generate_docs import anchors, headings  # noqa: E402
-from agent_framework.tests.test_studio import _has_playwright, _inbox_app  # noqa: E402
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
+from agent_framework.tests.test_studio import _inbox_app  # noqa: E402
 from agent_framework.tests.test_studio_ui import _serving  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
@@ -155,7 +156,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_help_opens_at_the_part_for_the_page(tmp_path: Path) -> None:
     with _inbox_app(tmp_path / "status.json") as client, _serving(client.app) as url:
         found = _node(_BROWSER_SCRIPT, url, os.environ.get("STUDIO_SHOTS", ""))

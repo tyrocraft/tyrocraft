@@ -29,10 +29,10 @@ from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
 from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _finished,
-    _has_playwright,
     _inbox_app,
     _open_escalation,
     _start,
@@ -1064,7 +1064,7 @@ const [url, pages, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
     """On every page with a graph the drawing fills its canvas, so zooming in cuts nothing off."""
     with _inbox_app(tmp_path / "status.json") as client:
@@ -1206,7 +1206,7 @@ const [url, definition] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_icons_have_the_size_of_their_place(tmp_path: Path) -> None:
     definition = (EXAMPLES_DIR / "reply_approval.json").read_text("utf-8")
     with _inbox_app(tmp_path / "status.json") as client, _serving(client.app) as url:
@@ -1415,7 +1415,7 @@ class _FailingClient:
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_page_layouts(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
@@ -1503,7 +1503,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_plan_shows_what_a_node_waits_for(tmp_path: Path) -> None:
     app = create_app(tmp_path / "status.json", EXAMPLES_DIR)
     with _serving(app) as url:
@@ -1595,7 +1595,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.sqlite",
@@ -1657,7 +1657,7 @@ const [url] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
@@ -1756,7 +1756,7 @@ const [url, run, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) -> None:
     with _inbox_app(tmp_path / "status.json") as client:
         run_id = _start_approval(client)
@@ -1919,7 +1919,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_log_page_follows_until_you_read(tmp_path: Path) -> None:
     # A process of its own: threads other tests leave behind would write to its log
     server = subprocess.Popen(
@@ -2011,7 +2011,7 @@ const [url, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_models_are_chosen_from_a_dropdown(tmp_path: Path) -> None:
     """In Settings and the editor; an ID that isn't listed is typed."""
     settings = tmp_path / "studio.json"
@@ -2090,7 +2090,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> None:
     config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"mcpServers": {"broken": {"command": "/no/such/tool"}}}))
@@ -2172,7 +2172,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_approved_calls_and_unattended_tools_in_the_studio(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     server = {
@@ -2260,7 +2260,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from agent_framework.tests.test_builder_workflows import child
@@ -2322,7 +2322,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_import_json_has_a_page_of_its_own(tmp_path: Path) -> None:
     app = create_app(tmp_path / "status.json")
     with TestClient(app), _serving(app) as url:
@@ -2409,7 +2409,7 @@ const [url, xml, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_a_workflow_is_chosen_for_a_call_in_the_bpmn_import(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from agent_framework.tests.test_builder_workflows import _calls, child
@@ -2493,7 +2493,7 @@ status.workflow_finished(sys.argv[2], ok, error=None if ok else "Node 'a' failed
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_inbox_lists_finished_runs_until_they_are_read(tmp_path: Path) -> None:
     store = f"sqlite:///{tmp_path / 'status.sqlite'}"
     with open_store(store) as opened:
@@ -2587,7 +2587,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
     tmp_path: Path,
 ) -> None:
@@ -2743,7 +2743,7 @@ const [url, run, node, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path) -> None:
     workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8"))
     workflow["workflow_id"] = "form"
@@ -2856,7 +2856,7 @@ const [url, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Path) -> None:
     from agent_framework.basic_tools_server import build_server
     from agent_framework.tests.test_mappings import tool, workflow
