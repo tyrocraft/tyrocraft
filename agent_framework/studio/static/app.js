@@ -1715,7 +1715,6 @@ function inputEditor({ schema, key, text, set, filename }) {
   const draw = () => {
     const view = formable ? (inputViews.get(key) || "form") : "json";
     const choose = (value, label) => segment(view === value, label, () => { inputViews.set(key, value); draw(); });
-    const [note] = fieldNote();
     let editor;
     let box; // the JSON's textarea
     let replace;
@@ -1740,7 +1739,7 @@ function inputEditor({ schema, key, text, set, filename }) {
           choose("form", "Form"), choose("json", "JSON")) : null),
       // The form's fields have their own; the whole input is copied, pasted and loaded as JSON
       view === "json" ? jsonActions("Workflow input", { text, filename, set: replace, box }) : null,
-      note, editor);
+      editor);
   };
   draw();
   return root;
