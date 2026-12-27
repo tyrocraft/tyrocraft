@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create[/templates|/json|/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
+//         #/settings[/project]   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -218,25 +218,22 @@ function workflowDownloads(file, message) {
     const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") || "")?.[1];
     saveFile(await response.blob(), name ? decodeURIComponent(name) : "workflow.json");
   };
-  return [group("Download the workflow",
-    el("button", { type: "button", title: "Download the file as saved", onclick: () => download("stored") },
-      icon("download"), "Download"),
-    el("button", {
-      type: "button",
-      title: "Download with every schema and prompt file inlined, so it validates and runs without them",
-      onclick: () => download("self_contained"),
-    }, icon("package"), "Self-contained")),
-  group("Download as BPMN",
-    el("button", {
-      type: "button",
-      title: "Download a diagram for BPMN tools with the whole workflow in it, prompts and schemas included, so it can be imported anywhere",
-      onclick: () => download("bpmn"),
-    }, icon("workflow"), "BPMN"),
-    el("button", {
-      type: "button",
-      title: "Download a diagram for BPMN tools with only the steps, their names and descriptions",
-      onclick: () => download("bpmn_diagram"),
-    }, icon("workflow"), "Diagram only"))];
+  return [
+    { iconName: "download", label: "Download", text: "The file as saved", run: () => download("stored") },
+    { iconName: "package", label: "Download self-contained", text: "With its schemas and prompts in it, so it runs anywhere", run: () => download("self_contained") },
+    { iconName: "workflow", label: "Download as BPMN", text: "A diagram for BPMN tools with the whole workflow in it, to import it again", run: () => download("bpmn") },
+    { iconName: "workflow", label: "Download the BPMN diagram", text: "Only the diagram, without prompts and schemas", run: () => download("bpmn_diagram") }];
+}
+
+// A button that unfolds actions, each with a line on what it is for: { iconName, label, text, run }
+function actionMenu(label, items) {
+  const menu = el("details", { class: "menu" }, el("summary", {}, icon("more"), label),
+    el("div", { class: "menu-items" }, items.map((item) => el("button", { type: "button", onclick: () => {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+      item.run();
+    } }, icon(item.iconName), el("span", {}, item.label, el("span", { class: "muted small" }, item.text))))));
+  return menu;
 }
 
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
@@ -683,7 +680,7 @@ function time(iso) {
 async function fetchJson(url) {
   const response = await fetch(url);
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(body.error || response.statusText), { status: response.status });
   return body;
 }
 
@@ -970,7 +967,7 @@ function renderList(data, params) {
   show(
     pageHead("Runs", "Everything your workflows did, newest first.",
       linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
-    el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
+    (counts.all || filtered ? null : firstSteps()) ?? el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
       tile("Runs", day.runs, { note: `${span}, dry runs left out` }),
       tile("Success rate", judged ? percent(day.succeeded / judged) : "–",
         { title: "Succeeded of the runs that finished (succeeded or failed). Runs that a person rejected don't count: they worked",
@@ -1637,12 +1634,13 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
-          ? group("Change this workflow",
-            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
-              detail.prebuilt ? "Edit a copy" : "Edit"),
-            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("duplicate"), "Duplicate"))
+          ? el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+            detail.prebuilt ? "Edit a copy" : "Edit")
           : null,
-        workflowDownloads(detail.file, downloadMessage))),
+        actionMenu("More", [
+          ...(Object.keys(definition).length
+            ? [{ iconName: "duplicate", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
+          ...workflowDownloads(detail.file, downloadMessage)]))),
   ];
 }
 
@@ -1717,7 +1715,6 @@ function inputEditor({ schema, key, text, set, filename }) {
   const draw = () => {
     const view = formable ? (inputViews.get(key) || "form") : "json";
     const choose = (value, label) => segment(view === value, label, () => { inputViews.set(key, value); draw(); });
-    const [note, say] = fieldNote();
     let editor;
     let box; // the JSON's textarea
     let replace;
@@ -1729,16 +1726,6 @@ function inputEditor({ schema, key, text, set, filename }) {
       const keep = () => set(JSON.stringify(state.value ?? {}, null, 2));
       editor.addEventListener("input", keep);
       editor.addEventListener("change", keep);
-      replace = (pasted) => {
-        try {
-          window.studioLib.fieldValue({ type: "object" }, pasted);
-        } catch (error) {
-          say(error.message);
-          return;
-        }
-        set(pasted);
-        draw();
-      };
     } else {
       box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
       box.value = text();
@@ -1750,8 +1737,9 @@ function inputEditor({ schema, key, text, set, filename }) {
       el("div", { class: "run-input-head" }, el("span", {}, "Input"),
         formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
           choose("form", "Form"), choose("json", "JSON")) : null),
-      jsonActions("Workflow input", { text, filename, set: replace, box }),
-      note, editor);
+      // The form's fields have their own; the whole input is copied, pasted and loaded as JSON
+      view === "json" ? jsonActions("Workflow input", { text, filename, set: replace, box }) : null,
+      editor);
   };
   draw();
   return root;
@@ -1846,7 +1834,7 @@ function runPanel(detail, params) {
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it for a real run."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "This workflow needs a model and none is set up, so only dry runs can start. ",
-        el("a", { href: "#/settings" }, "Set up a model in Settings"))
+        el("a", { href: "#/settings/project" }, "Set up a model in Settings"))
       : real
         ? el("p", { class: "muted small" }, run.needs_model
           ? `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`
@@ -2543,6 +2531,23 @@ function nodeForms(definition, commit, openCards) {
       others.map((id, i) => el("label", { class: "check" }, boxes[i], " ", id)));
   };
 
+  // The chosen dependencies, and the steps that can be added: not those that depend on this one
+  const dependenciesField = (node) => {
+    const chosen = Array.isArray(node.dependencies) ? node.dependencies : [];
+    const possible = window.studioLib.possibleDependencies(nodes, node.node_id);
+    const choose = (next) => { node.dependencies = next; commit({ redraw: true }); };
+    const add = el("select", { "aria-label": `Add a dependency of ${node.node_id}`, onchange: () => choose([...chosen, add.value]) },
+      el("option", { value: "" }, "Add a step it waits for…"), possible.map((id) => el("option", { value: id }, id)));
+    return el("fieldset", { class: "field" }, el("legend", {}, "Dependencies"),
+      chosen.length
+        ? el("ul", { class: "chosen" }, chosen.map((id) => el("li", {}, el("span", { class: "mono" }, id),
+          el("button", { type: "button", class: "link", "aria-label": `Remove the dependency on ${id}`, onclick: () => choose(chosen.filter((other) => other !== id)) }, icon("close")))))
+        : el("p", { class: "muted" }, "None: it starts at once."),
+      possible.length ? add
+        : nodes.some((other) => other.node_id !== node.node_id && !chosen.includes(other.node_id))
+          ? el("p", { class: "muted small" }, "The other steps depend on it.") : null);
+  };
+
   const text = (label, value, onchange, attrs = {}) => {
     const input = el("input", { type: "text", class: "mono", size: "32", ...attrs });
     input.value = value ?? "";
@@ -2645,7 +2650,7 @@ function nodeForms(definition, commit, openCards) {
         commit({ redraw: true });
       }),
       text("Name", node.name, (value) => { node.name = value; commit(); }),
-      listField("Dependencies", node, node.dependencies, (chosen) => { node.dependencies = chosen; }),
+      dependenciesField(node),
     ];
     if (["task", "human", "function", "tool", "workflow"].includes(type)) fields.push(inputsField(node));
     const output = el("input", { type: "checkbox", onchange: () => {
@@ -3230,7 +3235,7 @@ function renderImportBpmn() {
         body.steps.map((step) => [el("strong", {}, step.id), el("span", { class: "muted" }, studioLib.stepType(step.type)), el("span", {}, step.description)])),
       body.calls.length ? [rows("Calls of other processes", body.calls.map((call) => callRow(call, body.workflows)), { class: "bpmn-calls" }),
         el("p", { class: "muted small" }, "A call can run any workflow that is switched on under ",
-          el("a", { href: "#/settings" }, "Settings → Workflow builder"), ".")] : null,
+          el("a", { href: "#/settings/project" }, "Settings → Workflow builder"), ".")] : null,
       list("The workflow will not have", body.unsupported, { class: "rows warnings" }),
       list("Good to know", body.warnings),
       list("Left open", body.questions),
@@ -3295,9 +3300,43 @@ function renderImportJson() {
 
 // How to start a workflow: describe it to the builder, a template, a blank canvas, JSON or BPMN;
 // an unsaved draft can be resumed (or discarded)
+const BUILDER = "prebuilt:clarify_and_build.json";
+// Whether runs that need a model can start (null: can't tell)
+const modelAvailable = () => fetchJson(`api/workflows/${workflowPath(BUILDER)}`).then((w) => Boolean(w.run?.available), () => null);
+
+// The first steps in a Studio without runs, which tick themselves off; null once dismissed
+function firstSteps() {
+  if (prefs().firstStepsDone) return null;
+  const step = (done, title, text) => el("li", { class: done ? "done" : "" },
+    el("span", { class: "step-mark" }, done ? icon("check") : null, el("span", { class: "sr-only" }, done ? "Done:" : "To do:")),
+    el("div", {}, el("strong", {}, title), el("p", { class: "muted" }, text)));
+  const model = step(false, "Set up a model", "Checking…");
+  const run = step(false, "Start a first run", "Checking…");
+  const text = (item, ...children) => fill(item.querySelector("p"), ...children);
+  Promise.all([modelAvailable(), listedModels().catch((error) => ({ models: [], discovery_error: error.message }))]).then(([available, listed]) => {
+    const settings = el("a", { href: "#/settings/project" }, "Settings");
+    if (!available) return text(model, "Steps done by an AI need one. Give the address of its server in ", settings, ".");
+    if (listed.discovery_error) return text(model, el("span", { class: "error" }, `The server doesn't answer as expected: ${listed.discovery_error} `), "Check its address in ", settings, ".");
+    model.replaceWith(step(true, "Set up a model", `${listed.models.length} listed${listed.discovered_from ? ` by ${listed.discovered_from}` : ""}.`));
+  });
+  fetchJson("api/workflows").then(({ workflows }) => {
+    const first = workflows.find((w) => w.workflow_id === "expense_approval");
+    text(run, first ? [el("a", { href: `#/workflows/${workflowPath(first.file)}` }, first.workflow_name), " needs no model and asks you a question. "] : null,
+      el("a", { href: "#/workflows" }, first ? "All workflows" : "Choose a workflow"));
+  }, (error) => text(run, error.message));
+  const card = el("section", { class: "first-steps", "aria-label": "First steps" },
+    el("div", { class: "payload-head" }, el("h3", {}, "First steps"),
+      el("button", { type: "button", class: "link", onclick: () => { setPref("firstStepsDone", true); route(); } }, "Dismiss")),
+    el("ol", {},
+      step(Boolean(responder()), "Say who you are", responder() ? `You answer as ${responder()}.`
+        : [el("a", { href: "#/settings" }, "Set your name"), ": it is recorded with what you answer."]),
+      model, run));
+  return card;
+}
+
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
-  const builder = workflows.find((w) => w.file === "prebuilt:clarify_and_build.json");
+  const builder = workflows.find((w) => w.file === BUILDER);
   const templates = studioLib.templates(workflows);
   // One way to start: its icon, its title (the recommended one with a badge) and a line on it
   const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
@@ -3326,13 +3365,19 @@ function renderCreateStart(data) {
         linkButton("#/create", "Resume draft", { primary: true, iconName: "play" })));
   }
 
+  const describe = card({ href: `#/workflows/${workflowPath(BUILDER)}`, recommended: true }, "sparkles", "Describe it",
+    "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.");
+  if (builder) modelAvailable().then((available) => {
+    if (available !== false) return;
+    describe.href = "#/settings/project";
+    describe.querySelector(".start-text").textContent = "The workflow builder needs a model, and none is set up yet: set one up in Settings first.";
+  });
   show(
     pageHead("New workflow", "Every change is checked with the engine's validation as you go; you can switch to the JSON at any time."),
     resume,
     el("div", { class: "start-grid" },
       builder
-        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
-          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
+        ? describe
         : null,
       card({ href: "#/create/templates" }, "template", "Start from a template",
         `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
@@ -4318,7 +4363,7 @@ async function route() {
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
-    : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
+    : hash.startsWith("/schemas") ? "schemas" : hash.startsWith("/settings") ? "settings"
     : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   const help = document.getElementById("help");
@@ -4395,8 +4440,9 @@ async function route() {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
-  } else if (hash === "/settings") {
-    page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
+  } else if (hash === "/settings" || hash === "/settings/project") {
+    const project = hash === "/settings/project";
+    page = { url: "api/settings", render: (data) => renderSettings(data, project), interval: () => null }; // a form: rendered once
   } else if (hash === "/create/templates") {
     page = { url: "api/workflows", render: renderTemplates, interval: () => null };
   } else if (hash === "/create/json") {
@@ -4426,6 +4472,12 @@ async function route() {
       interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
         ? RUN_REFRESH_MS : null),
     };
+  } else if (!/^\/(\?|$)/.test(hash)) {
+    page = { url: hash, load: async () => null, interval: () => null,
+      render: () => show(pageHead("Page not found"),
+        el("p", {}, "There is no page at ", el("code", {}, `#${hash}`), ". The link may be mistyped or from another version."),
+        el("p", {}, "Go to ", el("a", { href: "#/" }, "Runs"), ", ", el("a", { href: "#/workflows" }, "Workflows"), " or the ",
+          el("a", { href: "#/inbox" }, "Inbox"), ".")) };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const query = new URLSearchParams({ route: "true", overview: "true" });
@@ -4484,7 +4536,8 @@ async function route() {
         show(crumbs([home ? home.getAttribute("href") : "#/",
           home ? home.getAttribute("aria-label") ?? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
         pageHead("This page can't be shown"),
-        el("p", { class: "error" }, error.message));
+        el("p", { class: "error" }, error.message),
+        error.status === 404 ? el("p", {}, "It may have been deleted, or be in another store or project than this Studio's.") : null);
         nameThePage();
         return;
       }
@@ -4530,14 +4583,15 @@ window.addEventListener("hashchange", (event) => {
   window.scrollTo(0, 0); // a new page starts at its top (refreshes and redraws keep the position)
   route();
 });
-// The header's More menu closes on a click elsewhere or Escape
+// The menus close on a click elsewhere or Escape
 document.addEventListener("click", (event) => {
-  const more = document.querySelector("nav details.more");
-  if (more?.open && !more.contains(event.target)) more.open = false;
+  for (const menu of document.querySelectorAll("nav details.more[open], details.menu[open]")) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
 });
 document.addEventListener("keydown", (event) => {
-  const more = document.querySelector("nav details.more");
-  if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
+  const menu = document.querySelector("nav details.more[open], details.menu[open]");
+  if (event.key === "Escape" && menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
 setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); }, 15000); // hidden: only to notify
 setInterval(tickElapsed, 1000);

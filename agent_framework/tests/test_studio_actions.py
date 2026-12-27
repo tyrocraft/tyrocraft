@@ -151,13 +151,13 @@ def test_unsaved_settings_are_not_lost_without_a_question(
         found: List[Any] = in_browser(
             url,
             """
-            await open("#/settings");
+            await open("#/settings/project");
             const model = page.getByLabel(/^Baseline runs/);
             await model.fill("70");
             await page.getByText("Unsaved changes").waitFor();
             answer.dialogs = false;
             await page.getByRole("link", { name: "Workflows", exact: true }).first().click();
-            await until(() => dialogs.length === 1 && page.url().endsWith("#/settings"));
+            await until(() => dialogs.length === 1 && page.url().endsWith("#/settings/project"));
             const kept = await model.inputValue();
             await page.getByRole("button", { name: "Discard" }).click();
             await until(async () => await model.inputValue() !== "70");
@@ -279,7 +279,8 @@ def test_a_workflow_is_duplicated_edited_and_saved(studio: TestClient, tmp_path:
             url,
             """
             await open("#/workflows/reply_approval.json");
-            await page.getByRole("button", { name: "Duplicate" }).first().click();
+            await page.locator("details.menu summary").click();
+            await page.getByRole("button", { name: "Duplicate" }).click();
             await page.waitForURL(/#\\/create$/);
             await page.getByLabel("Workflow name").fill("My copy");
             await page.getByLabel("Workflow name").press("Tab");
@@ -351,7 +352,7 @@ def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_pat
         found = in_browser(
             url,
             """
-            await open("#/settings");
+            await open("#/settings/project");
             await page.getByLabel(/^Status store/).first().fill("new.sqlite");
             await page.getByRole("button", { name: "Copy all data to the new store" }).click();
             await page.getByText(/Copied \\d+ documents/).waitFor();
@@ -494,3 +495,140 @@ def test_a_run_page_starts_with_the_result(studio: TestClient) -> None:
             """,
         )
     assert found.startswith("Result (placeholder of a dry run)")
+
+
+def test_a_schedule_says_which_field_is_wrong_and_when_it_runs(studio: TestClient) -> None:
+    def check(**params: str) -> Any:
+        return studio.get("/api/schedules/check", params={"file": "x.json", **params}).json()
+
+    zone = check(cron="0 9 * * 1-5", timezone="Berlin")
+    assert "no time zone 'Berlin'" in zone["problem"] and zone["next_runs"] == []
+    assert "cron expression isn't valid" in check(cron="99 9 * * *", timezone="UTC")["problem"]
+    fine = check(cron="30 9 * * *", timezone="UTC")
+    assert fine["problem"] is None and len(fine["next_runs"]) == 3
+    assert all("T09:30:00" in moment for moment in fine["next_runs"])
+
+
+@needs_browser
+def test_a_weekday_schedule_needs_no_cron(studio: TestClient, tmp_path: Path) -> None:
+    (tmp_path / "workflows" / "broken.json").write_text('{"workflow_id": "broken"}')
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/schedules/new");
+            const file = page.getByLabel("Workflow", { exact: true });
+            const broken = await file.locator('option[value="broken.json"]').evaluate((e) => e.disabled);
+            const chosen = await file.inputValue();
+            await page.getByLabel("How often").selectOption("weekdays");
+            await page.getByLabel("Time", { exact: true }).fill("07:45");
+            await page.getByText(/Next: /).waitFor();
+            await page.getByLabel("Time", { exact: true }).fill(""); // stays at the last time
+            await page.getByRole("button", { name: "Create schedule" }).click();
+            await page.getByText("Choose the workflow to run.").waitFor();
+            await file.selectOption("single_task_summary.json");
+            await page.locator(".input-editor .run-input-form").waitFor();
+            await page.getByRole("button", { name: "Create schedule" }).click();
+            await page.locator("td code", { hasText: "45 7 * * 1-5" }).waitFor();
+            return [broken, chosen];
+            """,
+        )
+    assert found == [True, ""]
+
+
+@needs_browser
+def test_the_first_steps_show_until_there_are_runs(studio: TestClient) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            {NAME.replace("await page", 'await open(""); await page', 1)}
+            await page.reload();
+            await page.route("**/api/models", (route) => route.fulfill({{ json: {{ models: [], discovery_error: "Connection refused" }} }}));
+            await page.reload();
+            const steps = page.locator(".first-steps li");
+            await steps.first().waitFor();
+            const count = await steps.count();
+            const name = await steps.first().getAttribute("class");
+            await page.getByText(/doesn't answer as expected: Connection refused/).waitFor();
+            await page.getByRole("button", {{ name: "Dismiss" }}).click();
+            await page.locator(".tiles").waitFor();
+            await page.reload();
+            await page.locator(".tiles").waitFor();
+            return [count, name, await steps.count()];
+            """,
+        )
+    assert found == [3, "done", 0]
+
+
+@needs_browser
+def test_an_unknown_address_is_no_list_of_runs(studio: TestClient) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            const said = [];
+            for (const hash of ["#/doesnotexist", "#/runs/nope", "#/workflows/nope.json", "#/escalations/nope", "#/?status=failed"]) {
+                await open(hash);
+                await page.reload();
+                await page.locator("main h1").waitFor();
+                said.push([await page.locator("main h1").innerText(), await page.getByText("may have been deleted").count()]);
+            }
+            return said;
+            """,
+        )
+    missing = ["This page can't be shown", 1]
+    assert found == [["Page not found", 0], missing, missing, missing, ["Runs", 0]]
+
+
+@needs_browser
+def test_run_is_above_the_graph_on_a_phone_and_the_menu_works_by_keyboard(
+    studio: TestClient,
+) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await page.setViewportSize({ width: 390, height: 844 });
+            await open("#/workflows/single_task_summary.json");
+            const top = (selector) => page.locator(selector).first().evaluate((e) => e.getBoundingClientRect().top);
+            await page.locator(".run-panel").waitFor();
+            const above = await top(".run-panel") < await top(".workflow-main");
+            const menu = page.locator("details.menu");
+            await menu.locator("summary").focus();
+            await page.keyboard.press("Enter");
+            const items = await menu.getByRole("button").count();
+            await page.keyboard.press("Escape");
+            const closed = !(await menu.evaluate((e) => e.open));
+            return [above, items, closed, await menu.locator("summary").evaluate((e) => e === document.activeElement)];
+            """,
+        )
+    assert found == [True, 5, True, True]
+
+
+@needs_browser
+def test_saved_settings_are_not_drawn_over_another_page_or_a_new_change(
+    studio: TestClient,
+) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/settings/project");
+            const runs = page.getByLabel(/^Baseline runs/);
+            await page.locator("details.advanced summary").click();
+            const save = page.getByRole("button", { name: "Save", exact: true });
+            await runs.fill("70");
+            await save.click();
+            await page.getByText(/^Saved to/).waitFor();
+            await runs.fill("71"); // before the page is drawn anew
+            await page.waitForTimeout(1500);
+            const kept = [await runs.inputValue(), await page.getByText("Unsaved changes").count()];
+            await save.click();
+            await until(async () => await page.getByText("Unsaved changes").count() === 0);
+            await page.getByRole("link", { name: "You", exact: true }).click();
+            await page.waitForTimeout(1500);
+            return [...kept, dialogs.length, await page.locator("main h1").innerText()];
+            """,
+        )
+    assert found == ["71", 1, 0, "Your settings"]

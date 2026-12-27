@@ -302,6 +302,38 @@ def test_a_request_says_what_it_is_about_and_when_it_decides_itself() -> None:
 
 
 @needs_node
+def test_usual_times_are_chosen_and_others_stay_cron() -> None:
+    usual = ["5 * * * *", "30 7 * * *", "0 9 * * 1-5", "15 18 * * 0", "0 8 * * 5"]
+    other = [
+        "*/5 * * * *",
+        "0 9 1 * *",
+        "0 9,12 * * *",
+        "0 9 * * 1,3",
+        "0 25 * * *",
+        "",
+        "0 * * * 1",
+    ]
+    choices = _lib(*(("scheduleChoice", [cron]) for cron in [*usual, *other]))
+    assert [c["every"] for c in choices[:5]] == ["hour", "day", "weekdays", "week", "week"]
+    assert (choices[3]["time"], choices[3]["day"]) == ("18:15", "0")
+    assert {c["every"] for c in choices[5:]} == {"custom"}
+    assert _lib(*(("cronOf", [c]) for c in choices[:5])) == usual
+
+
+@needs_node
+def test_only_steps_that_close_no_loop_are_offered() -> None:
+    waits = {"a": [], "b": ["a"], "c": ["b"], "d": []}
+    nodes = [{"node_id": i, "dependencies": d} for i, d in waits.items()]
+    loop = [{"node_id": "x", "dependencies": ["y"]}, {"node_id": "y", "dependencies": ["x"]}]
+    assert _lib(
+        ("possibleDependencies", [nodes, "a"]),
+        ("possibleDependencies", [nodes, "c"]),
+        ("possibleDependencies", [nodes, "d"]),
+        ("possibleDependencies", [loop, "x"]),
+    ) == [["d"], ["a", "d"], ["a", "b", "c"], []]
+
+
+@needs_node
 def test_trigger_names_how_a_run_started() -> None:
     runs = [
         {"tags": []},
@@ -1359,7 +1391,7 @@ const [url, run] = process.argv.slice(1);
     await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
     out.edges[hash] = await page.evaluate(() => document.querySelector("main h1").closest("main > *").getBoundingClientRect().x);
     out.heights[hash] = await page.evaluate(() => [...document.querySelectorAll(
-      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")]
+      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")].filter((e) => !e.closest(".menu-items"))
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
     await page.close();
   }
@@ -1612,18 +1644,20 @@ const [url, shots] = process.argv.slice(1);
   await page.locator(".empty").waitFor();
   out.atFirst = await page.locator("main textarea").count();
   await open.click();
-  await cron.waitFor();
+  const every = form.getByLabel("How often");
+  await every.waitFor();
   out.new = [await hash(), await page.locator(".breadcrumb").textContent(), await page.locator("nav a.active").textContent()];
   await form.getByRole("link", { name: "Cancel" }).click();
   await page.locator(".empty").waitFor();
   await page.goBack();
-  await cron.waitFor();
+  await form.getByLabel("Workflow", { exact: true }).selectOption({ index: 1 });
   // The example input, once loaded: a form of the workflow's input schema, or its JSON
   await page.locator(".input-editor .run-input-form textarea").first().waitFor();
   out.inputLabels = await page.locator(".input-editor .field label").allTextContents();
   await form.getByRole("radio", { name: "JSON" }).click();
   out.inputJson = JSON.parse(await page.getByLabel("Workflow input (JSON)").inputValue());
   await form.getByRole("radio", { name: "Form" }).click();
+  await every.selectOption("custom");
   await cron.fill("nonsense");
   await button("Create schedule").click();
   await form.locator(".error:not(.field-note), .problem").first().waitFor(); // a refused schedule keeps the form
@@ -1634,10 +1668,11 @@ const [url, shots] = process.argv.slice(1);
   out.afterCreate = await hash();
   await shot("schedule-list");
   await page.locator("td.row-action").getByRole("link", { name: "Edit" }).click();
-  await cron.waitFor();
+  await every.waitFor();
   await page.reload(); // the form has its own address
-  await cron.waitFor();
-  out.edited = [await page.locator("h1").textContent(), await cron.inputValue()];
+  await every.waitFor();
+  out.edited = [await page.locator("h1").textContent(), await cron.inputValue(), await every.inputValue()];
+  await every.selectOption("custom");
   await cron.fill("0 8 * * *");
   await button("Save").click();
   await page.locator("td code", { hasText: "0 8 * * *" }).waitFor();
@@ -1646,7 +1681,7 @@ const [url, shots] = process.argv.slice(1);
   out.gone = await page.locator("main .error").textContent();
   await page.setViewportSize({ width: 390, height: 740 });
   await page.goto(`${url}/#/schedules/new`);
-  await cron.waitFor();
+  await every.waitFor();
   out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   await shot("schedule-phone");
   await browser.close();
@@ -1678,7 +1713,7 @@ def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> N
     assert out["errors"] == []
     assert out["atFirst"] == 0  # the list has no form
     assert out["new"] == ["#/schedules/new", "Schedules/New schedule", "Schedules"]
-    assert out["edited"] == ["Edit schedule", "0 9 * * 1-5"]
+    assert out["edited"] == ["Edit schedule", "0 9 * * 1-5", "weekdays"]
     assert out["inputLabels"] and isinstance(out["inputJson"], dict) and out["inputJson"]
     assert out["afterCreate"] == out["afterSave"] == "#/schedules"
     assert "doesn't exist" in out["gone"]
@@ -2040,7 +2075,7 @@ const [url, definition, shots] = process.argv.slice(1);
   const input = page.locator(".path-input > select + input").first();
   const state = async () => ({ select: await select.isVisible(), chosen: await select.inputValue(),
     input: await input.isVisible(), value: await input.inputValue() });
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   await select.waitFor();
   out.options = await select.locator("option").allTextContents();
   out.unlisted = await state();
@@ -2125,7 +2160,7 @@ const [url, shots] = process.argv.slice(1);
     await page.getByText("Saved to").waitFor({ state: "detached" }); // the page is drawn anew
     await box("basic-tools").waitFor();
   };
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   await box("basic-tools").waitFor();
   out.servers = await page.locator(".mcp-server > label code").allTextContents();
   out.broken = await page.locator(".mcp-server", { hasText: "broken" }).locator(".error").textContent();
@@ -2211,7 +2246,7 @@ const [url, shots] = process.argv.slice(1);
   await page.request.post(`${url}/api/escalations/${asked.escalation_id}/resolve`, { data: { responder: "alex", action: "approve" } });
   await calls(first);
   await shot("approves-run");
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   const server = page.locator(".mcp-server", { hasText: "ledger" });
   await server.locator("summary").click();
   out.switches = await page.locator("input[data-unattended]").evaluateAll((all) => all.map((i) => i.dataset.unattended));
@@ -2302,7 +2337,7 @@ const [url, shots] = process.argv.slice(1);
   page.setDefaultTimeout(20000);
   const out = { errors: [] };
   page.on("pageerror", (error) => out.errors.push(error.message));
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   const box = (file) => page.locator(`input[data-workflow="${file}"]`);
   await box("fine.json").waitFor();
   const state = async (file) => [await box(file).isChecked(), await box(file).isEnabled()];
@@ -2752,6 +2787,8 @@ const [url, run, node, shots] = process.argv.slice(1);
   await panel.getByRole("textbox", { name: "Long text" }).click(); // its label, not a button, names it
   await shot("form-input");
   // The panel's buttons end or start on the middle of the side column, as the page's actions do
+  out.formActions = await panel.locator(".json-actions").count();
+  await panel.getByRole("radio", { name: "JSON" }).click(); // the actions for the whole input
   out.labels = await panel.locator(".json-actions button").allTextContents();
   out.offGrid = await page.evaluate(() => {
     const box = (e) => e.getBoundingClientRect();
@@ -2764,12 +2801,10 @@ const [url, run, node, shots] = process.argv.slice(1);
   await button("Copy").click();
   await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("{"));
   out.whole = JSON.parse(await copied());
-  await copy("[1]");
-  await button("Paste").click();
-  await note.waitFor();
-  out.notAnObject = await note.textContent();
   await copy('{"text": "all of it"}');
   await button("Paste").click();
+  await page.waitForFunction(() => document.querySelector(".run-input").value.includes("all of it"));
+  await panel.getByRole("radio", { name: "Form" }).click();
   await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "all of it");
 
   // A run's input and output as forms, or JSON
@@ -2854,9 +2889,9 @@ def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path
         "tone": "formal",
         "place": {"city": "Bonn"},
     }
+    assert out["formActions"] == 0  # each action once: at its field
     assert out["labels"] == ["Copy", "Paste", "Download", "Upload"]
     assert out["offGrid"] == []
-    assert out["notAnObject"] == "Not a JSON object"
     # In the schema's order, by its titles
     assert out["shown"] == ["Long textWhat to sum up", "count", "place", "city"]
     assert out["values"] == ["Hello\nworld", "2", "Rome"]
@@ -2886,12 +2921,13 @@ const [url, definition, shots] = process.argv.slice(1);
   const out = { type: await card.locator(".mapping-row").first().innerText() };
   await card.getByLabel("expressions: value").fill('["${load.output.sum} * 2"]');
   await card.getByLabel("expressions: value").press("Tab");
-  const load = card.getByRole("checkbox", { name: "load", exact: true });
-  await load.uncheck();
+  const load = card.getByRole("button", { name: "Remove the dependency on load" });
+  await load.click();
+  await load.waitFor({ state: "detached" });
   await card.getByRole("button", { name: "Add an input" }).click();
   await card.getByLabel("input: path").fill("load.output.count");
   await card.getByLabel("input: path").press("Tab");
-  out.connected = await load.isChecked();
+  out.connected = await load.count() === 1;
   await card.getByLabel("input: transform").fill("length");
   await card.getByLabel("input: transform").press("Tab");
   await card.getByLabel("input: copied or fixed").selectOption("value");

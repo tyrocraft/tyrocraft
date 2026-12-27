@@ -1,5 +1,5 @@
 "use strict";
-// Settings page (#/settings): your preferences, kept in this browser, and the
+// Settings pages: #/settings, your preferences, kept in this browser, and #/settings/project, the
 // project settings, kept in studio.json on the server (GET/PUT api/settings).
 // Uses icon from icons.js, and el, fill and show from app.js (loaded after this file, called later).
 
@@ -172,23 +172,23 @@ const PROJECT_FIELDS = [
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task steps that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
-  { group: "Runs", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
-  { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
+  { group: "Advanced", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
+  { group: "Advanced", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
   { group: "Runs", name: "max_jobs", number: true, placeholder: "no limit", label: "Runs at a time", hint: "The most runs a worker executes at a time; the others stay queued. Runs waiting for a person don't count. Lower it if a local model server gets too many requests. Applies at once to the Studio's own worker; a separate worker reads it when it starts, unless it has --max-jobs." },
   { group: "Timeouts", name: "workflow_timeout_seconds", number: true, placeholder: "1800", label: "Workflow default (s)", hint: "For workflows that set no timeout. Covers the whole run, e.g. all turns of a conversation; time spent waiting for a person doesn't count." },
   { group: "Timeouts", name: "node_timeout_seconds", number: true, placeholder: "no limit", label: "Task step default (s)", hint: "For task steps (LLM steps) that set no timeout: how long each attempt may take." },
-  { group: "Timeouts", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
-  { group: "Timeouts", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task step override (s)", hint: "Replaces the timeout of every task step. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
+  { group: "Advanced", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
+  { group: "Advanced", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task step override (s)", hint: "Replaces the timeout of every task step. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
   { group: "Token limits", name: "default_max_tokens", number: true, placeholder: "server decides", label: "Per request default", hint: "max_tokens of task steps (LLM steps) that end up with none: how long an answer may be, a reasoning model's thinking included." },
   { group: "Token limits", name: "default_token_budget", number: true, placeholder: "no limit", label: "Per run default", hint: "Token budget of workflows that set no number (a label such as \"tight\" isn't one): what all LLM steps of a run may use together. A run that uses it up fails." },
-  { group: "Token limits", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task step, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
-  { group: "Token limits", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
-  { group: "Runs", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
+  { group: "Advanced", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task step, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
+  { group: "Advanced", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
+  { group: "Advanced", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
-  { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A step's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
-  { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
-  { group: "Inbox", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
-  { group: "Inbox", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
+  { group: "Advanced", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A step's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
+  { group: "Advanced", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
+  { group: "Advanced", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
+  { group: "Advanced", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored. To use another variable, change api_key_env in the settings file and restart the Studio." },
 ];
 
@@ -389,33 +389,41 @@ function projectSection(data) {
       fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
       return;
     }
-    unsavedSettings = () => false;
+    saved = JSON.stringify(body);
+    showUnsaved();
     forgetModels();  // the base URL may have changed
     forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
-    setTimeout(() => show(...settingsSections(result)), 1200);
+    // Drawn anew with what was saved, unless another page is open by then or something was changed
+    setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
   };
   // The Save bar sticks to the bottom of the window and says when there are unsaved changes
   const dirty = el("span", { class: "muted small", role: "status" });
   const discard = el("button", { type: "button", hidden: "", onclick: () => { unsavedSettings = () => false; route(); } }, "Discard");
-  const saved = JSON.stringify(collect());
+  let saved = JSON.stringify(collect());
   unsavedSettings = () => section.isConnected && JSON.stringify(collect()) !== saved;
   const bar = el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), discard, dirty, message);
   const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
       editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
-        el("code", {}, data.root), ". Unlike your own preferences above, changes here apply once you save them."]
+        el("code", {}, data.root), ". Changes here apply once you save them."]
         : "Read-only: the studio was started without a settings file."),
-    Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
+    Object.entries(groups).filter(([name]) => name !== "Advanced")
+      .map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
+    // Rarely changed: folded, unless something in it is wrong
+    el("details", { class: "settings-group advanced", ...(groups.Advanced.some((e) => e.matches(".setting-error") && e.textContent) ? { open: "" } : {}) },
+      el("summary", {}, "Advanced"), groups.Advanced),
     editable ? bar : message);
+  const showUnsaved = () => {
+    const changed = unsavedSettings();
+    dirty.textContent = changed ? "Unsaved changes" : "";
+    discard.hidden = !changed;
+    bar.classList.toggle("unsaved", changed);
+  };
   for (const kind of ["input", "change"]) {
     section.addEventListener(kind, (event) => {
-      if (!event.target.closest(".settings-group")) return;
-      const changed = unsavedSettings();
-      dirty.textContent = changed ? "Unsaved changes" : "";
-      discard.hidden = !changed;
-      bar.classList.toggle("unsaved", changed);
+      if (event.target.closest(".settings-group")) showUnsaved();
     });
   }
   return section;
@@ -435,24 +443,26 @@ function serverSection(data) {
 }
 
 // A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
-function settingsSections(data) {
-  const cards = [preferencesSection(), projectSection(data), serverSection(data)];
+function settingsSections(data, project) {
+  const cards = project ? [projectSection(data), serverSection(data)] : [preferencesSection()];
   const anchors = [];
   for (const card of cards) {
     anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
-    for (const legend of card.querySelectorAll("fieldset.settings-group > legend")) anchors.push([legend.parentElement, legend.textContent, true]);
+    for (const legend of card.querySelectorAll(".settings-group > :is(legend, summary)")) anchors.push([legend.parentElement, legend.textContent, true]);
   }
   const nav = el("nav", { class: "settings-nav", "aria-label": "Settings sections" },
     anchors.map(([target, label, sub]) => el("button", {
       type: "button", class: sub ? "link sub" : "link",
-      onclick: () => target.scrollIntoView({ behavior: "smooth", block: "start" }),
+      onclick: () => { if (target.localName === "details") target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, label)));
-  return [pageHead("Settings", "Your preferences are kept in this browser; the project's are shared through its settings file."),
+  const tab = (href, label, on) => el("a", { href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
+  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio, through its settings file." : "Your preferences, kept in this browser."),
+    el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project)),
     el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }
 
-function renderSettings(data) {
-  show(...settingsSections(data));
+function renderSettings(data, project) {
+  show(...settingsSections(data, project));
 }
 
 // Folder picker: browses the server's disk (GET api/browse), as the studio reads paths there.

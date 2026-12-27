@@ -26,7 +26,17 @@ Do this first: without a name you can't answer requests or cancel runs.
 
 Your name is recorded with everything you claim, answer or cancel. It is not a login: the Studio doesn't check who you are. It is kept in this browser only, so set it again when you use another browser or computer.
 
-On the same card you can choose a light or dark theme, and **Notify me of new Inbox items** to get a browser notification while the Studio is open in a tab.
+On the same page you can choose a light or dark theme, and **Notify me of new Inbox items** to get a browser notification while the Studio is open in a tab.
+
+## Set up a model
+
+Steps that an AI does need a model. Without one you can still start dry runs, and workflows that only use tools and people.
+
+1. Open **Settings** and click **Project**.
+2. Under **Model**, enter the **Base URL** of the server, such as `http://localhost:8000/v1`, and click **Save**.
+3. The Studio lists the models that the server offers: choose the **Default model** and save again. If the server can't be reached, the page says why.
+
+If the server needs a key, whoever runs the Studio sets it before starting it: it never goes through the browser.
 
 ## Find your way around
 
@@ -38,7 +48,7 @@ On the same card you can choose a light or dark theme, and **Notify me of new In
 | **Analytics** | How well each workflow does over time |
 | **More** | Logs (technical messages, for whoever looks after the Studio) and Schemas |
 | **Inbox** | Requests waiting for a person, and runs that finished; the number shows how many items are open |
-| **Settings** (the gear) | Your name and preferences, and the project's settings |
+| **Settings** (the gear) | **You**: your name and preferences. **Project**: the model, folders and limits, for everyone |
 
 In a narrow window the sections show as icons, and on a phone they are at the bottom of the screen.
 

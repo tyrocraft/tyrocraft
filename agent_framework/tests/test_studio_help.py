@@ -112,6 +112,7 @@ def test_every_place_has_its_help() -> None:
         "/analytics/w": "track-quality",
         "/schedules": "run-workflows#run-on-a-schedule",
         "/settings": "getting-started#set-your-name",
+        "/settings/project": "getting-started#set-up-a-model",
         "/logs": "getting-started",
     }
     found = _help(f"{json.dumps(list(places))}.map((hash) => help.helpFor(hash))")

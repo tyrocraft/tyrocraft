@@ -93,10 +93,10 @@ Open it under **Workflows**:
 
 - **Edit** opens a copy with the next version number. Save it as a new version.
 - **Edit a copy** is the same for a prebuilt workflow or an example, which can't be changed itself.
-- **Duplicate** opens a copy as a separate workflow.
+- **More**, then **Duplicate** opens a copy as a separate workflow.
 
 A [schedule](run-workflows.md#run-on-a-schedule) keeps using the workflow file chosen in it, so choose the new version there if you saved it under a new name.
 
-To see a workflow in bpmn.io or another BPMN tool, use **BPMN** on its page. The file has the whole workflow in it, also the instructions to the model, so others can import it too. You can rename and move steps there and bring it back with **Import BPMN**. If you add, remove or reconnect steps, it has to be built anew. **Diagram only** downloads just the drawing, to share it.
+To see a workflow in bpmn.io or another BPMN tool, use **More**, then **Download as BPMN** on its page. The file has the whole workflow in it, also the instructions to the model, so others can import it too. You can rename and move steps there and bring it back with **Import BPMN**. If you add, remove or reconnect steps, it has to be built anew. **Download the BPMN diagram** gives just the drawing, to share it.
 
-To give a workflow to someone else, use **Self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.
+To give a workflow to someone else, use **More**, then **Download self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.

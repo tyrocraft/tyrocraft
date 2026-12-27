@@ -23,6 +23,7 @@ const HELP_FOR = [
   [/^\/workflows/, "run-workflows#start-a-run"],
   [/^\/runs\//, "run-workflows#read-the-result"],
   [/^\/(\?|$)/, "run-workflows#follow-a-run"],
+  [/^\/settings\/project/, "getting-started#set-up-a-model"],
   [/^\/settings/, "getting-started#set-your-name"],
 ];
 

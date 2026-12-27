@@ -1272,6 +1272,8 @@ class ScheduleCheck(Model):
     interval_seconds: Optional[Number]
     p95_seconds: Optional[Number] = Field(description="The workflow's p95 duration, if known")
     too_often: bool
+    problem: Optional[str] = Field(None, description="Of the time zone or the cron expression")
+    next_runs: List[str] = Field(description="The next three")
 
 
 class SavedSchedule(Schedule):
