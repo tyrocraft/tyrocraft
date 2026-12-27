@@ -72,8 +72,9 @@ def get_schedule(ctx: "AppContext", schedule_id: str) -> Schedule:
 def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> ScheduleCheck:
     """How often a schedule of ``file`` would run, against the p95 duration of its runs.
 
-    ``interval_seconds``: the shortest time between two runs (None: invalid
-    cron or time zone, or fewer than two runs); ``p95_seconds``: the p95
+    ``problem``: what is wrong with the time zone or the cron expression; ``next_runs``: the next
+    three; ``interval_seconds``: the shortest time between two runs (None: with a problem, or
+    fewer than two runs); ``p95_seconds``: the p95
     duration of the workflow's last counted runs (None: too few);
     ``too_often``: the first is shorter than the second.
     """
@@ -85,13 +86,29 @@ def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> Sc
             kpis = workflow_analytics(logger, workflow_id, **ctx.analytics_options())
         p95_ms = kpis["workflow"]["duration_ms"]["p95"]
         p95 = p95_ms / 1000 if p95_ms is not None else None
+    interval, problem = None, None
+    next_runs: List[str] = []
     try:
         zone = ZoneInfo(timezone or local_timezone())
-        interval = min_interval_seconds(Cron(cron), zone, datetime.now(UTC))
-    except (CronError, ValueError, ZoneInfoNotFoundError):
-        interval = None
+    except (ValueError, OSError, ZoneInfoNotFoundError):
+        problem = f"There is no time zone '{timezone}': use a name such as Europe/Berlin"
+    else:
+        try:
+            when = Cron(cron)
+            interval = min_interval_seconds(when, zone, datetime.now(UTC))
+            after: Optional[datetime] = datetime.now(UTC)
+            while len(next_runs) < 3 and after and (after := when.next_after(after, zone)):
+                next_runs.append(after.astimezone(UTC).isoformat())
+        except (CronError, ValueError) as e:
+            problem = f"The cron expression isn't valid: {e}"
     too_often = interval is not None and p95 is not None and interval < p95
-    return ScheduleCheck(interval_seconds=interval, p95_seconds=p95, too_often=too_often)
+    return ScheduleCheck(
+        interval_seconds=interval,
+        p95_seconds=p95,
+        too_often=too_often,
+        problem=problem,
+        next_runs=next_runs,
+    )
 
 
 def create_schedule(ctx: "AppContext", document: Any) -> SavedSchedule:

@@ -103,7 +103,7 @@ async function renderLogs(first) {
   const jump = el("button", { type: "button", class: "primary log-jump", hidden: "" });
   const state = el("span", { class: "muted", role: "status" });
   const off = el("p", { class: "muted", hidden: "" }, "New records are not stored: the log level is off. ",
-    el("a", { href: "#/settings" }, "Change it in Settings"));
+    el("a", { href: "#/settings/project" }, "Change it in Settings"));
 
   const toEnd = () => { box.scrollTop = box.scrollHeight; };
   const describe = () => {

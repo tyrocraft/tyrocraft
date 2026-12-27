@@ -612,6 +612,36 @@
     return { oneByOne, stages: stages.length, widest: Math.max(0, ...stages.map((ids) => ids.length)), items };
   }
 
+  // The steps that node_id can wait for: not those it waits for already, nor those that wait for it
+  function possibleDependencies(nodes, nodeId) {
+    const waits = (node) => (Array.isArray(node?.dependencies) ? node.dependencies : []);
+    const later = new Set([nodeId]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const node of nodes) {
+        if (!later.has(node.node_id) && waits(node).some((id) => later.has(id))) grew = Boolean(later.add(node.node_id));
+      }
+    }
+    const chosen = waits(nodes.find((node) => node.node_id === nodeId));
+    return nodes.map((node) => node.node_id).filter((id) => id && !later.has(id) && !chosen.includes(id));
+  }
+
+  // A cron expression as the choices of the schedule form: { every: hour | day | weekdays | week |
+  // custom, time: "HH:MM", day: "0"–"6" (Sunday first) }, and back
+  function scheduleChoice(expression) {
+    const [, minute, hour, dow] = /^(\d{1,2}) (\*|\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(String(expression ?? "").trim().replace(/\s+/g, " ")) ?? [];
+    const custom = { every: "custom", time: "09:00", day: "1" };
+    if (minute === undefined || Number(minute) > 59 || Number(hour) > 23) return custom;
+    const time = `${(hour === "*" ? "00" : hour).padStart(2, "0")}:${minute.padStart(2, "0")}`;
+    if (hour === "*") return dow === "*" ? { ...custom, every: "hour", time } : custom;
+    return { every: dow === "*" ? "day" : dow === "1-5" ? "weekdays" : "week", time, day: /^\d$/.test(dow) ? String(dow % 7) : "1" };
+  }
+  function cronOf({ every, time, day }) {
+    const [hour, minute] = String(time || "09:00").split(":").map(Number);
+    const at = `${minute} ${hour} * *`;
+    return { hour: `${minute} * * * *`, day: `${at} *`, weekdays: `${at} 1-5`, week: `${at} ${day}` }[every];
+  }
+
   // The nodes reached from one along key ("before" or "after"), directly or through others
   function planReach(items, item, key, found = new Set()) {
     for (const id of item[key]) {
@@ -625,7 +655,7 @@
   const STEP_TYPES = { task: "task", workflow: "runs an existing workflow", condition: "yes or no", switch: "one of several ways", approval: "a person decides", input: "a person does it", for_each: "for each item", merge: "puts results together", pick_best: "takes the best" };
   const stepType = (type) => STEP_TYPES[type] || type;
 
-  const api = { shownStatus, word, requestKind, requestLine, requestDeadline, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
+  const api = { shownStatus, word, requestKind, requestLine, requestDeadline, possibleDependencies, scheduleChoice, cronOf, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
     nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, fieldError, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

@@ -59,14 +59,14 @@ A schedule starts a real run by itself, such as every weekday at 9:00.
 
 1. Open **Schedules** and click **New schedule**.
 2. Choose the **Workflow**.
-3. Enter the time under **Cron**. The Studio shows in words what you typed, such as *At 09:00 on weekdays*.
-4. Enter your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
+3. Choose under **When** how often it runs, and at what time. The Studio shows the next times.
+4. Choose your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
 5. Check the **Input**, filled in as for a single run: every run gets the same.
 6. Click **Create schedule**.
 
 <!-- screenshot: schedule | The form of a new schedule for every weekday at 9:00 -->
 
-The five parts of a **Cron** time are minute, hour, day of the month, month and day of the week; `*` means every:
+For other times choose **Custom (cron)**. Its five parts are minute, hour, day of the month, month and day of the week; `*` means every:
 
 | Cron | Runs |
 |---|---|

@@ -20,7 +20,8 @@ const steady = (text) => text
   .replace(/"duration_p95":\s*[\d.]+/g, '"duration_p95":2400')
   .replace(/\[[^[\]]*"duration_ms"[^[\]]*\]/g, "[]") // marked as slower than usual
   .replace(/"p95_seconds":\s*[\d.]+/g, '"p95_seconds":2.4')
-  .replace(/"timezone":\s*"[^"]*"/g, '"timezone":"Etc/UTC"'); // the server's
+  .replace(/"timezone":\s*"[^"]*"/g, '"timezone":"Etc/UTC"') // the server's
+  .replace(/"next_runs":\s*\[[^\]]*\]/g, '"next_runs":["2026-01-06T09:00:00Z","2026-01-07T09:00:00Z","2026-01-08T09:00:00Z"]');
 
 // In the page: is a visible part of the new PNG different from the old image? The new one as WebP
 async function compare([png, old]) {
@@ -70,10 +71,7 @@ async function compare([png, old]) {
     await page.goto(`${job.url}/#${shot.page}`);
     await page.locator("#view > *").first().waitFor();
     if (shot.click) await page.getByRole("button", { name: shot.click, exact: true }).click();
-    if (shot.fill) {
-      await page.getByPlaceholder(shot.fill).fill(shot.fill);
-      await page.getByPlaceholder(shot.fill).blur();
-    }
+    for (const [name, value] of shot.choose) await page.getByLabel(name, { exact: true }).selectOption(value);
     // Parts that load after the page, some with one request after the other
     lastRequest = Date.now();
     while (inFlight || Date.now() - lastRequest < 1000) await page.waitForTimeout(50);
