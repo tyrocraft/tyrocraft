@@ -525,7 +525,7 @@ class WorkflowValidator:
 
         Checks:
         - Input mapping sources (``from``, and ``${...}`` in ``value``) reference valid paths
-        - workflow_input references exist in workflow input schema
+        - The fields themselves are compared with their schemas in :mod:`.mapping_fields`
         - ``available.models`` / ``available.tools`` (the run's) are always valid
         - Node output references point to nodes that are dependencies
         - Loop context references are valid (for nodes in loop group_nodes)
