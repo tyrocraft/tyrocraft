@@ -1,6 +1,7 @@
 """The Studio by keyboard and screen reader: every page checked with axe, and what live updates do."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any, List
 
@@ -66,13 +67,14 @@ def _pages(studio: TestClient) -> List[str]:  # noqa: F811
 
 
 @needs_browser
-@pytest.mark.skipif(not AXE.exists(), reason="needs axe-core: scripts/check_js.sh installs it")
 @pytest.mark.parametrize("theme, width", [("light", 1440), ("dark", 1440), ("light", 390)])
 def test_every_page_is_accessible(
     studio: TestClient,  # noqa: F811
     theme: str,
     width: int,
 ) -> None:
+    if not AXE.exists() and not os.environ.get("REQUIRE_BROWSER"):
+        pytest.skip("needs axe-core: scripts/check_js.sh installs it")
     with _serving(studio.app) as url:
         found: Any = in_browser(
             url,
@@ -88,22 +90,24 @@ def test_every_page_is_accessible(
                 await page.locator("main h1").first().waitFor();
                 await page.waitForLoadState("networkidle").catch(() => {{}});
                 await page.addScriptTag({{ path: {json.dumps(str(AXE))} }});
-                const [problems, title, headings, over] = await page.evaluate(async () => {{
+                const [problems, title, headings, over, wide] = await page.evaluate(async () => {{
                     const {{ violations }} = await axe.run(document, {{ runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"],
                         rules: {{ region: {{ enabled: false }}, "heading-order": {{ enabled: false }} }} }});
                     return [violations.map((v) => `${{v.id}}: ${{v.nodes.slice(0, 2).map((n) => n.html.slice(0, 160)).join(" / ")}}`),
                         document.title, document.querySelectorAll("h1").length,
-                        document.documentElement.scrollWidth - document.documentElement.clientWidth];
+                        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                        [...document.querySelectorAll("main *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1
+                            && !e.closest(".subtabs, .chips, .table-scroll:has(> table), .graph-view")).slice(0, 4).map((e) => e.outerHTML.slice(0, 90))];
                 }});
                 for (const problem of problems) found.problems.push(`${{name}} ${{problem}}`);
                 if (headings !== 1) found.problems.push(`${{name}} has ${{headings}} h1`);
-                if (over > 0) found.problems.push(`${{name}} scrolls sideways by ${{over}} px`);
+                if (over > 0) found.problems.push(`${{name}} scrolls sideways by ${{over}} px: ${{wide.join(" / ")}}`);
                 found.titles[name] = title;
             }}
             return found;
             """,
         )
-    assert found["problems"] == []
+    assert not found["problems"], "\n".join(found["problems"])
     titles = found["titles"]
     assert all(title.endswith(" · Workflow Studio") for title in titles.values()), titles
     assert titles["/inbox"].startswith("Inbox (1)")

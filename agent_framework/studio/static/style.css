@@ -226,7 +226,7 @@ nav .count:empty { display: none; }
 
 /* ── Page ────────────────────────────────────────────────────────────── */
 main { padding: var(--space-6) var(--space-7) var(--space-9); max-width: var(--page-w); margin: 0 auto; }
-h1 { font-size: var(--text-xl); font-weight: var(--bold); letter-spacing: -0.02em; margin: var(--space-2) 0 var(--space-5); }
+h1 { overflow-wrap: anywhere; font-size: var(--text-xl); font-weight: var(--bold); letter-spacing: -0.02em; margin: var(--space-2) 0 var(--space-5); }
 h3 { font-size: var(--text-l); font-weight: var(--strong); margin: var(--space-7) 0 var(--space-4); }
 .log-heading { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-7) 0 var(--space-4); }
 .log-heading h3 { margin: 0; }
@@ -476,7 +476,7 @@ svg.graph .edge-label { font-size: var(--text-xs); fill: var(--muted); paint-ord
 .legend .edge-key.rejected::before { border-top: var(--line-strong) solid var(--bad-line); }
 
 /* ── JSON & prompts ──────────────────────────────────────────────────── */
-pre.json, pre.prompt, div.json {
+pre.json, pre.prompt, div.json { position: relative;
   margin: var(--space-3) 0 0; padding: var(--space-4) var(--space-5); overflow: auto;
   background: var(--surface-2); border: var(--line) solid var(--border); border-radius: var(--radius-sm);
   font-family: var(--mono); font-size: var(--text-xs); line-height: 1.6;
@@ -642,7 +642,7 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
   nav a { padding: 0 var(--space-4); }
   main { padding: var(--space-5) var(--space-5) var(--space-8); }
   .payload-pair { grid-template-columns: 1fr; }
-  table { display: block; overflow-x: auto; }
+  table:not(.table-scroll > table) { display: block; overflow-x: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -897,7 +897,7 @@ button.plan-toggle { flex: none; font-size: var(--text-xs); }
 .plan-links { display: flex; flex-wrap: wrap; margin-inline: calc(-1 * var(--space-3)); }
 
 /* Run list */
-.table-scroll { overflow-x: auto; border-radius: var(--radius); }
+.table-scroll { position: relative; overflow-x: auto; border-radius: var(--radius); }
 /* It goes on to the right (access.js) */
 .table-scroll.overflows { box-shadow: inset calc(-1 * var(--space-4)) 0 var(--space-4) calc(-1 * var(--space-4)) var(--muted); }
 table.runs td { vertical-align: middle; }
@@ -1382,7 +1382,7 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   label.switch-label input[type="checkbox"] { width: var(--icon-l); height: var(--icon-l); }
   .toolbar > select, input.list-search { flex: 1 1 100%; }
 
-  .table-scroll { overflow: visible; }
+  .table-scroll:has(> table.runs) { overflow: visible; } /* shown as cards */
   table.runs, table.runs tbody { display: block; }
   table.runs thead { display: none; }
   table.runs tr {

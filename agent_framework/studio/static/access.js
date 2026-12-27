@@ -83,11 +83,18 @@ const wideTables = new ResizeObserver((entries) => {
     if (!box) continue;
     const over = box.scrollWidth > box.clientWidth + 1;
     box.classList.toggle("overflows", over);
-    if (over) for (const [name, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", "Table, scrolls sideways"]]) box.setAttribute(name, value);
+    if (over) for (const [name, value] of [["tabindex", "0"], ["role", "group"], ["aria-label", "Table, scrolls sideways"]]) box.setAttribute(name, value);
     else for (const name of ["tabindex", "role", "aria-label"]) box.removeAttribute(name);
   }
 });
 function watchTables(root) {
+  for (const table of root.querySelectorAll("table")) {
+    if (table.closest(".table-scroll")) continue;
+    const box = document.createElement("div");
+    box.className = "table-scroll";
+    table.replaceWith(box);
+    box.append(table);
+  }
   for (const box of root.querySelectorAll(".table-scroll")) {
     wideTables.observe(box);
     if (box.firstElementChild) wideTables.observe(box.firstElementChild);

@@ -240,7 +240,7 @@ def test_a_rejection_is_not_shown_as_a_failure(studio: TestClient) -> None:
             await chip.waitFor();
             const list = [await page.locator("td .status").first().textContent(), await chip.textContent()];
             await open("#/runs/{asked["run_id"]}");
-            return [...list, await page.locator(".hero-text h2").textContent()];
+            return [...list, await page.locator(".hero-text h1").textContent()];
             """,
         )
     assert found[:2] == ["rejected", "Rejected1"] and found[2].startswith("Rejected by Ann")
