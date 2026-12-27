@@ -142,6 +142,10 @@ The documentation describes what the code does today, and changes in the same pu
 
   and commit what it changes: the images in its `images/` folder that look different from the last release's, and the links to new ones below their comments.
 
+## Issue numbers in the history
+
+The project moved here from a private repository, `agent-framework`. Its issues and pull requests stayed there: commit messages name them `agent-framework#123`, and comments in the code and tests name them `#123`.
+
 ## Releases
 
 What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](../CHANGELOG.md), in the pull request that changes it. Before 1.0, a minor version may break something, a patch version doesn't.
