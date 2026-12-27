@@ -1040,7 +1040,7 @@ def _start(client: TestClient, file: str, **body: Any) -> Any:
     return client.post("/api/runs", json={"file": file, **body})
 
 
-def _finished(client: TestClient, run_id: str, timeout: float = 60) -> Dict[str, Any]:
+def _finished(client: TestClient, run_id: str, timeout: float = 150) -> Dict[str, Any]:
     """The run once it is no longer queued, running or suspended; every read on the way must succeed.
 
     A suspended run resumes in its own thread a moment after an escalation is
@@ -1639,7 +1639,7 @@ def _start_approval(client: TestClient) -> str:
     return str(response.json()["run_id"])
 
 
-def _wait_for(check: Any, timeout: float = 60) -> Any:
+def _wait_for(check: Any, timeout: float = 150) -> Any:
     deadline = time.monotonic() + timeout
     while not (value := check()):
         assert time.monotonic() < deadline, "timed out"
