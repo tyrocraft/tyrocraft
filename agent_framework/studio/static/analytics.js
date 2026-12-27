@@ -109,7 +109,7 @@ function workflowTabs(workflowId, file, active) {
   const part = (name) => (file ? `#/workflows/${workflowPath(file)}${name === "overview" ? "" : `?tab=${name}`}` : null);
   return el("div", { class: "subtabs", role: "navigation", "aria-label": "Workflow" },
     tab("overview", "Overview", part("overview")),
-    tab("nodes", "Nodes", part("nodes")),
+    tab("nodes", "Steps", part("nodes")),
     tab("plan", "Plan", part("plan")),
     tab("definition", "Definition", part("definition")),
     tab("runs", "Runs", part("runs")),
@@ -140,7 +140,7 @@ function renderAnalyticsOverview(data) {
   show(
     pageHead("Analytics", rows.length
       ? `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
-        "Workflows with a node or success rate that got worse in the newest 10 runs come first."
+        "Workflows with a step or success rate that got worse in the newest 10 runs come first."
       : null),
     rows.length ? analyticsTiles(data.workflows) : null,
     rows.length
@@ -149,11 +149,11 @@ function renderAnalyticsOverview(data) {
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", { class: "num" }, "Runs"), el("th", { class: "num" }, "Success rate"),
           el("th", { class: "num" }, "Duration p50 / p95"), el("th", { class: "num" }, "Tokens p50 / p95"),
-          el("th", { title: "Nodes whose failure or first-pass rate got worse in the newest runs" }, "Degrading"), el("th", { class: "num" }, "Recommendations"))),
+          el("th", { title: "Steps whose failure or first-pass rate got worse in the newest runs" }, "Degrading"), el("th", { class: "num" }, "Recommendations"))),
         el("tbody", {}, rows)))
       : el("div", { class: "empty" },
         el("p", {}, el("strong", {}, "No finished runs to analyse yet.")),
-        el("p", { class: "muted" }, "Success rates, durations, tokens, degrading nodes and recommendations show up here " +
+        el("p", { class: "muted" }, "Success rates, durations, tokens, degrading steps and recommendations show up here " +
           "once a workflow has finished real runs (dry runs don't count)."),
         el("p", {}, linkButton("#/workflows", "Run a workflow", { primary: true, iconName: "play" }))));
 }
@@ -168,7 +168,7 @@ function analyticsTiles(workflows) {
     tile("Finished runs", workflows.reduce((sum, w) => sum + w.runs, 0), { note: `the last ${workflows[0]?.last ?? "N"} per workflow at most` }),
     tile("Getting worse", worse.length, {
       tone: worse.length ? "bad" : null,
-      note: worse.length ? worse.map((w, i) => [i ? ", " : "", toWorkflow(w)]) : "success and node rates holding",
+      note: worse.length ? worse.map((w, i) => [i ? ", " : "", toWorkflow(w)]) : "success and step rates holding",
     }),
     tile("Recommendations", recommendations ? [recommendations, " ", icon("arrow")] : "0", {
       href: recommendations ? "#/inbox" : null,
@@ -256,7 +256,7 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
       compared.map((name) => segmentSection(name, analysis.segments[name])),
       others.length ? el("p", { class: "muted" }, `Nothing to compare by ${others.join(", ")}: no executions differ only in ${others.length > 1 ? "one of these" : "this"}.`) : null);
   },
-  (error) => fill(panel, el("p", { class: "error" }, `Can't load the node's analysis: ${error.message}`)));
+  (error) => fill(panel, el("p", { class: "error" }, `Can't load the step's analysis: ${error.message}`)));
   return panel;
 }
 
@@ -301,7 +301,7 @@ function nodeTable(history, kpis, workflowId, last, redraw) {
   });
   return el("div", { class: "table-scroll" }, el("table", { class: "runs analytics-nodes" },
     gridColumns([1, 0.5, 0.5, 1], metrics.length - 2),
-    el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", { class: "num" }, "Executions"),
+    el("thead", {}, el("tr", {}, el("th", {}, "Step"), el("th", { class: "num" }, "Executions"),
       metrics.map((m) => el("th", { title: `Its newest value, over a window of ${history.window} runs, and its course over the runs shown` }, m.title)))),
     el("tbody", {}, rows)));
 }
@@ -351,7 +351,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
           el("span", { title: `since ${time(v.since)}` }, v.version)])]
           : versions.length ? el("span", { title: time(versions[0].since) }, `since ${window.studioLib.ago(versions[0].since)}`) : null,
       }),
-      tile("Nodes getting worse", worse === null ? "–" : worse.length, {
+      tile("Steps getting worse", worse === null ? "–" : worse.length, {
         tone: worse?.length ? "bad" : null,
         note: worse === null ? null : worse.length ? worse.map((id, i) => [i ? ", " : "", toNode(id)])
           : "failure and first-pass rates holding",
@@ -361,8 +361,8 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       lineChart(history.workflow, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions, trends }),
       lineChart(history.workflow, "duration_p95", { title: "Duration p95", format: duration, versions }),
       lineChart(history.workflow, "tokens", { title: "Tokens per run (mean)", format: asNumber(0), versions })),
-    el("h3", {}, "Nodes"),
-    history.nodes.length ? nodes : el("p", { class: "empty" }, "No node executions yet."),
+    el("h3", {}, "Steps"),
+    history.nodes.length ? nodes : el("p", { class: "empty" }, "No step runs yet."),
     lessonsSection(workflowId),
     decisionsSection(workflowId));
 }
@@ -380,7 +380,7 @@ function applyChanges(definition, changes) {
     let target = copy;
     if (change.node_id) {
       target = (copy.nodes || []).find((n) => n.node_id === change.node_id);
-      if (!target) { problems.push(`no node ${change.node_id} in this version`); continue; }
+      if (!target) { problems.push(`no step ${change.node_id} in this version`); continue; }
     }
     const keys = change.path.split(".");
     const last = keys.pop();
@@ -418,8 +418,8 @@ function decideOn(workflowId, { id, value }, verb) {
 // Saves the recommended prompt in the store and uses it in the nodes, after asking; whether it did
 async function applyPrompt(workflowId, recommendation, promptFile, nodes, message) {
   if (needName(message)) return false;
-  if (!nodes.length) { fill(message, el("span", { class: "error" }, "Tick at least one node.")); return false; }
-  if (!confirm(`Use the new prompt in ${nodes.length === 1 ? "1 node" : `${nodes.length} nodes`}, saved as ${promptFile}?\n\n` +
+  if (!nodes.length) { fill(message, el("span", { class: "error" }, "Tick at least one step.")); return false; }
+  if (!confirm(`Use the new prompt in ${nodes.length === 1 ? "1 step" : `${nodes.length} steps`}, saved as ${promptFile}?\n\n` +
       nodes.map((n) => `${n.workflow_id} / ${n.node_id}`).join("\n") +
       "\n\nLessons learned from errors with the old prompt no longer apply to them.")) return false;
   const send = (overwrite) => postJson(`api/recommendations/${encodeURIComponent(workflowId)}/apply`,
@@ -441,7 +441,7 @@ async function applyPrompt(workflowId, recommendation, promptFile, nodes, messag
 function promptUses(workflowId, recommendation, refresh) {
   const uses = recommendation.uses;
   if (!uses) return null;
-  if (!uses.length) return el("p", {}, "No node has the old prompt any more. Mark this as applied if you made the change.");
+  if (!uses.length) return el("p", {}, "No step has the old prompt any more. Mark this as applied if you made the change.");
   const saveAs = recommendation.save_as;
   if (!saveAs && uses.every((u) => u.workflow_id === workflowId && u.node_id === recommendation.node_id)) return null;
   const files = new Set(uses.map((u) => u.prompt_file));
@@ -470,7 +470,7 @@ function promptUses(workflowId, recommendation, refresh) {
     }
   };
   return el("div", { class: "prompt-uses" },
-    el("p", {}, `${uses.length === 1 ? "1 node has" : `${uses.length} nodes have`} the old prompt. `, saveAs
+    el("p", {}, `${uses.length === 1 ? "1 step has" : `${uses.length} steps have`} the old prompt. `, saveAs
       ? "Tick those to change: they will share the new prompt, so later changes are one edit."
       : files.size === 1 && shared
       ? ["Edit ", el("code", {}, shared), " to change all of them."]
@@ -481,7 +481,7 @@ function promptUses(workflowId, recommendation, refresh) {
       el("span", { class: "muted" }, ` ${u.prompt_file ?? "inline"}${u.same_schema ? "" : ", other output schema"}`)))),
     saveAs ? el("div", { class: "recommendation-actions" }, el("label", {}, "Save the prompt as ", name),
       el("button", { title: "Save the prompt and a new revision of each workflow that doesn't refer to it yet", onclick: apply },
-        icon("save"), "Use in the ticked nodes"), message) : null);
+        icon("save"), "Use in the ticked steps"), message) : null);
 }
 
 // The recommendations whose old prompt nodes of the workflow have ({ workflow_id, id, value, uses })

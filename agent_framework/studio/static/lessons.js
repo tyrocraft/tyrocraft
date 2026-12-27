@@ -9,7 +9,7 @@
 function lessonState(lesson) {
   if (lesson.status === "proposed") return ["open", "waits for approval", "Not used until a person approves it"];
   if (lesson.status === "rejected") return ["unset", "rejected", "Never used, and not proposed again"];
-  if (lesson.pinned) return ["succeeded", "pinned", "Always used, also after the node's prompt or schema changes"];
+  if (lesson.pinned) return ["succeeded", "pinned", "Always used, also after the step's prompt or schema changes"];
   if (lesson.approved) return ["running", "approved", "Used until you delete it. A few executions run without it, to tell whether lessons help"];
   // A person's lesson belongs to no prompt or schema: one that was unpinned by an earlier version is off
   if (lesson.fingerprint === "") return ["skipped", "switched off", "Pin it to use it again"];
@@ -42,7 +42,7 @@ function lessonFacts(lesson) {
 }
 
 const SUGGESTED = {
-  reword: "tell the node this instead", merge: "merge these lessons into this one", delete: "delete this lesson",
+  reword: "tell the step this instead", merge: "merge these lessons into this one", delete: "delete this lesson",
   approve: "approve this lesson", reject: "reject this lesson",
 };
 
@@ -141,7 +141,7 @@ function lessonsSection(workflowId) {
     };
     fill(section,
       el("h3", {}, "Lessons"),
-      el("p", { class: "muted" }, "What the nodes learned from earlier runs. The most relevant are added to their prompts."),
+      el("p", { class: "muted" }, "What the steps learned from earlier runs. The most relevant are added to their prompts."),
       data.old_count ? el("p", { class: "notice warning" },
         `${times(data.old_count, "lesson")} from an earlier version of the Studio may quote data of your runs. They are not used any more. `,
         el("button", { onclick: deleteOld }, icon("bin"), "Delete them")) : null,
@@ -165,7 +165,7 @@ async function waitingLessons(filter) {
   if (!data.lessons.length) return null;
   return [
     el("h3", {}, "Lessons to review"),
-    el("p", { class: "muted" }, "New lessons from people who helped a failed node or corrected a draft, or from an AI assistant, and suggested changes. Approve what the nodes " +
+    el("p", { class: "muted" }, "New lessons from people who helped a failed step or corrected a draft, or from an AI assistant, and suggested changes. Approve what the steps " +
       "should always be told, in other words if you like. Check for personal or confidential data: it would be sent with every run."),
     data.lessons.map((lesson) => lessonCard(lesson, route, { workflow: true })),
   ];

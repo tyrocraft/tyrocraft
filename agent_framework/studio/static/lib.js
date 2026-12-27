@@ -541,7 +541,7 @@
 
   // How a node runs the nodes inside it (count of them), in words
   function insideNote(type, count) {
-    if (type === "loop") return `repeats ${count} node${count === 1 ? "" : "s"}`;
+    if (type === "loop") return `repeats ${count} step${count === 1 ? "" : "s"}`;
     if (type === "group") return `runs all ${count}`;
     if (type === "conditional" || type === "switch") return count > 1 ? `one of ${count}` : "if needed";
     return "has a fallback";
