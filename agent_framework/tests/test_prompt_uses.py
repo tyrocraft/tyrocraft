@@ -13,11 +13,11 @@ from agent_framework.application.errors import BadRequest, Conflict, Invalid, No
 from agent_framework.application.models import PromptApplied
 from agent_framework.core import AssetCatalog, open_store
 from agent_framework.core.records import Recommendation
+from agent_framework.tests.helpers import needs_browser
 from agent_framework.tests.test_analytics import Recorder
 from agent_framework.tests.test_analytics import _task as _ran
 from agent_framework.tests.test_mcp_tools import _task as _node
 from agent_framework.tests.test_mcp_tools import _workflow
-from agent_framework.tests.test_studio import _has_playwright
 
 OLD = "You answer the question of the user."
 NEW = "You answer the question of the user with yes or no."
@@ -147,7 +147,7 @@ const [url, steps] = [process.argv[1], JSON.parse(process.argv[2])];
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_studio_closes_it_with_the_last_node(root: Path, ctx: AppContext) -> None:
     pytest.importorskip("fastapi")
     from agent_framework.studio import create_app
@@ -345,7 +345,7 @@ const url = process.argv[1];
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_studio_applies_it_to_the_ticked_nodes(root: Path, stored: AppContext) -> None:
     pytest.importorskip("fastapi")
     from agent_framework.studio import create_app

@@ -91,7 +91,10 @@ python_functions = "test_*"
 addopts = "-v --cov=agent_framework --cov-report=html --cov-report=term"
 # A test that hangs fails with the stack of every thread; the slowest takes about a minute
 timeout = 180
-markers = ["xdist_group(name): with --dist loadgroup, tests of a group run in one process"]
+markers = [
+    "browser: runs the Studio in a real browser",
+    "xdist_group(name): with --dist loadgroup, tests of a group run in one process",
+]
 
 [tool.ruff]
 target-version = "py311"
