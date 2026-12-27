@@ -1,11 +1,11 @@
 "use strict";
-// Settings page (#/settings): your preferences, kept in this browser, and the
+// Settings pages: #/settings, your preferences, kept in this browser, and #/settings/project, the
 // project settings, kept in studio.json on the server (GET/PUT api/settings).
 // Uses icon from icons.js, and el, fill and show from app.js (loaded after this file, called later).
 
 const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 const PREFS_KEY = "workflow-studio.prefs";
-const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG", logsLevel: "" };
+const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 50, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG", logsLevel: "" };
 
 function prefs() {
   try {
@@ -78,7 +78,7 @@ function preferencesSection() {
       choice(p.refreshSeconds, [[2, "2 s"], [5, "5 s"], [10, "10 s"], [30, "30 s"], [60, "1 min"]],
         (v) => setPref("refreshSeconds", Number(v)))),
     settingRow("Runs per page",
-      choice(p.runsLimit, [[25, "25"], [50, "50"], [100, "100"], [0, "All"]], (v) => setPref("runsLimit", Number(v)))),
+      choice(p.runsLimit, [[25, "25"], [50, "50"], [100, "100"], [200, "200"]], (v) => setPref("runsLimit", Number(v)))),
     settingRow("Inbox opens on",
       choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
         (v) => setPref("inboxFilter", v))),
@@ -91,13 +91,13 @@ function preferencesSection() {
 // The MCP servers with their tools (GET api/mcp-servers), each with a switch. Its .off is a Set
 // of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"; its
 // .unattended one of the tools that tool nodes call without asking (unattended_tools)
-function mcpSwitches(disabled, unattended, editable) {
+function mcpSwitches(disabled, unattended, editable, mayApprove) {
   const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
   list.off = new Set(disabled);
   list.unattended = new Set(unattended);
   const unattendedSwitch = (name) => {
     const box = el("input", { type: "checkbox", "data-unattended": name,
-      ...(list.unattended.has(name) ? { checked: "" } : {}), ...(editable ? {} : { disabled: "" }),
+      ...(list.unattended.has(name) ? { checked: "" } : {}), ...(mayApprove ? {} : { disabled: "" }),
       onchange: () => list.unattended[box.checked ? "add" : "delete"](name) });
     return el("label", { class: "setting check unattended" }, box,
       el("span", { class: "muted small" }, "Run without approval in tool steps (a model's calls still ask)"));
@@ -123,7 +123,7 @@ function mcpSwitches(disabled, unattended, editable) {
       !server.enabled ? el("p", { class: "muted small" }, "Off. Switch it on and save to see its tools.") : null,
       server.tools.length ? el("details", {}, summary, server.tools.map((tool) =>
         [toggle(`${server.server}/${tool.tool}`, el("span", {}, el("code", {}, tool.tool), " ",
-          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : "")), count),
+          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : tool.classified ? "" : " Runs without approval: neither mcp.json nor the server says whether it changes anything.")), count),
         tool.side_effects ? unattendedSwitch(`${server.server}/${tool.tool}`) : null])) : null);
   };
   fetchJson("api/mcp-servers").then((result) => fill(list,
@@ -165,35 +165,46 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the bundled ones." },
   { group: "MCP servers", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
+  { group: "MCP servers", name: "mcp_tools", list: true, label: "Tools it offers", hint: "One per line: run, author, improve, and read-only to leave out what changes something. Empty: all. Not a login; the scheduled improvement keeps all." },
+  { group: "MCP servers", name: "mcp_workflows", list: true, label: "Workflows as its tools", hint: "One file per line, as the workflow list shows it: an AI assistant can call each directly, with its input as arguments." },
   { group: "MCP servers", name: "mcp_disabled", servers: { name: "unattended_tools" }, label: "Tools for workflows", hint: "What is off can't be used by any workflow, and the workflow builder doesn't choose it. A workflow that names it doesn't start." },
   { group: "Workflow builder", name: "builder_workflows", switches: true, label: "Workflows as steps", hint: "What is on, the workflow builder may use as a step of a new workflow, instead of building the step anew. Its name and description tell the builder what it is for." },
   { group: "Workflow builder", name: "max_builder_workflows", number: true, placeholder: "100", label: "At most", hint: "The most workflows to offer. Each one makes the request to the model longer: lower it for a small model." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
-  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
+  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task steps that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
-  { group: "Runs", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
-  { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
+  { group: "Advanced", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
+  { group: "Advanced", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
   { group: "Runs", name: "max_jobs", number: true, placeholder: "no limit", label: "Runs at a time", hint: "The most runs a worker executes at a time; the others stay queued. Runs waiting for a person don't count. Lower it if a local model server gets too many requests. Applies at once to the Studio's own worker; a separate worker reads it when it starts, unless it has --max-jobs." },
   { group: "Timeouts", name: "workflow_timeout_seconds", number: true, placeholder: "1800", label: "Workflow default (s)", hint: "For workflows that set no timeout. Covers the whole run, e.g. all turns of a conversation; time spent waiting for a person doesn't count." },
-  { group: "Timeouts", name: "node_timeout_seconds", number: true, placeholder: "no limit", label: "Task node default (s)", hint: "For task nodes (LLM steps) that set no timeout: how long each attempt may take." },
-  { group: "Timeouts", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
-  { group: "Timeouts", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task node override (s)", hint: "Replaces the timeout of every task node. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
-  { group: "Token limits", name: "default_max_tokens", number: true, placeholder: "server decides", label: "Per request default", hint: "max_tokens of task nodes (LLM steps) that end up with none: how long an answer may be, a reasoning model's thinking included." },
+  { group: "Timeouts", name: "node_timeout_seconds", number: true, placeholder: "no limit", label: "Task step default (s)", hint: "For task steps (LLM steps) that set no timeout: how long each attempt may take." },
+  { group: "Advanced", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
+  { group: "Advanced", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task step override (s)", hint: "Replaces the timeout of every task step. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
+  { group: "Token limits", name: "default_max_tokens", number: true, placeholder: "server decides", label: "Per request default", hint: "max_tokens of task steps (LLM steps) that end up with none: how long an answer may be, a reasoning model's thinking included." },
   { group: "Token limits", name: "default_token_budget", number: true, placeholder: "no limit", label: "Per run default", hint: "Token budget of workflows that set no number (a label such as \"tight\" isn't one): what all LLM steps of a run may use together. A run that uses it up fails." },
-  { group: "Token limits", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task node, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
-  { group: "Token limits", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
-  { group: "Runs", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
+  { group: "Advanced", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task step, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
+  { group: "Advanced", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
+  { group: "Advanced", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
-  { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
-  { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
-  { group: "Inbox", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
-  { group: "Inbox", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
-  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
+  { group: "Advanced", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A step's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
+  { group: "Advanced", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
+  { group: "Advanced", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
+  { group: "Advanced", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
+  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored. To use another variable, change api_key_env in the settings file and restart the Studio." },
 ];
 
 // The fields Project assets "In the status store" leaves unused (kept for switching back)
 const ASSET_DIRECTORY_FIELDS = ["workflows", "prompts", "schemas"];
+
+// The scheme and host of an address, which decide who gets the API key
+function serverOf(url) {
+  try { return new URL(url).origin; } catch { return url; }
+}
+
+// Whether the project's settings on the page differ from what is saved (route() asks before it leaves them)
+let unsavedSettings = () => false;
+window.addEventListener("beforeunload", (event) => { if (unsavedSettings()) event.preventDefault(); });
 
 function projectSection(data) {
   const editable = data.editable;
@@ -206,8 +217,9 @@ function projectSection(data) {
   const groups = {};
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
+    const locked = data.locked.includes(field.name);
     const control = field.servers
-      ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable)
+      ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable, editable && !data.locked.includes(field.servers.name))
       : field.switches
       ? workflowSwitches(value || [], editable)
       : field.options
@@ -218,13 +230,14 @@ function projectSection(data) {
       ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
     if (!field.options && !field.servers && !field.switches) control.value = field.list ? (value || []).join("\n") : value ?? "";
-    if (!editable && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
+    if ((!editable || locked) && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
+      control.dispatchEvent(new Event("input", { bubbles: true })); // as if it were typed
     };
     const start = () => (field.list ? control.value.split("\n").filter(Boolean).pop() : control.value) || "";
-    const browseButton = editable && field.browse
+    const browseButton = editable && !locked && field.browse
       ? el("button", { type: "button", title: field.list ? "Add a folder" : "Choose", onclick: () => openPicker(field, start(), pick) },
         field.list ? "Add…" : "Browse…")
       : null;
@@ -237,6 +250,8 @@ function projectSection(data) {
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
+    if (locked && field.name !== "api_key_env") hint += " Can only be changed on the machine the Studio runs on.";
+    if (field.name === "base_url" && data.api_key_withheld) hint += " This server doesn't get the API key yet: save here on the machine the Studio runs on, or restart the Studio.";
     if (picker) hint = [hint, picker.status];
     if (field.name === "api_key_env") {
       hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
@@ -341,7 +356,7 @@ function projectSection(data) {
     inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
   }
   explain();
-  const save = async () => {
+  const collect = () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {
       if (field.servers) {
@@ -358,9 +373,19 @@ function projectSection(data) {
         : field.number ? (raw.trim() ? Number(raw) : null)
         : raw.trim() || null;
     }
+    return body;
+  };
+  let redraw = null;
+  const save = async () => {
+    const body = collect();
     for (const span of Object.values(errors)) fill(span);
+    // The API key goes to a new server only when somebody on this machine says so
+    const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
+    const sendKey = newServer && data.api_key_set && !data.locked.includes("mcp")
+      && confirm(`Send the API key in ${data.settings.api_key_env} to ${serverOf(body.base_url)}?\n\nWithout it, the address is saved, but the server gets no key until the Studio is restarted.`);
+    clearTimeout(redraw); // of an earlier save: it would show what that one stored
     fill(message, el("p", { class: "muted" }, "Saving…"));
-    const response = await fetch("api/settings", {
+    const response = await fetch(`api/settings${sendKey ? "?send_key=1" : ""}`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     const result = await response.json();
@@ -369,24 +394,41 @@ function projectSection(data) {
       fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
       return;
     }
+    saved = JSON.stringify(body);
+    showUnsaved();
     forgetModels();  // the base URL may have changed
     forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
-    setTimeout(() => show(...settingsSections(result)), 1200);
+    // Drawn anew with what was saved, unless another page is open by then or something was changed
+    redraw = setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
   };
   // The Save bar sticks to the bottom of the window and says when there are unsaved changes
-  const dirty = el("span", { class: "muted small" });
+  const dirty = el("span", { class: "muted small", role: "status" });
+  const discard = el("button", { type: "button", hidden: "", onclick: () => { unsavedSettings = () => false; route(); } }, "Discard");
+  let saved = JSON.stringify(collect());
+  unsavedSettings = () => section.isConnected && JSON.stringify(collect()) !== saved;
+  const bar = el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), discard, dirty, message);
   const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
       editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
-        el("code", {}, data.root), "."]
+        el("code", {}, data.root), ". Changes here apply once you save them."]
         : "Read-only: the studio was started without a settings file."),
-    Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
-    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), dirty, message) : message);
+    Object.entries(groups).filter(([name]) => name !== "Advanced")
+      .map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
+    // Rarely changed: folded, unless something in it is wrong
+    el("details", { class: "settings-group advanced", ...(groups.Advanced.some((e) => e.matches(".setting-error") && e.textContent) ? { open: "" } : {}) },
+      el("summary", {}, "Advanced"), groups.Advanced),
+    editable ? bar : message);
+  const showUnsaved = () => {
+    const changed = unsavedSettings();
+    dirty.textContent = changed ? "Unsaved changes" : "";
+    discard.hidden = !changed;
+    bar.classList.toggle("unsaved", changed);
+  };
   for (const kind of ["input", "change"]) {
     section.addEventListener(kind, (event) => {
-      if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
+      if (event.target.closest(".settings-group")) showUnsaved();
     });
   }
   return section;
@@ -406,24 +448,26 @@ function serverSection(data) {
 }
 
 // A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
-function settingsSections(data) {
-  const cards = [preferencesSection(), projectSection(data), serverSection(data)];
+function settingsSections(data, project) {
+  const cards = project ? [projectSection(data), serverSection(data)] : [preferencesSection()];
   const anchors = [];
   for (const card of cards) {
     anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
-    for (const legend of card.querySelectorAll("fieldset.settings-group > legend")) anchors.push([legend.parentElement, legend.textContent, true]);
+    for (const legend of card.querySelectorAll(".settings-group > :is(legend, summary)")) anchors.push([legend.parentElement, legend.textContent, true]);
   }
   const nav = el("nav", { class: "settings-nav", "aria-label": "Settings sections" },
     anchors.map(([target, label, sub]) => el("button", {
       type: "button", class: sub ? "link sub" : "link",
-      onclick: () => target.scrollIntoView({ behavior: "smooth", block: "start" }),
+      onclick: () => { if (target.localName === "details") target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, label)));
-  return [pageHead("Settings", "Your preferences are kept in this browser; the project's are shared through its settings file."),
+  const tab = (href, label, on) => el("a", { href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
+  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio, through its settings file." : "Your preferences, kept in this browser."),
+    el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project)),
     el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }
 
-function renderSettings(data) {
-  show(...settingsSections(data));
+function renderSettings(data, project) {
+  show(...settingsSections(data, project));
 }
 
 // Folder picker: browses the server's disk (GET api/browse), as the studio reads paths there.

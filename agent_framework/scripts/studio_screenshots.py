@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "agent_framework" / "studio" / "static" / "guide"
@@ -48,7 +48,7 @@ class Shot:
     page: str
     clip: str = ""  # CSS selector of the part to show (default: the window)
     click: str = ""  # name of a button to click first
-    fill: str = ""  # placeholder of a field to fill with that same text
+    choose: Tuple[Tuple[str, str], ...] = ()  # (name, value) of selects to choose from
 
 
 SHOTS: Dict[str, Shot] = {
@@ -59,7 +59,11 @@ SHOTS: Dict[str, Shot] = {
     "edit-answer": Shot("/escalations/{waiting}", clip=".answer", click="Edit and approve"),
     "run-panel": Shot("/workflows/reply_approval.json", clip=".run-panel"),
     "run-result": Shot("/runs/{done}"),
-    "schedule": Shot("/schedules/new", clip=".settings-card", fill="0 9 * * 1-5"),
+    "schedule": Shot(
+        "/schedules/new",
+        clip=".settings-card",
+        choose=(("Workflow", WORKFLOW.name), ("How often", "weekdays")),
+    ),
     "new-workflow": Shot("/create?start"),
     "editor": Shot("/workflows/reply_approval.json", click="Edit"),
     "failed-run": Shot("/runs/{rejected_run}"),
@@ -138,7 +142,8 @@ def _demo_studio(folder: Path) -> Iterator[tuple[str, Dict[str, str]]]:
         llm_client=_DemoClient(),
         default_model="demo-model",
     )
-    with TestClient(app) as client:
+    # As from this machine: the Studio refuses other names
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 0)) as client:
         ids = _seed(client)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))

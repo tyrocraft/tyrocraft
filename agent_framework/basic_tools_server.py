@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo, available_timezones
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from agent_framework.runtime.scheduler import local_timezone
@@ -139,7 +140,7 @@ _WRITTEN = str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-
 _PERCENT = re.compile(r"(?<![\w.])(\d[\d_]*(?:\.\d*)?|\.\d+)\s*%(?!\s*[\w(.])")
 
 
-def _evaluate(expression: str) -> Decimal:
+def _evaluate(expression: str) -> Decimal:  # noqa: C901
     """The value of an arithmetic expression: numbers, operators and :data:`FUNCTIONS` only.
 
     Raises:
@@ -920,7 +921,7 @@ def build_server() -> MCPServer:
         text_stats,
         compare_lists,
     ):
-        server.tool()(tool)
+        server.tool(annotations=ToolAnnotations(read_only_hint=True))(tool)
     return server
 
 

@@ -17,8 +17,8 @@ import socket
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
-from time import monotonic
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from time import monotonic, sleep
+from typing import Any, Awaitable, Callable, Collection, Dict, List, Optional, Tuple
 
 from ..core.nosql_engine import NoSQLEngine
 from .leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
@@ -32,6 +32,10 @@ LEASE_SECONDS = 30.0
 POLL_SECONDS = 1.0
 #: Default: how often a worker calls its ``maintenance``
 MAINTENANCE_SECONDS = 600.0
+#: How long a worker that gives its jobs back waits for their tasks to end
+CANCEL_SECONDS = 3.0
+#: Set in a job whose task is cancelled because another worker goes on with it
+HANDED_OVER = "handed_over"
 
 logger = logging.getLogger(__name__)
 
@@ -72,14 +76,20 @@ class JobQueue:
         )
         return job_id
 
-    def claim(self, worker: str, lease_seconds: float = LEASE_SECONDS) -> Optional[Job]:
+    def claim(
+        self,
+        worker: str,
+        lease_seconds: float = LEASE_SECONDS,
+        run_ids: Optional[Collection[str]] = None,
+    ) -> Optional[Job]:
         """The oldest queued job, or one whose lease expired, now claimed by ``worker``
-        (its ``holder``)."""
+        (its ``holder``); with ``run_ids``, only one of these runs."""
+        runs = {} if run_ids is None else {"run_id": {"$in": list(run_ids)}}
         with self.store.transaction():
             self.store.refresh()  # see what other processes wrote
-            job = self.store.find_one(self.collection, {"status": QUEUED}) or self.store.find_one(
-                self.collection, {"status": CLAIMED, **expired()}
-            )
+            job = self.store.find_one(
+                self.collection, {"status": QUEUED, **runs}
+            ) or self.store.find_one(self.collection, {"status": CLAIMED, **expired(), **runs})
             if job is None or not self._lease(job["job_id"], worker, lease_seconds).acquire():
                 return None
             claim = {
@@ -144,6 +154,7 @@ class Worker:
         waiting: Called (in a thread) with the run IDs of the jobs once they reach
             ``max_jobs``: how many of them don't count, as they wait for a person. A run
             goes on as soon as it is answered, so more may be active for a while
+        run_ids: The runs whose jobs it claims, may grow while it runs; None: any
         maintenance: Called (in a thread, between claims) every ``maintenance_seconds``,
             the first time one interval after the start (e.g. event log retention,
             which decides itself whether it is due); errors are logged
@@ -158,6 +169,7 @@ class Worker:
         poll_seconds: float = POLL_SECONDS,
         max_jobs: Optional[int] = None,
         waiting: Optional[Callable[[List[str]], int]] = None,
+        run_ids: Optional[Collection[str]] = None,
         maintenance: Optional[Callable[[], Any]] = None,
         maintenance_seconds: float = MAINTENANCE_SECONDS,
     ):
@@ -165,12 +177,12 @@ class Worker:
         self.execute = execute
         self.name = name or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.lease_seconds, self.poll_seconds, self.max_jobs = lease_seconds, poll_seconds, max_jobs
-        self.waiting = waiting
+        self.waiting, self.run_ids = waiting, run_ids
         self.full = False  # whether max_jobs kept it from claiming when it last looked
         self.maintenance, self.maintenance_seconds = maintenance, maintenance_seconds
-        self.jobs: Dict[str, asyncio.Task[None]] = {}  # job id -> its task, while it runs
+        self.jobs: Dict[str, Tuple[Job, asyncio.Task[None]]] = {}  # by job id, while they run
         self._stopping = False
-        self._released: Set[str] = set()  # jobs given back by stop(release=True)
+        self._releasing = False  # whether stop(release=True) gives the jobs back
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._wakeup: Optional[asyncio.Event] = None
         self._thread: Optional[threading.Thread] = None
@@ -196,15 +208,27 @@ class Worker:
     def stop(self, release: bool = False) -> None:
         """Stop claiming jobs; the worker ends once its jobs are done.
 
-        ``release``: give the running jobs back to the queue now, for another
-        worker (the process is about to exit, so their tasks end with it).
+        ``release``: cancel the running jobs and give them back to the queue, for
+        another worker (the process is about to exit). Returns once they are back;
+        what a job does in a thread can't be cancelled and may still finish.
         """
+        self._releasing = self._releasing or release
         self._stopping = True
-        if release:
-            for job_id in list(self.jobs):
-                self._released.add(job_id)
-                self.queue.release(job_id, self.name)
         self.wake()
+        if not release or self._loop is None:
+            return
+        running = dict(self.jobs)
+        for job, execution in running.values():
+            job[HANDED_OVER] = True
+            try:
+                self._loop.call_soon_threadsafe(execution.cancel)
+            except RuntimeError:  # the loop has closed
+                pass
+        deadline = monotonic() + CANCEL_SECONDS
+        while monotonic() < deadline and any(job_id in self.jobs for job_id in running):
+            sleep(0.01)
+        for job_id in running:
+            self.queue.release(job_id, self.name)
 
     def is_alive(self) -> bool:
         """Whether the thread :meth:`start` started is running."""
@@ -226,8 +250,13 @@ class Worker:
                     self.full = await self._is_full(list(tasks.values()))
                     if self.full:
                         break
-                    job = await asyncio.to_thread(self.queue.claim, self.name, self.lease_seconds)
+                    job = await asyncio.to_thread(
+                        self.queue.claim, self.name, self.lease_seconds, self.run_ids
+                    )
                     if job is None:
+                        break
+                    if self._releasing:  # stopped while it claimed
+                        await asyncio.to_thread(self.queue.release, job["job_id"], self.name)
                         break
                     task = asyncio.create_task(self._work(job), name=f"job-{job['job_id']}")
                     tasks[task] = job["run_id"]
@@ -249,7 +278,7 @@ class Worker:
                     await self._wakeup.wait()
             except TimeoutError:
                 pass
-        if tasks and not self._released:
+        if tasks:
             await asyncio.wait(tasks)
 
     async def _is_full(self, run_ids: List[str]) -> bool:
@@ -266,24 +295,27 @@ class Worker:
             self._wakeup.set()
 
     async def _work(self, job: Job) -> None:
+        """Execute ``job`` and renew its lease. When it is given up, to another worker, its
+        ``handed_over`` is set, so that nothing records the cancelled task as the run's end."""
         job_id = job["job_id"]
         execution = asyncio.create_task(self._execute(job))
-        self.jobs[job_id] = execution
+        self.jobs[job_id] = (job, execution)
         lost = False
         try:
             while not execution.done():
                 await asyncio.wait({execution}, timeout=self.lease_seconds / 3)
-                if execution.done() or job_id in self._released:
+                if execution.done() or self._releasing:
                     continue
                 if not await asyncio.to_thread(
                     self.queue.renew, job_id, self.name, self.lease_seconds
                 ):
                     lost = True
+                    job[HANDED_OVER] = True
                     logger.warning("Worker %s lost job %s: cancelling it", self.name, job_id)
                     execution.cancel()
                     await asyncio.wait({execution})
             error = None if execution.cancelled() else execution.exception()
-            if not lost and job_id not in self._released:
+            if not lost and not (self._releasing and execution.cancelled()):
                 await asyncio.to_thread(
                     self.queue.finish, job_id, self.name, None if error is None else str(error)
                 )

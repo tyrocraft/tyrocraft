@@ -430,7 +430,7 @@
       viewBox: `0 0 ${placed.width} ${placed.height}`,
       width: placed.width,
       height: placed.height,
-      role: "img",
+      role: "group",
       "aria-label": "Workflow graph",
       "data-arrow": arrow,
     }, svg("defs", {}, ...markers));

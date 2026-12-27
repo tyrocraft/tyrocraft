@@ -240,6 +240,9 @@ class RunSummary(Record):
     nodes_executed: Optional[int] = None
     nodes_failed: Optional[int] = None
     error: Optional[str] = None
+    rejected: Optional[bool] = Field(
+        default=None, description="A failed run: whether it ended because a person rejected it"
+    )
     assets: Optional[List[AssetRef]] = None
     parent_run_id: Optional[str] = Field(
         default=None, description="The run whose workflow node runs this one"
@@ -314,6 +317,7 @@ class RunNode(Record):
     attempts: Optional[int] = None
     error: Optional[str] = None
     error_type: Optional[str] = None
+    rejected: Optional[bool] = Field(default=None, description="It failed by a person's decision")
     model: Optional[str] = None
     total_tokens: Optional[int] = None
     escalation_id: Optional[str] = None

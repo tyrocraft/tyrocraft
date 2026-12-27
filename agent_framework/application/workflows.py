@@ -9,15 +9,23 @@ kept there, then the package's prebuilt workflows (``prebuilt:<file>``, read-onl
 Saves never overwrite a file; in the store they add a revision.
 """
 
+import hashlib
 import json
 import logging
+import os
+import shutil
+import sys
+import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, get_args
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, get_args
 
 from ..bpmn_export import to_bpmn
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.assets import AssetCatalog, AssetError
 from ..core.dependency_graph import execution_plan
+from ..core.mapping_fields import field_problems, source_schemas
 from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
@@ -59,7 +67,7 @@ def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     Each entry has ``file`` (the relative path, with ``/``), ``definition``
     (the JSON object, or ``None``) and ``error`` (why the file is not a
     workflow definition: unreadable, not JSON, not an object or no
-    ``workflow_id``; else ``None``).
+    ``workflow_id``; else ``None``), and ``content_version``, a hash of what was read.
     """
     entries: Dict[str, Dict[str, Any]] = {}
     if workflows_dir is None:
@@ -68,9 +76,11 @@ def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     for path in sorted(root.rglob("*.json")):
         file = path.relative_to(root).as_posix()
         try:
+            body = path.read_bytes()
             entries[file] = {
                 "file": file,
-                **classify(json.loads(path.read_text(encoding="utf-8"))),
+                "content_version": _hash(body),
+                **classify(json.loads(body.decode("utf-8"))),
             }
         except (OSError, ValueError) as e:
             entries[file] = {
@@ -119,6 +129,11 @@ def workflow_files(
     return entries
 
 
+def _in_utc(moment: str) -> str:
+    time = datetime.fromisoformat(moment)
+    return (time if time.tzinfo else time.replace(tzinfo=UTC)).isoformat()
+
+
 def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
     """The latest version of each workflow in the catalog's store, as scan_workflows lists files."""
     entries: Dict[str, Dict[str, Any]] = {}
@@ -127,7 +142,9 @@ def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
             entry = classify(asset.json())
         except ValueError as e:
             entry = {"definition": None, "error": f"Not readable as JSON: {e}"}
-        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **entry}
+        at = asset.created_at  # stored in UTC without saying so
+        saved = {"saved_at": at and _in_utc(at), "saved_by": asset.created_by}
+        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **saved, **entry}
     return entries
 
 
@@ -343,6 +360,7 @@ def describe(ctx: "AppContext", entry: Record) -> Record:
         "definition": definition,
         "valid": valid,
         "errors": errors,
+        "checks_skipped": [] if valid else ctx.validator.skipped_checks(definition),
         "unchecked_references": unchecked_references(definition) if definition else [],
         "schemas": schema_references(definition) if definition else [],
         "diagram": diagram(definition) if definition else None,
@@ -383,8 +401,7 @@ def example_input(ctx: "AppContext", definition: Record) -> Any:
     examples = definition["workflow_input"].get("examples")
     if examples:
         return examples[0]
-    resolver = SchemaResolver(ctx.schema_loader())
-    return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
+    return full_instance(_own_schemas(ctx, definition).get("workflow_input"))
 
 
 def list_workflows(ctx: "AppContext") -> WorkflowList:
@@ -429,24 +446,32 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
         raise NotFound(f"No workflow file '{file}'")
     detail = describe(ctx, entry)
     run = _run_form(ctx, entry["definition"], detail["valid"])
-    schemas = (
-        SchemaResolver(ctx.schema_loader(ctx.catalog())).resolve_workflow_schemas(
-            entry["definition"]
-        )
-        if detail["valid"]
-        else {}
-    )
+    schemas = _own_schemas(ctx, entry["definition"]) if detail["valid"] else {}
     return WorkflowDetail.model_validate(
         {
             "file": file,
             "prebuilt": entry.get("prebuilt", False),
-            "revision": entry.get("revision"),
+            **{key: entry.get(key) for key in ("revision", "saved_at", "saved_by")},
+            "content_version": _content_version(entry),
             **detail,
-            "input_schema": schemas.get("input_schema"),
-            "output_schema": schemas.get("output_schema"),
+            "input_schema": schemas.get("workflow_input"),
+            "output_schema": schemas.get("workflow_output"),
             "run": run,
         }
     )
+
+
+def _own_schemas(ctx: "AppContext", definition: Record) -> Dict[str, Any]:
+    """The workflow's resolved input and output schema; one that can't be found is left out,
+    and among the warnings of the run form."""
+    resolver = SchemaResolver(ctx.schema_loader(ctx.catalog()))
+    found: Dict[str, Any] = {}
+    for name in ("workflow_input", "workflow_output"):
+        try:
+            found[name] = resolver.resolve_schema(definition[name]["schema"], node_id=name)
+        except (KeyError, WorkflowError):
+            continue
+    return found
 
 
 def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -> WorkflowExport:
@@ -555,10 +580,22 @@ def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
         "needs_model": needs_model,
         "model": ctx.default_model,
         "input": example_input(ctx, definition) if valid else None,
-        "warnings": _unknown_models(ctx, definition) + _pin_warnings(ctx, definition)
+        "warnings": _schema_warnings(ctx, definition)
+        + _unknown_models(ctx, definition)
+        + _pin_warnings(ctx, definition)
         if valid
         else [],
     }
+
+
+def _schema_warnings(ctx: "AppContext", definition: Record) -> List[str]:
+    """Schemas that can't be found, and fields that mappings read but no schema declares. What
+    would stop a run comes first (``WorkflowEngine.preflight``)."""
+    assets = ctx.catalog()
+    resolver = SchemaResolver(ctx.schema_loader(assets), ctx.prompt_loader(assets))
+    schemas, problems = source_schemas(definition, resolver)
+    errors, warnings = field_problems(definition, schemas)
+    return [*problems, *errors, *warnings]
 
 
 def _pin_warnings(ctx: "AppContext", definition: Record) -> List[str]:
@@ -633,8 +670,71 @@ def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:
     return target
 
 
-def save_workflow(ctx: "AppContext", file: str, body: bytes) -> SavedWorkflow:
+def _check_unchanged(file: str, replaces: str, current: Optional[str]) -> None:
+    if current is None:
+        raise Conflict(f"There is no '{file}' to replace")
+    if current != replaces:
+        raise Conflict(
+            f"'{file}' was changed meanwhile (it is version {current}, not {replaces}): "
+            "get it again and repeat your change"
+        )
+
+
+def _content_version(entry: Record) -> Optional[str]:
+    """What a listed workflow's content is known by: its revision, or a hash of its file; None
+    for prebuilt ones, which nothing replaces."""
+    if entry.get("revision") is not None:
+        return f"r{entry['revision']}"
+    return None if entry.get("prebuilt") else entry.get("content_version")
+
+
+def _hash(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()[:16]
+
+
+@contextmanager
+def _directory_lock(directory: Path) -> Iterator[None]:
+    """Lets one thread or process at a time replace files in ``directory``."""
+    if sys.platform == "win32":  # not supported; without a lock between processes there
+        yield
+        return
+    import fcntl
+
+    handle = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)  # and with it the lock
+
+
+def _replace_file(file: str, target: Path, body: bytes, replaces: str) -> None:
+    """Overwrite ``target`` if it is still the version ``replaces``."""
+    if not target.is_file():
+        _check_unchanged(file, replaces, None)
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    with _directory_lock(target.parent):
+        _check_unchanged(file, replaces, _hash(target.read_bytes()))
+        try:
+            temporary.write_bytes(body)
+            shutil.copymode(target, temporary)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def save_workflow(
+    ctx: "AppContext",
+    file: str,
+    body: bytes,
+    replaces: Optional[str] = None,
+    author: Optional[str] = None,
+) -> SavedWorkflow:
     """Save a valid workflow (JSON ``body``) as a new file, or a new store revision.
+
+    ``replaces``: the ``content_version`` that the change is based on. A file is only then
+    overwritten, and nothing is saved if somebody changed it meanwhile. ``author`` is
+    recorded with a store revision.
 
     Returns the description with ``file`` (and ``revision`` in the store).
 
@@ -642,7 +742,7 @@ def save_workflow(ctx: "AppContext", file: str, body: bytes) -> SavedWorkflow:
         BadRequest: As :func:`check_save_target`, or the store refuses the path
         NotFound: As :func:`check_save_target`
         Invalid: The workflow isn't valid (``errors``)
-        Conflict: The file exists: files are never overwritten
+        Conflict: The file exists, or isn't the version it ``replaces`` any more
     """
     target = check_save_target(ctx, file)
     detail = describe(ctx, classify(json.loads(body)))
@@ -652,17 +752,27 @@ def save_workflow(ctx: "AppContext", file: str, body: bytes) -> SavedWorkflow:
         assets = ctx.catalog()
         assert assets is not None
         try:
-            saved = assets.save("workflow", file, body.decode("utf-8"))
+            with ctx.run_store().transaction():
+                if replaces is not None:
+                    listed = ctx.workflow_files().get(file, {})
+                    _check_unchanged(file, replaces, _content_version(listed))
+                saved = assets.save("workflow", file, body.decode("utf-8"), author=author)
         except AssetError as e:
             raise BadRequest(str(e)) from e
         logger.info("Workflow %s saved, revision %s", file, saved.revision)
-        return SavedWorkflow.model_validate({"file": file, "revision": saved.revision, **detail})
+        stored = {"revision": saved.revision, "content_version": f"r{saved.revision}"}
+        return SavedWorkflow.model_validate({"file": file, **stored, **detail})
+    result = SavedWorkflow.model_validate({"file": file, "content_version": _hash(body), **detail})
+    if replaces is not None:
+        _replace_file(file, target, body, replaces)
+        logger.info("Workflow %s replaced", file)
+        return result
     try:
         _create_file(target, body)
     except FileExistsError:
         raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None
     logger.info("Workflow %s saved", file)
-    return SavedWorkflow.model_validate({"file": file, **detail})
+    return result
 
 
 def _schema_uses(ctx: "AppContext") -> Dict[str, List[Record]]:

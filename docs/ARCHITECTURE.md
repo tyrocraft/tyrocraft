@@ -73,6 +73,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `availability.py`: The models, tools and workflows a run may choose from, and the schemas and data that name them.
   - `bpmn.py`: BPMN 2.0 processes as plans of the workflow builder.
   - `builder_workflows.py`: The workflows that the workflow builder may use as steps (#499).
+  - `building.py`: WorkflowBuilding: runs of the prebuilt workflow builder, and what the builder chooses from.
   - `checkpoints.py`: Per-node checkpoints: a re-claimed run, or a new run that resumes a failed one,
   - `contract_batches.py`: Data contracts of large plans, designed in batches (#504).
   - `control_flow.py`: Control flow of a generated workflow: branches, people, loops and combined results.
@@ -84,9 +85,10 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
   - `events.py`: The event log: one document per run, node and escalation state change.
   - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
-  - `limits.py`: RunLimits: the time and token limits the engine passes to each run's executor.
+  - `limits.py`: RunLimits: the time and token limits of a `WorkflowEngine`'s runs.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
+  - `mapping_fields.py`: Whether the fields that input mappings read exist, by the schemas of their sources.
   - `mappings.py`: What an `input_mapping` entry (and a data contract's source) reads.
   - `mcp_tools.py`: MCP tool support: server configuration, per-run connections and tool calls.
   - `model_discovery.py`: The models an OpenAI-compatible server serves, with what it says about them.
@@ -119,6 +121,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
 - `scripts/`: Scripts for agent framework utilities and maintenance.
 - `studio/`: Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 - `visualization.py`: Describe workflow definitions as BPMN-style graphs and Mermaid flowcharts.
+- `workflow_guide.py`: How to write a workflow definition, topic by topic, for agents that write one over MCP.
 <!-- END GENERATED: package-layout -->
 
 ## Components
@@ -176,6 +179,19 @@ flowchart TB
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
 | `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
 | `NodeMemory` | Optional agent memory. The executor records lessons from each task node's LLM run (the rules of the output schema that outputs broke) per `workflow_id` and node, and appends the most relevant ones to the node's next system prompt. |
+
+## Studio UI
+
+What the [Workflow Studio](guide/studio.md)'s pages are made of, in `agent_framework/studio/static/`.
+
+- **Look.** Every size, space, line width, corner, font weight, column and colour is a token in the block at the top of `static/style.css` (the colours once per theme); the rules below it only use tokens, which the tests check.
+  Every icon is defined once in `static/icons.js` in the same way: scripts draw it with `icon("name")`, `index.html` with `<svg data-icon="name">`. The logo is the Workflows icon.
+- **Graphs.** `graph.js` draws the API's `graph` as SVG, without dependencies.
+- **Forms.** `schemaForm` in `app.js` is the one component behind the Studio's [forms](guide/studio.md#forms).
+- **Tests.** Its helpers without the DOM (`lib.js`, `graph.js`, `edit.js`) are tested in Node.
+- **Help.** The [user guide](guide/studio.md#help) is in `guide/`. `help.js` shows them: `HELP_PAGES` lists them in order, `HELP_FOR` says which page (and heading) **?** opens from each part of the Studio, and a run that failed, was cancelled or abandoned opens *When a Run Fails*.
+  Its parser knows headings, paragraphs, flat lists, tables, bold, italics, code, links and images, each on one line; the tests check that the pages use nothing else.
+  Links to pages outside the guide show as plain text there.
 
 ## Executing a workflow
 

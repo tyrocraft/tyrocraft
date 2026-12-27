@@ -71,15 +71,17 @@ class ToolNodes(NodeBase):
         with ``dry_run`` are called, never for a tool with side effects, and if that gives no
         valid output, e.g. as the arguments are placeholders, it is a placeholder too."""
         server = self._mcp_tools.servers.get(config["server"]) if self._mcp_tools else None
+        # Declared: not even connected to. Else its server may call the tool destructive
         if server is not None and server.dry_run and not server.has_side_effects(config["tool"]):
             try:
                 toolbox = await self._node_toolbox(node_id, [config], {})
-                result = await toolbox.result_async(toolbox.specs[0], input_data)
-                output = result.output()
-                if not result.is_error and (
-                    schema is None or SchemaValidator.validate(output, schema)[0]
-                ):
-                    return output
+                if not toolbox.specs[0].side_effects:
+                    result = await toolbox.result_async(toolbox.specs[0], input_data)
+                    output = result.output()
+                    if not result.is_error and (
+                        schema is None or SchemaValidator.validate(output, schema)[0]
+                    ):
+                        return output
             except (MCPConfigError, ToolConnectionError) as e:
                 logger.warning("Dry run: node %s gets a placeholder: %s", node_id, e)
         return minimal_instance(schema, schema) if schema else {}

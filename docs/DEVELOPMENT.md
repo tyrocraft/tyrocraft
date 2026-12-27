@@ -14,7 +14,16 @@ mypy agent_framework                     # strict type checking (targets Python 
 python -m agent_framework.scripts.generate_docs --check   # generated docs current, links valid
 ```
 
-CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and the tests on Python 3.11–3.14 for every push and pull request. `scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv`, after regenerating the documentation, and writes a Markdown summary to `.ci_local.md`.
+CI runs in two parts:
+
+- **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that branch protection requires.
+- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
+
+A test in a browser takes `@needs_browser` from `agent_framework/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
+
+`scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
+
+`uv.lock` pins the dependencies for development and CI, so that a new release elsewhere can't break a pull request; users of the package get the ranges of `pyproject.toml`. Run `uv lock` after changing those, and `uv lock --upgrade` for newer versions.
 
 Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
@@ -72,7 +81,11 @@ def test_component_execution():
 - **Several processes** need a SQLite store; TinyDB works in one process only. A finished run doesn't mean that its job is finished: wait for the job (`_finished_job` in `test_worker.py`).
 - **Agent memory.** The control group withholds lessons from some executions: set `control_share: 0` where a test expects a lesson in a prompt.
 - **A new [operation](ARCHITECTURE.md#layers)** needs a call in `client_contract.py`, its module in `MODULES` of `test_client_local.py` and its route in the count of `test_api.py`.
-- **Side by side.** Don't use `pytest-xdist`: some tests share state within a file or across files. Only fixed parts of the suite may run at the same time, for example `test_studio.py`, `test_studio_*.py`, the files before them and those after.
+- **Shared helpers.** What several test files need is in `helpers.py` (the browser) and `studio_helpers.py` (a Studio with runs, waiting for them); records, the client contract and an MCP server have modules of their own (`records.py`, `client_contract.py`, `mcp_test_server.py`). Don't import from another `test_*.py` in new tests: splitting that file would break yours.
+- **Any order, side by side.** The tests run in random order (`pytest-randomly`), and with `-n auto --dist loadgroup` spread over all cores (`pytest-xdist`), so a test can't rely on another one. Repeat an order with the seed that pytest prints: `--randomly-seed=N`. Tests that need each other belong in one class with `@pytest.mark.xdist_group("name")`.
+- **Time limit.** A test that takes more than 180 seconds fails with the stack of every thread (`pytest-timeout`).
+
+**Do the tests notice a mistake?** Coverage doesn't say so. Before a release, try it for the modules where a mistake is expensive (resume, approvals, tools, schedules): change one comparison or condition at a time (`<` to `<=`, `and` to `or`), by hand or with a tool such as [mutmut](https://mutmut.readthedocs.io) run through `uvx`, and run the module's tests. A change that no test notices needs a test, or is one that doesn't matter. There is no percentage to reach: it would lead to tests written for the number.
 
 ## Adding a bundled component
 
@@ -99,6 +112,14 @@ python -m agent_framework.scripts.rebuild_workflow_builder --check   # exit 1 if
 
 Both validate the definition and ignore the timestamp in its `metadata`. `test_rebuild_workflow_builder.py` runs the check, so a change by hand or a forgotten regeneration fails in CI.
 
+**After changing a prompt** in `agent_framework/prompts/`, check it with a real model, which no test does: before and after the change run
+
+```bash
+python -m agent_framework.scripts.check_prompts --base-url http://localhost:8000/v1 --model NAME
+```
+
+It has five typical workflows built, judges them with code (valid, dry run, the steps the task needs) and prints a table with the number of answers and tokens they took. Models vary, so run it twice before you conclude something from a small difference. It isn't part of CI.
+
 ## Documentation
 
 The documentation describes what the code does today, and changes in the same pull request as the code.
@@ -120,3 +141,17 @@ The documentation describes what the code does today, and changes in the same pu
   ```
 
   and commit what it changes: the images in its `images/` folder that look different from the last release's, and the links to new ones below their comments.
+
+## Releases
+
+What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](../CHANGELOG.md), in the pull request that changes it. Before 1.0, a minor version may break something, a patch version doesn't.
+
+1. Take the [screenshots](#documentation), and repeat the sample of deliberate mistakes if resuming, approvals, tools or schedules changed much.
+2. Set `__version__` in `agent_framework/__init__.py` (its only place) and rename *Unreleased* to `## X.Y.Z (date)`, with a new empty *Unreleased* above it. Merge that.
+3. Push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. [`release.yml`](../.github/workflows/release.yml) checks that tag, version and changelog agree, runs the tests, builds, tries the wheel in a clean environment (`scripts/check_package.sh`) and creates the GitHub release. With the repository variable `PUBLISH_TO_PYPI` set to `true` it also publishes to PyPI, as a trusted publisher without a stored token.
+
+A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub release as a pre-release with a note, and release a fixed patch version.
+
+**The name.** `agent-framework` on PyPI is another project, so this one needs a name of its own before it is published there: `python scripts/rename_project.py new-name` changes it everywhere, except in people's data (the home project's folder, the MCP server's name in saved workflows).
+
+**The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.

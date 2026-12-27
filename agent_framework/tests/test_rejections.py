@@ -105,6 +105,8 @@ class Run:
             time.sleep(0.01)
         assert results, "the run didn't finish"
         self.result = results[0]
+        #: Whether each run, those of child workflows too, counts as rejected (#561)
+        self.rejected = [bool(run.rejected) for run in engine._status_logger.query()]
 
 
 CONTAINERS: Dict[str, List[Node]] = {
@@ -135,6 +137,7 @@ def test_a_rejection_in_a_container_is_final(
 
     assert run.asked == ["ask"]
     assert not run.result.success
+    assert run.rejected == [True]
 
 
 @pytest.mark.parametrize("make", [_ask, _failing], ids=["human node", "failed node"])
@@ -147,6 +150,7 @@ def test_a_rejection_in_a_child_run_is_final(
 
     assert run.asked == ["ask"]
     assert not run.result.success
+    assert run.rejected == [True, True]
 
 
 def test_a_rejection_in_one_of_parallel_iterations_is_final(tmp_path: Path) -> None:

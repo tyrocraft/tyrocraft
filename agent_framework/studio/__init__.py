@@ -6,7 +6,7 @@ with filters and, per run, its workflow graph coloured by node status (see
 :mod:`agent_framework.visualization`) plus its node executions and tool calls.
 It also shows the workflow definitions in a directory: each one's validation
 result, graph and execution plan; and the JSON schemas workflows use.
-Needs the ``studio`` extra (``pip install "agent-framework[studio]"``)::
+Needs the ``studio`` extra (``pip install -e ".[studio]"`` in a checkout)::
 
     agent-framework studio --store ./data/status.json --workflows ./workflows
 
@@ -181,6 +181,7 @@ from ..core.agent_component import ChatCompletionsClient
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
+from ..interfaces.guard import HostGuard
 from ..runtime.scheduler import Scheduler, ScheduleStore
 from .mcp import McpEndpoint
 
@@ -212,6 +213,7 @@ def create_app(
     assets: Optional[str] = None,
     schedule_interval_seconds: Optional[float] = SCHEDULE_INTERVAL_SECONDS,
     run_worker: bool = True,
+    allowed_hosts: Sequence[str] = (),
 ) -> FastAPI:
     """The studio as an ASGI app: the API (:mod:`agent_framework.interfaces.api`) and the UI.
 
@@ -254,6 +256,8 @@ def create_app(
             (:mod:`agent_framework.runtime.worker`) starts with the app, and
             on the first run started without the app's lifespan. False: runs
             wait for ``agent-framework worker`` processes on the same store
+        allowed_hosts: Host names the Studio may be opened under, besides ``localhost``
+            and IP addresses, e.g. behind a reverse proxy
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
@@ -300,5 +304,6 @@ def create_app(
 
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))
+    app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

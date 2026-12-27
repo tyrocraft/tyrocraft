@@ -10,11 +10,12 @@ from agent_framework.application import schedules as uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Invalid, NotFound
 from agent_framework.application.models import dump
+from agent_framework.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from agent_framework.core.records import Schedule
 from agent_framework.dry_run import DryRunClient
 from agent_framework.runtime.scheduler import ScheduleWaits
+from agent_framework.tests.studio_helpers import EXAMPLES_DIR, _triage_input
 from agent_framework.tests.test_application_runs import MODEL_FREE, _finished
-from agent_framework.tests.test_studio import EXAMPLES_DIR, _triage_input
 
 FILE = "support_ticket_triage.json"
 
@@ -51,11 +52,14 @@ def test_p95_overlap_check(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(uc, "workflow_analytics", slow)
     check = uc.check_schedule(ctx, FILE, "*/5 * * * *", None)
-    assert dump(check) == {"interval_seconds": 300, "p95_seconds": 600, "too_often": True}
+    assert (check.interval_seconds, check.p95_seconds, check.too_often) == (300, 600, True)
+    assert check.problem is None and len(check.next_runs) == 3
     with pytest.raises(Invalid, match="p95") as refused:
         uc.create_schedule(ctx, _body(cron="*/5 * * * *"))
-    assert refused.value.details == {"check": dump(check)}
-    assert uc.create_schedule(ctx, _body(cron="*/5 * * * *", overlap="allow")).check == check
+    # A moment later the next runs may be others
+    again = {**refused.value.details["check"], "next_runs": check.next_runs}
+    assert again == dump(check)
+    assert uc.create_schedule(ctx, _body(cron="*/5 * * * *", overlap="allow")).check.too_often
 
 
 @pytest.mark.parametrize("fields", [{"cron": "every day"}, {"timezone": "Mars/Base"}])
@@ -124,7 +128,7 @@ class TestShipped:
         off = uc.update_schedule(ctx, shipped.schedule_id, {"enabled": False})
         assert not off.enabled and off.workflow_id == shipped.workflow_id
         ctx.settings.mcp_server = None
-        ctx.settings.mcp_disabled = ["agent-framework"]
+        ctx.settings.mcp_disabled = [OWN_MCP_SERVER]
         with pytest.raises(ScheduleWaits, match="the MCP server"):
             uc.launch_scheduled(ctx, shipped)
         ctx.settings.mcp_disabled = []

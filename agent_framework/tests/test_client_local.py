@@ -36,6 +36,12 @@ from agent_framework.tests.client_contract import ClientContract, Project, Synce
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    # a request as a whole: start_run, start_draft_run, start_build and resume_run
+    "start_definition",  # of a file of this machine: agent-framework run
+    "start_requested",
+    "build_requested",
+    "resume_requested",
+    "once",
     "given_task",
     "latest_event",
     "list_events",

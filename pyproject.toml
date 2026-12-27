@@ -1,12 +1,11 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
 name = "agent-framework"
-version = "0.1.0"
-description = "A production-ready framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
-readme = "README.md"
+dynamic = ["version", "readme"]
+description = "A framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
@@ -22,14 +21,15 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
 ]
 
 dependencies = [
     "jsonschema>=4.18.0,<5.0.0",
-    "referencing>=0.28.4",
-    "openai>=1.0.0,<2.0.0",
+    "referencing>=0.33.0",
+    "openai>=1.90.0,<4.0.0",
     "tinydb>=4.8.0,<5.0.0",
-    "jsonpath-ng>=1.5.3,<2.0.0",
+    "jsonpath-ng>=1.6.1,<2.0.0",
     # HttpClient (interfaces/client/http.py); openai depends on it too
     "httpx>=0.27.0,<1.0.0",
     # Records (core/records.py), application layer, clients, API; openai also allows version 1
@@ -39,7 +39,7 @@ dependencies = [
     # Time zones (schedules, basic_tools_server.py): Windows has no database of them
     "tzdata; platform_system == 'Windows'",
     # Tools of workflow nodes, the basic tools and the framework's MCP server (official SDK)
-    "mcp>=2.3.0,<3.0.0",
+    "mcp>=2.4.0,<3.0.0",
 ]
 
 [project.optional-dependencies]
@@ -49,19 +49,22 @@ openapi = [
 ]
 # Workflow Studio: local web view of recorded runs (agent-framework studio)
 studio = [
-    "fastapi>=0.115.0",
-    "starlette>=0.37.0,<2.0.0",
+    "fastapi>=0.115.7",
+    "starlette>=0.44.0,<2.0.0",
     "uvicorn>=0.29.0",
 ]
 dev = [
     "mcp-openapi-proxy>=0.4.0,<0.5.0",
-    "fastapi>=0.115.0",
-    "starlette>=0.37.0,<2.0.0",
+    "fastapi>=0.115.7",
+    "starlette>=0.44.0,<2.0.0",
     "uvicorn>=0.29.0",
     "httpx>=0.27.0",
-    "pytest>=7.3.0,<8.0.0",
-    "pytest-cov>=4.1.0,<5.0.0",
-    "mypy>=1.3.0,<2.0.0",
+    "pytest>=9.0.3,<10.0.0",
+    "pytest-cov>=7.0.0,<8.0.0",
+    "pytest-randomly>=3.15.0",
+    "pytest-timeout>=2.2.0",
+    "pytest-xdist>=3.5.0",
+    "mypy>=1.11.0,<3.0.0",
     "types-jsonschema>=4.17.0",
     "ruff>=0.6.0",
     "typing-extensions>=4.5.0,<5.0.0",
@@ -76,6 +79,21 @@ Documentation = "https://github.com/mn567250/agent-framework/blob/main/README.md
 Repository = "https://github.com/mn567250/agent-framework"
 Issues = "https://github.com/mn567250/agent-framework/issues"
 
+[tool.hatch.version]
+path = "agent_framework/__init__.py"
+
+# The package page doesn't resolve links to files of the repository
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)(?:\./)?([^)]+)\)'
+replacement = '](https://github.com/mn567250/agent-framework/blob/main/\1)'
+
+[tool.hatch.build.targets.sdist]
+exclude = ["agent_framework/tests", "HANDOVER.md", ".github"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["agent_framework"]
 exclude = ["agent_framework/tests"]
@@ -86,6 +104,12 @@ python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
 addopts = "-v --cov=agent_framework --cov-report=html --cov-report=term"
+# A test that hangs fails with the stack of every thread; the slowest takes about a minute
+timeout = 180
+markers = [
+    "browser: runs the Studio in a real browser",
+    "xdist_group(name): with --dist loadgroup, tests of a group run in one process",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -93,10 +117,14 @@ line-length = 100
 extend-exclude = ["*.md"]  # docs code samples are illustrative; keep them hand-formatted
 
 [tool.ruff.lint]
-# pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade, blocking calls in async code
-select = ["E4", "E7", "E9", "F", "I", "B", "UP", "ASYNC"]
+# pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade, blocking calls in async code,
+# functions with too many branches (those with a noqa were there before)
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "ASYNC", "C901"]
 # Keep typing.Dict/List/Optional/Union annotations for now (pure churn to rewrite)
 ignore = ["UP006", "UP007", "UP035", "UP045"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use bare asserts on values and unused fixtures freely
@@ -129,6 +157,8 @@ source = ["agent_framework"]
 omit = ["*/tests/*", "*/test_*.py"]
 
 [tool.coverage.report]
+# Of the tests without a browser, a little below what they reach; checked when the whole suite runs
+fail_under = 95
 exclude_lines = [
     "pragma: no cover",
     "def __repr__",

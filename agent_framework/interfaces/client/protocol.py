@@ -38,6 +38,7 @@ from typing import (
     Dict,
     Generic,
     List,
+    Literal,
     Mapping,
     Optional,
     ParamSpec,
@@ -135,29 +136,33 @@ def _last(last: Optional[int]) -> str:
 
 
 def _save_workflow(
-    ctx: AppContext, file: str, document: Union[str, Mapping[str, Any]]
+    ctx: AppContext,
+    file: str,
+    document: Union[str, Mapping[str, Any]],
+    replaces: Optional[str],
+    author: Optional[str],
 ) -> models.SavedWorkflow:
     workflows_uc.check_save_target(ctx, file)  # name problems before body problems
     text = document if isinstance(document, str) else json.dumps(document, indent=2)
-    return workflows_uc.save_workflow(ctx, file, text.encode("utf-8"))
+    return workflows_uc.save_workflow(ctx, file, text.encode("utf-8"), replaces, author)
 
 
-def _start_run(
-    ctx: AppContext, file: str, workflow_input: Optional[Record], dry_run: bool
-) -> models.RunAccepted:
-    return models.RunAccepted(run_id=runs_uc.start_run(ctx, file, workflow_input or {}, dry_run))
+def _start_run(ctx: AppContext, body: Record) -> models.RunAccepted:
+    return runs_uc.start_requested(ctx, models.StartRunRequest.model_validate(body))
 
 
-def _start_build(
-    ctx: AppContext, task: Record, dry_run: bool, without_model: bool
-) -> models.RunAccepted:
-    run_id = runs_uc.start_build(ctx, task, dry_run, without_model=without_model)
-    return models.RunAccepted(run_id=run_id)
+def _start_build(ctx: AppContext, body: Record) -> models.RunAccepted:
+    return runs_uc.build_requested(ctx, models.StartBuildRequest.model_validate(body))
 
 
 def _save_settings(ctx: AppContext, document: Any) -> models.SettingsView:
     settings_uc.check_editable(ctx)
     return settings_uc.save_settings(ctx, document)
+
+
+def _given(**fields: Any) -> Record:
+    """The fields that have a value."""
+    return {name: value for name, value in fields.items() if value}
 
 
 class Operations:
@@ -202,16 +207,21 @@ class Operations:
     @operation
     @staticmethod
     def save_workflow(
-        file: str, document: Union[str, Mapping[str, Any]]
+        file: str,
+        document: Union[str, Mapping[str, Any]],
+        replaces: Optional[str] = None,
+        author: Optional[str] = None,
     ) -> Call[models.SavedWorkflow]:
         """``POST /api/workflows/{file}``: save a valid workflow (JSON text kept verbatim,
-        or an object). Raises ``BadRequest``, ``NotFound``, ``Invalid``, ``Conflict``."""
+        or an object). ``replaces``: overwrite the file, if this is still its
+        ``content_version``; ``author``: recorded with a store revision. Raises ``BadRequest``, ``NotFound``, ``Invalid``, ``Conflict``."""
         text = document if isinstance(document, str) else json.dumps(document, indent=2)
         return Call(
-            lambda ctx: _save_workflow(ctx, file, document),
+            lambda ctx: _save_workflow(ctx, file, document, replaces, author),
             models.SavedWorkflow,
             "POST",
             f"/api/workflows/{_segment(file, path=True)}",
+            {"replaces": replaces, "author": author},
             content=text,
         )
 
@@ -317,15 +327,16 @@ class Operations:
     @operation
     @staticmethod
     def start_draft_run(
-        definition: Record, workflow_input: Optional[Record] = None
+        definition: Record,
+        workflow_input: Optional[Record] = None,
+        started_by: Optional[Literal["mcp"]] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/runs``: ``{"run_id"}`` of a dry run of an unsaved definition, started
         in the background. Raises ``Invalid``."""
         body = {"definition": definition, "input": workflow_input or {}, "dry_run": True}
+        body.update(_given(started_by=started_by))
         return Call(
-            lambda ctx: models.RunAccepted(
-                run_id=runs_uc.start_draft_run(ctx, definition, workflow_input or {})
-            ),
+            lambda ctx: _start_run(ctx, body),
             models.RunAccepted,
             "POST",
             "/api/runs",
@@ -335,13 +346,20 @@ class Operations:
     @operation
     @staticmethod
     def start_run(
-        file: str, workflow_input: Optional[Record] = None, dry_run: bool = False
+        file: str,
+        workflow_input: Optional[Record] = None,
+        dry_run: bool = False,
+        idempotency_key: Optional[str] = None,
+        started_by: Optional[Literal["mcp"]] = None,
     ) -> Call[models.RunAccepted]:
-        """``POST /api/runs``: ``{"run_id"}`` of a run started in the background.
-        Raises ``Unavailable``, ``NotFound``, ``Invalid``."""
+        """``POST /api/runs``: ``{"run_id"}`` of a run started in the background; the one
+        started before (``repeated``) with an ``idempotency_key`` that was used already.
+        Raises ``Unavailable``, ``NotFound``, ``Invalid``, ``Conflict`` (the key was used
+        for something else)."""
         body = {"file": file, "input": workflow_input or {}, "dry_run": dry_run}
+        body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
         return Call(
-            lambda ctx: _start_run(ctx, file, workflow_input, dry_run),
+            lambda ctx: _start_run(ctx, body),
             models.RunAccepted,
             "POST",
             "/api/runs",
@@ -351,17 +369,23 @@ class Operations:
     @operation
     @staticmethod
     def start_build(
-        task: Record, dry_run: bool = False, without_model: bool = False
+        task: Record,
+        dry_run: bool = False,
+        without_model: bool = False,
+        idempotency_key: Optional[str] = None,
+        started_by: Optional[Literal["mcp"]] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/builds``: ``{"run_id"}`` of a build from a clarified task.
         ``without_model``: it fails unless the workflow can run without a model.
-        Raises ``Unavailable``, ``Invalid``."""
+        ``idempotency_key``: as for ``start_run``. Raises ``Unavailable``, ``Invalid``."""
+        body = {"task": task, "dry_run": dry_run, "without_model": without_model}
+        body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
         return Call(
-            lambda ctx: _start_build(ctx, task, dry_run, without_model),
+            lambda ctx: _start_build(ctx, body),
             models.RunAccepted,
             "POST",
             "/api/builds",
-            body={"task": task, "dry_run": dry_run, "without_model": without_model},
+            body=body,
         )
 
     @operation
@@ -434,19 +458,25 @@ class Operations:
     @operation
     @staticmethod
     def resume_run(
-        run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+        run_id: str,
+        file: Optional[str] = None,
+        from_node: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Call[models.RunResumed]:
         """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
         a new run that goes on where a failed, cancelled or abandoned one ended, with
         the workflow it ran or a changed version of it (a listed ``file``);
         ``from_node`` (one of the plan's ``from_nodes``) and everything after it run again.
         Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
+        body = _given(file=file, from_node=from_node, idempotency_key=idempotency_key)
         return Call(
-            lambda ctx: runs_uc.resume_run(ctx, run_id, file, from_node),
+            lambda ctx: runs_uc.resume_requested(
+                ctx, run_id, models.ResumeRequest.model_validate(body)
+            ),
             models.RunResumed,
             "POST",
             f"/api/runs/{_segment(run_id)}/resume",
-            body={k: v for k, v in (("file", file), ("from_node", from_node)) if v},
+            body=body,
         )
 
     @operation
@@ -1098,14 +1128,17 @@ class Operations:
 
     @operation
     @staticmethod
-    def save_settings(document: Any) -> Call[models.SettingsView]:
+    def save_settings(document: Any, send_key: bool = False) -> Call[models.SettingsView]:
         """``PUT /api/settings``: check, write and apply the whole settings object.
+        ``send_key``: the API key may go to a new server in ``base_url``; only from the
+        machine that the Studio runs on (``api_key_withheld``: it doesn't get it yet).
         Raises ``Conflict`` (no settings file), ``Invalid`` (per-field ``errors``)."""
         return Call(
             lambda ctx: _save_settings(ctx, document),
             models.SettingsView,
             "PUT",
             "/api/settings",
+            {"send_key": "1" if send_key else None},
             content=json.dumps(document),
         )
 

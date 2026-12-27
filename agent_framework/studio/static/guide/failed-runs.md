@@ -7,12 +7,13 @@ How to find out why a run stopped, and whether to resume it, start it again or a
 Open the run under **Runs**; **Failed** shows only those that failed. The box at the top names the step it failed at and the cause. **Full error** shows all of the message, if there is more.
 
 <!-- screenshot: failed-run | The page of a failed run, with the reason and the buttons to go on -->
+![The page of a failed run, with the reason and the buttons to go on](images/failed-run.webp)
 
 The failed step is already selected: beside the graph you see what it received and its error.
 
 | What you see | What it usually means | What to do |
 |---|---|---|
-| *… chose 'reject', which fails the node* | A person rejected it: nothing is broken | Start again with a better input, or leave it |
+| *… chose 'reject', which fails the node* | A person rejected it: nothing is broken, and the run is shown as *rejected* | Start again with a better input, or leave it |
 | The model or its server can't be reached, or an error with a number such as (429) or (503) | The AI service is down or overloaded | Wait a little, then **Resume** |
 | An error with (401) or (403) | The Studio may not use the AI service | Ask the person who looks after your Studio |
 | The answer doesn't fit the schema, or a required field is missing | The model's answer wasn't usable | **Resume**. If it happens often, the step's instructions need work |

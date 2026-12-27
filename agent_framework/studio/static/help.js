@@ -23,6 +23,7 @@ const HELP_FOR = [
   [/^\/workflows/, "run-workflows#start-a-run"],
   [/^\/runs\//, "run-workflows#read-the-result"],
   [/^\/(\?|$)/, "run-workflows#follow-a-run"],
+  [/^\/settings\/project/, "getting-started#set-up-a-model"],
   [/^\/settings/, "getting-started#set-your-name"],
 ];
 
@@ -100,7 +101,7 @@ function guideInline(parts) {
 }
 
 function guideBlock(block) {
-  if (block.type === "heading") return el(`h${block.level + 1}`, { id: block.id }, guideInline(block.children));
+  if (block.type === "heading") return el(block.level === 1 ? "h1" : `h${block.level + 1}`, { id: block.id }, guideInline(block.children));
   if (block.type === "p") return el("p", {}, guideInline(block.children));
   if (block.type !== "table") return el(block.type, {}, block.items.map((item) => el("li", {}, guideInline(item))));
   const [head, ...rows] = block.items;

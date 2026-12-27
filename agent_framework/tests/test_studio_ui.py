@@ -24,21 +24,23 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from agent_framework.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
+from agent_framework.core.schema_validator import SchemaValidator  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
-from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
-from agent_framework.tests.test_studio import (  # noqa: E402
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
+from agent_framework.tests.studio_helpers import (  # noqa: E402
     _finished,
-    _has_playwright,
     _inbox_app,
     _open_escalation,
     _start,
     _start_approval,
     _wait_for,
 )
+from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "workflows" / "templates"
@@ -215,18 +217,33 @@ RUNS = [
 ]
 
 
+#: The server's counts for RUNS, and three rejected ones
+BY_STATUS = {
+    "all": 13,
+    "queued": 1,
+    "running": 1,
+    "suspended": 1,
+    "succeeded": 4,
+    "failed": 1,
+    "rejected": 3,
+    "cancelled": 1,
+    "abandoned": 1,
+}
+
+
 @needs_node
 def test_status_chips_group_and_count_runs() -> None:
     counts, failed, dry_hidden = _lib(
-        ("statusCounts", [RUNS]),
+        ("statusCounts", [BY_STATUS]),
         ("filterRuns", [RUNS, "failed"]),
         ("filterRuns", [RUNS, "succeeded", True]),
     )
     assert counts == {
-        "all": 10,
+        "all": 13,
         "running": 2,
         "waiting": 1,
         "failed": 2,
+        "rejected": 3,
         "succeeded": 4,
         "cancelled": 1,
     }
@@ -235,12 +252,86 @@ def test_status_chips_group_and_count_runs() -> None:
 
 
 @needs_node
-def test_overview_covers_the_last_day_without_dry_runs() -> None:
-    (summary,) = _lib(("overview", [RUNS, NOW]))
-    # 9 recent runs, one of them a dry run; finished: failed (4 s), succeeded (1 s, 2 s)
-    assert summary == {"runs": 8, "success_rate": 2 / 3, "p95_ms": 4000, "waiting": 1}
-    (empty,) = _lib(("overview", [[], NOW]))
-    assert empty == {"runs": 0, "success_rate": None, "p95_ms": None, "waiting": 0}
+def test_a_rejection_is_shown_as_one() -> None:
+    failed = {"status": "failed", "nodes": []}
+    by_ann = {"resolution": {"outcome": "fail", "responder": "Ann"}}
+    assert _lib(
+        ("shownStatus", [failed]),
+        ("shownStatus", [{**failed, "rejected": True}]),
+        ("shownStatus", [{"status": "failed", "error_cause": "RejectedError"}]),  # a node
+        ("shownStatus", [{"status": "succeeded", "rejected": False}]),
+    ) == ["failed", "rejected", "rejected", "succeeded"]
+    [head, failures] = _lib(
+        ("headline", [{**failed, "rejected": True, "escalations": [by_ann]}]),
+        ("filterRuns", [[failed, {**failed, "rejected": True}], "failed"]),
+    )
+    assert (head["tone"], head["title"]) == ("rejected", "Rejected by Ann")
+    assert failures == [failed]
+
+
+@needs_node
+def test_a_request_says_what_it_is_about_and_when_it_decides_itself() -> None:
+    at = "2026-01-01T12:00:00Z"
+    now = 1767265200000  # 11:00
+    asks = {
+        "context": {"reply": "Dear  Ann,\nthanks", "sent": False, "order": {"id": 7}},
+        "timeout_at": at,
+        "on_timeout": "reject",
+        "actions": [{"id": "reject", "label": "Reject"}],
+    }
+    assert _lib(
+        ("word", ["suspended"]),
+        ("word", ["failed"]),
+        ("requestKind", ["tool_approval"]),
+        ("requestLine", [asks]),
+        ("requestLine", [{"context": {"a": "x" * 200}}, 10]),
+        ("requestDeadline", [asks, now + 1000]),
+        ("requestDeadline", [asks, now - 7200_000]),
+        ("requestDeadline", [asks, now - 2 * 86400_000]),
+        ("requestDeadline", [{}, now]),
+    ) == [
+        "waiting",
+        "failed",
+        "tool call to approve",
+        "Dear Ann, thanks · 7",
+        "x" * 9 + "…",
+        {"text": "times out in 59 min: Reject", "urgent": True},
+        {"text": "times out in 3 h: Reject", "urgent": False},
+        None,
+        None,
+    ]
+
+
+@needs_node
+def test_usual_times_are_chosen_and_others_stay_cron() -> None:
+    usual = ["5 * * * *", "30 7 * * *", "0 9 * * 1-5", "15 18 * * 0", "0 8 * * 5"]
+    other = [
+        "*/5 * * * *",
+        "0 9 1 * *",
+        "0 9,12 * * *",
+        "0 9 * * 1,3",
+        "0 25 * * *",
+        "",
+        "0 * * * 1",
+    ]
+    choices = _lib(*(("scheduleChoice", [cron]) for cron in [*usual, *other]))
+    assert [c["every"] for c in choices[:5]] == ["hour", "day", "weekdays", "week", "week"]
+    assert (choices[3]["time"], choices[3]["day"]) == ("18:15", "0")
+    assert {c["every"] for c in choices[5:]} == {"custom"}
+    assert _lib(*(("cronOf", [c]) for c in choices[:5])) == usual
+
+
+@needs_node
+def test_only_steps_that_close_no_loop_are_offered() -> None:
+    waits = {"a": [], "b": ["a"], "c": ["b"], "d": []}
+    nodes = [{"node_id": i, "dependencies": d} for i, d in waits.items()]
+    loop = [{"node_id": "x", "dependencies": ["y"]}, {"node_id": "y", "dependencies": ["x"]}]
+    assert _lib(
+        ("possibleDependencies", [nodes, "a"]),
+        ("possibleDependencies", [nodes, "c"]),
+        ("possibleDependencies", [nodes, "d"]),
+        ("possibleDependencies", [loop, "x"]),
+    ) == [["d"], ["a", "d"], ["a", "b", "c"], []]
 
 
 @needs_node
@@ -248,6 +339,7 @@ def test_trigger_names_how_a_run_started() -> None:
     runs = [
         {"tags": []},
         {"tags": ["scheduled"]},
+        {"tags": ["mcp"]},
         {"tags": ["dry-run"]},
         {"tags": ["dry-run", "draft"]},
         {},
@@ -255,6 +347,7 @@ def test_trigger_names_how_a_run_started() -> None:
     assert _lib(*[("trigger", [run]) for run in runs]) == [
         "manual",
         "scheduled",
+        "MCP client",
         "dry run",
         "dry run · draft",
         "manual",
@@ -563,8 +656,8 @@ def test_headline_names_the_node_a_run_failed_at() -> None:
         ("headline", [{"status": "succeeded", "nodes": []}]),
     )
     assert results == [
-        {"tone": "failed", "title": "Failed at inner", "node_id": "inner"},
-        {"tone": "failed", "title": "Failed", "node_id": None},
+        {"tone": "failed", "lead": "Failed", "title": "Failed at inner", "node_id": "inner"},
+        {"tone": "failed", "lead": "Failed", "title": "Failed", "node_id": None},
         {"tone": "suspended", "title": "Waiting for a person", "node_id": None},
         {"tone": "succeeded", "title": "Succeeded", "node_id": None},
     ]
@@ -824,7 +917,7 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     tab = _function(analytics, "renderWorkflowAnalytics")
     # KPI cards, the last naming the nodes getting worse
     assert 'class: "tiles chart-columns side-columns"' in tab
-    for label in ("Finished runs", "Each point", "Version", "Nodes getting worse"):
+    for label in ("Finished runs", "Each point", "Version", "Steps getting worse"):
         assert f'tile("{label}"' in tab
     assert 't.direction === "worse"' in tab
     # The cards take the chart grid's columns
@@ -859,7 +952,7 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     for call in (
         'tile("Runs"',
         'tile("Success rate"',
-        'tile("Waiting on you"',
+        'tile("Waiting for a person"',
         'tile("p95 duration"',
     ):
         assert call in runs
@@ -870,7 +963,7 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     assert "workflow-stats" not in _function(app, "workflowHead")
     tiles = _function(app, "workflowTiles")
     assert 'class: "tiles side-tiles"' in tiles
-    for label in ("Last run", "Success rate", "p95 duration", "Nodes"):
+    for label in ("Last run", "Success rate", "p95 duration", "Steps"):
         assert f'tile("{label}"' in tiles
     assert "workflowTiles(definition, detail.file, recent)" in _function(app, "renderWorkflow")
     # The Analytics list has a KPI row
@@ -898,7 +991,7 @@ def test_plan_items_follow_the_stages_and_nest_containers() -> None:
     assert gather["beside"] == ["route_by_category", "check_urgency"]
     assert gather["note"] == "runs all 2"
     assert items["route_by_category"]["note"] == "one of 3"
-    assert items["summarize_history"]["note"] == "repeats 1 node"
+    assert items["summarize_history"]["note"] == "repeats 1 step"
     assert items["find_articles"]["parent"] == "gather_context"
     assert (items["find_articles"]["stage"], items["find_articles"]["depth"]) == (2, 1)
     assert [i["node_id"] for i in plan["items"] if i["returns"]] == ["compose_reply"]
@@ -1064,7 +1157,7 @@ const [url, pages, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
     """On every page with a graph the drawing fills its canvas, so zooming in cuts nothing off."""
     with _inbox_app(tmp_path / "status.json") as client:
@@ -1206,7 +1299,7 @@ const [url, definition] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_icons_have_the_size_of_their_place(tmp_path: Path) -> None:
     definition = (EXAMPLES_DIR / "reply_approval.json").read_text("utf-8")
     with _inbox_app(tmp_path / "status.json") as client, _serving(client.app) as url:
@@ -1295,11 +1388,11 @@ const [url, run] = process.argv.slice(1);
   out.edges = {};
   out.heights = {};
   for (const hash of ["/", "/workflows", "/inbox", "/analytics", "/schedules", "/schedules/new", "/logs", "/schemas", "/settings", workflow, run]) {
-    page = await open(1400, hash, "main h2");
+    page = await open(1400, hash, "main h1");
     await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
-    out.edges[hash] = await page.evaluate(() => document.querySelector("main h2").closest("main > *").getBoundingClientRect().x);
+    out.edges[hash] = await page.evaluate(() => document.querySelector("main h1").closest("main > *").getBoundingClientRect().x);
     out.heights[hash] = await page.evaluate(() => [...document.querySelectorAll(
-      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")]
+      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")].filter((e) => !e.closest(".menu-items"))
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
     await page.close();
   }
@@ -1321,8 +1414,8 @@ const [url, run] = process.argv.slice(1);
   // Wide windows: what a page shows starts on its four equal columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
-  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
-    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h1"],
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h1"], [run, ".side-tiles .tile"]]) {
     for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {
@@ -1415,7 +1508,7 @@ class _FailingClient:
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_page_layouts(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
@@ -1503,7 +1596,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_plan_shows_what_a_node_waits_for(tmp_path: Path) -> None:
     app = create_app(tmp_path / "status.json", EXAMPLES_DIR)
     with _serving(app) as url:
@@ -1552,18 +1645,20 @@ const [url, shots] = process.argv.slice(1);
   await page.locator(".empty").waitFor();
   out.atFirst = await page.locator("main textarea").count();
   await open.click();
-  await cron.waitFor();
+  const every = form.getByLabel("How often");
+  await every.waitFor();
   out.new = [await hash(), await page.locator(".breadcrumb").textContent(), await page.locator("nav a.active").textContent()];
   await form.getByRole("link", { name: "Cancel" }).click();
   await page.locator(".empty").waitFor();
   await page.goBack();
-  await cron.waitFor();
+  await form.getByLabel("Workflow", { exact: true }).selectOption({ index: 1 });
   // The example input, once loaded: a form of the workflow's input schema, or its JSON
   await page.locator(".input-editor .run-input-form textarea").first().waitFor();
   out.inputLabels = await page.locator(".input-editor .field label").allTextContents();
   await form.getByRole("radio", { name: "JSON" }).click();
   out.inputJson = JSON.parse(await page.getByLabel("Workflow input (JSON)").inputValue());
   await form.getByRole("radio", { name: "Form" }).click();
+  await every.selectOption("custom");
   await cron.fill("nonsense");
   await button("Create schedule").click();
   await form.locator(".error:not(.field-note), .problem").first().waitFor(); // a refused schedule keeps the form
@@ -1574,10 +1669,11 @@ const [url, shots] = process.argv.slice(1);
   out.afterCreate = await hash();
   await shot("schedule-list");
   await page.locator("td.row-action").getByRole("link", { name: "Edit" }).click();
-  await cron.waitFor();
+  await every.waitFor();
   await page.reload(); // the form has its own address
-  await cron.waitFor();
-  out.edited = [await page.locator("h2").textContent(), await cron.inputValue()];
+  await every.waitFor();
+  out.edited = [await page.locator("h1").textContent(), await cron.inputValue(), await every.inputValue()];
+  await every.selectOption("custom");
   await cron.fill("0 8 * * *");
   await button("Save").click();
   await page.locator("td code", { hasText: "0 8 * * *" }).waitFor();
@@ -1586,7 +1682,7 @@ const [url, shots] = process.argv.slice(1);
   out.gone = await page.locator("main .error").textContent();
   await page.setViewportSize({ width: 390, height: 740 });
   await page.goto(`${url}/#/schedules/new`);
-  await cron.waitFor();
+  await every.waitFor();
   out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   await shot("schedule-phone");
   await browser.close();
@@ -1595,7 +1691,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.sqlite",
@@ -1618,10 +1714,10 @@ def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> N
     assert out["errors"] == []
     assert out["atFirst"] == 0  # the list has no form
     assert out["new"] == ["#/schedules/new", "Schedules/New schedule", "Schedules"]
-    assert out["edited"] == ["Edit schedule", "0 9 * * 1-5"]
+    assert out["edited"] == ["Edit schedule", "0 9 * * 1-5", "weekdays"]
     assert out["inputLabels"] and isinstance(out["inputJson"], dict) and out["inputJson"]
     assert out["afterCreate"] == out["afterSave"] == "#/schedules"
-    assert "doesn't exist" in out["gone"]
+    assert "no such schedule" in out["gone"]
     assert out["phoneOverflow"] <= 0
 
 
@@ -1657,7 +1753,7 @@ const [url] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> None:
     app = create_app(
         tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
@@ -1680,7 +1776,7 @@ def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> N
     out = json.loads(done.stdout)
     assert out["errors"] == []
     # No column for lessons: no node has any
-    assert out["columns"][:4] == ["Node", "Executions", "Failure rate", "First-pass rate"]
+    assert out["columns"][:4] == ["Step", "Executions", "Failure rate", "First-pass rate"]
     assert "Lessons used (mean)" not in out["columns"]
     assert out["cells"][1:4] == ["10", "100%", "0%"]
     assert out["lines"] >= 2
@@ -1756,7 +1852,7 @@ const [url, run, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) -> None:
     with _inbox_app(tmp_path / "status.json") as client:
         run_id = _start_approval(client)
@@ -1783,7 +1879,7 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
     assert out["contextForm"] == len(out["context"])  # a read-only form, a field for each
     assert out["prefilled"] == [out["context"]["reply"], ["Filled in from the context: reply"]]
     assert out["edited"] == "Better"
-    assert len(out["asked"]) == 2 and "fails the node review_reply" in out["asked"][0]
+    assert len(out["asked"]) == 2 and "fails the step review_reply" in out["asked"][0]
     assert (out["postsDismissed"], out["posts"]) == (0, 1)
 
 
@@ -1919,7 +2015,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_log_page_follows_until_you_read(tmp_path: Path) -> None:
     # A process of its own: threads other tests leave behind would write to its log
     server = subprocess.Popen(
@@ -1980,7 +2076,7 @@ const [url, definition, shots] = process.argv.slice(1);
   const input = page.locator(".path-input > select + input").first();
   const state = async () => ({ select: await select.isVisible(), chosen: await select.inputValue(),
     input: await input.isVisible(), value: await input.inputValue() });
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   await select.waitFor();
   out.options = await select.locator("option").allTextContents();
   out.unlisted = await state();
@@ -2011,7 +2107,7 @@ const [url, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_models_are_chosen_from_a_dropdown(tmp_path: Path) -> None:
     """In Settings and the editor; an ID that isn't listed is typed."""
     settings = tmp_path / "studio.json"
@@ -2065,7 +2161,7 @@ const [url, shots] = process.argv.slice(1);
     await page.getByText("Saved to").waitFor({ state: "detached" }); // the page is drawn anew
     await box("basic-tools").waitFor();
   };
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   await box("basic-tools").waitFor();
   out.servers = await page.locator(".mcp-server > label code").allTextContents();
   out.broken = await page.locator(".mcp-server", { hasText: "broken" }).locator(".error").textContent();
@@ -2090,7 +2186,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> None:
     config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"mcpServers": {"broken": {"command": "/no/such/tool"}}}))
@@ -2107,7 +2203,7 @@ def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> N
         )
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
-    assert out["servers"] == ["agent-framework", "basic-tools", "broken"]
+    assert out["servers"] == [OWN_MCP_SERVER, "basic-tools", "broken"]
     assert "Cannot connect to MCP server 'broken'" in out["broken"]
     assert out["summary"] == "7 of 8 tools on"
     assert out["saved"] == ["gone", "basic-tools/convert_units", "broken"]
@@ -2151,7 +2247,7 @@ const [url, shots] = process.argv.slice(1);
   await page.request.post(`${url}/api/escalations/${asked.escalation_id}/resolve`, { data: { responder: "alex", action: "approve" } });
   await calls(first);
   await shot("approves-run");
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   const server = page.locator(".mcp-server", { hasText: "ledger" });
   await server.locator("summary").click();
   out.switches = await page.locator("input[data-unattended]").evaluateAll((all) => all.map((i) => i.dataset.unattended));
@@ -2172,7 +2268,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_approved_calls_and_unattended_tools_in_the_studio(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     server = {
@@ -2242,7 +2338,7 @@ const [url, shots] = process.argv.slice(1);
   page.setDefaultTimeout(20000);
   const out = { errors: [] };
   page.on("pageerror", (error) => out.errors.push(error.message));
-  await page.goto(`${url}/#/settings`);
+  await page.goto(`${url}/#/settings/project`);
   const box = (file) => page.locator(`input[data-workflow="${file}"]`);
   await box("fine.json").waitFor();
   const state = async (file) => [await box(file).isChecked(), await box(file).isEnabled()];
@@ -2260,7 +2356,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from agent_framework.tests.test_builder_workflows import child
@@ -2304,7 +2400,7 @@ const [url, shots] = process.argv.slice(1);
   await page.locator(".start-card", { hasText: "Import JSON" }).click();
   await page.locator(".draft").waitFor();
   out.hash = new URL(page.url()).hash;
-  out.title = await page.locator(".page-title h2").textContent();
+  out.title = await page.locator(".page-title h1").textContent();
   out.cards = await page.locator(".start-card").count();
   if (shots) await page.screenshot({ path: `${shots}/import-json.png`, fullPage: true });
   await page.locator(".draft").fill("{");
@@ -2322,7 +2418,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_import_json_has_a_page_of_its_own(tmp_path: Path) -> None:
     app = create_app(tmp_path / "status.json")
     with TestClient(app), _serving(app) as url:
@@ -2409,7 +2505,7 @@ const [url, xml, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_a_workflow_is_chosen_for_a_call_in_the_bpmn_import(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from agent_framework.tests.test_builder_workflows import _calls, child
@@ -2493,7 +2589,7 @@ status.workflow_finished(sys.argv[2], ok, error=None if ok else "Node 'a' failed
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_the_inbox_lists_finished_runs_until_they_are_read(tmp_path: Path) -> None:
     store = f"sqlite:///{tmp_path / 'status.sqlite'}"
     with open_store(store) as opened:
@@ -2587,7 +2683,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
     tmp_path: Path,
 ) -> None:
@@ -2692,6 +2788,8 @@ const [url, run, node, shots] = process.argv.slice(1);
   await panel.getByRole("textbox", { name: "Long text" }).click(); // its label, not a button, names it
   await shot("form-input");
   // The panel's buttons end or start on the middle of the side column, as the page's actions do
+  out.formActions = await panel.locator(".json-actions").count();
+  await panel.getByRole("radio", { name: "JSON" }).click(); // the actions for the whole input
   out.labels = await panel.locator(".json-actions button").allTextContents();
   out.offGrid = await page.evaluate(() => {
     const box = (e) => e.getBoundingClientRect();
@@ -2704,12 +2802,10 @@ const [url, run, node, shots] = process.argv.slice(1);
   await button("Copy").click();
   await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("{"));
   out.whole = JSON.parse(await copied());
-  await copy("[1]");
-  await button("Paste").click();
-  await note.waitFor();
-  out.notAnObject = await note.textContent();
   await copy('{"text": "all of it"}');
   await button("Paste").click();
+  await page.waitForFunction(() => document.querySelector(".run-input").value.includes("all of it"));
+  await panel.getByRole("radio", { name: "Form" }).click();
   await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "all of it");
 
   // A run's input and output as forms, or JSON
@@ -2743,7 +2839,7 @@ const [url, run, node, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path) -> None:
     workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8"))
     workflow["workflow_id"] = "form"
@@ -2794,9 +2890,9 @@ def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path
         "tone": "formal",
         "place": {"city": "Bonn"},
     }
+    assert out["formActions"] == 0  # each action once: at its field
     assert out["labels"] == ["Copy", "Paste", "Download", "Upload"]
     assert out["offGrid"] == []
-    assert out["notAnObject"] == "Not a JSON object"
     # In the schema's order, by its titles
     assert out["shown"] == ["Long textWhat to sum up", "count", "place", "city"]
     assert out["values"] == ["Hello\nworld", "2", "Rome"]
@@ -2826,12 +2922,13 @@ const [url, definition, shots] = process.argv.slice(1);
   const out = { type: await card.locator(".mapping-row").first().innerText() };
   await card.getByLabel("expressions: value").fill('["${load.output.sum} * 2"]');
   await card.getByLabel("expressions: value").press("Tab");
-  const load = card.getByRole("checkbox", { name: "load", exact: true });
-  await load.uncheck();
+  const load = card.getByRole("button", { name: "Remove the dependency on load" });
+  await load.click();
+  await load.waitFor({ state: "detached" });
   await card.getByRole("button", { name: "Add an input" }).click();
   await card.getByLabel("input: path").fill("load.output.count");
   await card.getByLabel("input: path").press("Tab");
-  out.connected = await load.isChecked();
+  out.connected = await load.count() === 1;
   await card.getByLabel("input: transform").fill("length");
   await card.getByLabel("input: transform").press("Tab");
   await card.getByLabel("input: copied or fixed").selectOption("value");
@@ -2856,7 +2953,7 @@ const [url, definition, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Path) -> None:
     from agent_framework.basic_tools_server import build_server
     from agent_framework.tests.test_mappings import tool, workflow
@@ -2889,3 +2986,44 @@ def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Pat
     assert out["edited"] == {"expressions": expressions, "count": count}
     assert out["removed"] == {"expressions": expressions}
     assert out["shown"] == 'expressions ← ["(${load.output.sum}) * 1.19"]'
+
+
+# ------------------------------------------------------------ errors of a form
+
+
+@needs_node
+def test_validation_errors_are_told_in_plain_words_at_their_field() -> None:
+    """From the messages the validator really gives, which stay as they are."""
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["message"],
+        "properties": {
+            "message": {"type": "string", "minLength": 1},
+            "note": {"type": "string", "minLength": 5, "maxLength": 8},
+            "count": {"type": "integer", "minimum": 1, "maximum": 9},
+            "tone": {"enum": ["warm", "formal"]},
+            "code": {"pattern": "^A"},
+            "items": {"type": "array", "items": {"type": "object", "required": ["order_id"]}},
+        },
+    }
+
+    def told(value: Dict[str, Any]) -> Any:
+        [error] = SchemaValidator.validate({"message": "x", **value}, schema)[1]
+        [found] = _lib(("fieldError", [f"Input validation: {error}"]))
+        assert found["original"].endswith(error)
+        return found["field"], found["text"]
+
+    [missing] = _lib(("fieldError", [SchemaValidator.validate({}, schema)[1][0]]))
+    assert (missing["field"], missing["text"]) == ("message", "Enter a message.")
+    assert told({"message": ""}) == ("message", "This can't be empty.")
+    assert told({"note": "abc"}) == ("note", "This is too short.")
+    assert told({"note": "abcdefghijk"}) == ("note", "This is too long.")
+    assert told({"count": 0}) == ("count", "This has to be at least 1.")
+    assert told({"count": 10}) == ("count", "This can be at most 9.")
+    assert told({"count": "x"}) == ("count", "This has to be a whole number.")
+    assert told({"tone": "rude"}) == ("tone", "Choose one of: warm, formal.")
+    assert told({"items": [{}]}) == ("items.0.order_id", "Enter an order id.")
+    field, text = told({"code": "B"})
+    assert field == "code" and "does not match" in text  # without a translation: as it is
+    assert _lib(("fieldError", ["No model configured"])) == [None]

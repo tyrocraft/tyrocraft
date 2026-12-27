@@ -1,0 +1,24 @@
+# The Workflow Studio, or a worker for it: docs/guide/deployment.md
+FROM python:3.11-slim AS build
+WORKDIR /src
+RUN pip install --no-cache-dir uv==0.9.7
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY agent_framework agent_framework
+RUN uv export --quiet --locked --no-dev --extra studio --no-emit-project > /requirements.txt \
+    && uv build --quiet --wheel --out-dir /wheels
+
+FROM python:3.11-slim
+COPY --from=build /requirements.txt /wheels /tmp/build/
+RUN pip install --no-cache-dir --require-hashes -r /tmp/build/requirements.txt \
+    && pip install --no-cache-dir --no-deps /tmp/build/*.whl \
+    && rm -r /tmp/build \
+    && useradd --uid 10001 --create-home studio \
+    && install -d -o studio -g studio /data
+USER studio
+WORKDIR /data
+VOLUME /data
+EXPOSE 8765
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD \
+    ["python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8765/health', timeout=4)"]
+ENTRYPOINT ["agent-framework"]
+CMD ["studio", "--host", "0.0.0.0", "--store", "sqlite:////data/studio.sqlite", "--assets", "store"]

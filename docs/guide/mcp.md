@@ -30,7 +30,7 @@ engine = WorkflowEngine(
 - **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
 - **Dry runs.** By default a dry run calls no tools: a tool node answers with a placeholder. With `"dry_run": true`, tool nodes call the server's tools in dry runs too, except those with `side_effects`; if a call fails, e.g. on a placeholder from an earlier step, its answer is a placeholder. Set it only for tools that are safe to try, as it is for the [basic tools](#basic-tools).
 - **On and off.** In a project (the Studio, its workers and the CLI), *Settings → MCP servers* lists every server with its tools, and switches each on or off. The setting `mcp_disabled` keeps what is off, e.g. `["crm", "basic-tools/convert_units"]`; your `mcp.json` stays as it is. The workflow builder doesn't choose what is off, and a workflow that names it fails validation. A server that is off isn't started or connected to. `GET /api/mcp-servers` returns the list, with why a server can't be reached.
-- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
+- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Tools that their server itself marks as destructive (`destructiveHint: true`) count too, unless you set `"side_effects": false` for the server. A server's hints only add approvals, they never remove one: `readOnlyHint` changes nothing. A name in `side_effects` that the server doesn't have is an error. *Settings → MCP servers* says for which tools neither `mcp.json` nor the server tells whether they change anything: those run without approval. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
 - **Unattended tools.** `WorkflowEngine(..., unattended_tools=["ledger/book"])` lets [tool nodes](#tool-calls-without-a-model) call these tools without asking anyone, so that a scheduled run doesn't stop. In a project it is the setting `unattended_tools`, a switch per tool with side effects under *Settings → MCP servers*, off by default. A call that a model chooses (a task node) still asks, a `tool_approval_handler` still decides, and the tool stays marked as `side_effects`. A workflow can't set it, or an imported one could allow itself the call. The run page lists such calls as *not asked (setting)* (`unattended` in the record of the call).
 
 **2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](building-workflows.md#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
@@ -66,16 +66,16 @@ A [tool node](../../agent_framework/docs/workflow_definition_schema.md#tool-node
 Every project has the server `basic-tools`, through the bundled [`mcp.json`](../../agent_framework/mcp.json): exact tools for what LLMs are commonly bad at. The workflow builder may choose them, and your workflows can name them (`{"server": "basic-tools", "tool": "calculate"}`), also in [tool nodes](#tool-calls-without-a-model).
 
 <!-- BEGIN GENERATED: basic-tools -->
-| Tool | Does |
-|---|---|
-| `calculate(expressions)` | Calculate arithmetic expressions exactly, in decimal. Use it for every calculation that matters, several at once. |
-| `aggregate(numbers, percentiles)` | Sum, mean, median, minimum, maximum, standard deviation and percentiles of a list of numbers. |
-| `current_time(timezone)` | The current date and time, with weekday, ISO week and quarter. Use it whenever a task depends on today or now. |
-| `date_calculate(operation, date, end_date, years, months, weeks, days, business_days, period, holidays)` | Date arithmetic: add to a date, the time between two dates, or the first and last day of a period. |
-| `convert_time(datetime, to_timezone, from_timezone)` | Convert a date and time from one time zone to another, with the daylight saving time of that date. |
-| `convert_units(value, from_unit, to_unit)` | Convert a value between units of length, mass, volume, temperature or data size. |
-| `text_stats(text, find, ignore_case)` | Count the characters, words, lines and bytes of a text, and how often words or letters occur in it. |
-| `compare_lists(first, second, sort, ignore_case)` | Deduplicate and sort a list, or compare two: what is in both, in only one, and in either. |
+| Tool | Kind | Does |
+|---|---|---|
+| `calculate(expressions)` | reads | Calculate arithmetic expressions exactly, in decimal. Use it for every calculation that matters, several at once. |
+| `aggregate(numbers, percentiles)` | reads | Sum, mean, median, minimum, maximum, standard deviation and percentiles of a list of numbers. |
+| `current_time(timezone)` | reads | The current date and time, with weekday, ISO week and quarter. Use it whenever a task depends on today or now. |
+| `date_calculate(operation, date, end_date, years, months, weeks, days, business_days, period, holidays)` | reads | Date arithmetic: add to a date, the time between two dates, or the first and last day of a period. |
+| `convert_time(datetime, to_timezone, from_timezone)` | reads | Convert a date and time from one time zone to another, with the daylight saving time of that date. |
+| `convert_units(value, from_unit, to_unit)` | reads | Convert a value between units of length, mass, volume, temperature or data size. |
+| `text_stats(text, find, ignore_case)` | reads | Count the characters, words, lines and bytes of a text, and how often words or letters occur in it. |
+| `compare_lists(first, second, sort, ignore_case)` | reads | Deduplicate and sort a list, or compare two: what is in both, in only one, and in either. |
 <!-- END GENERATED: basic-tools -->
 
 - **Safe to call.** They have no side effects, need no approval and use neither the network nor files. `calculate` reads arithmetic only, never code, and limits the size of expressions and results. So [dry runs](#mcp-tools) call them too and show real results.
@@ -123,30 +123,68 @@ claude mcp add agent-framework -- agent-framework mcp --settings /path/to/studio
 agent-framework mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
 
+With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `AGENT_FRAMEWORK_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
+
 <!-- BEGIN GENERATED: mcp-tools -->
-| Tool | Does |
-|---|---|
-| `get_workflows()` | List the stored workflows, then the prebuilt ones, by file. |
-| `get_workflow_definition(file, type)` | A workflow's definition (`full`), or its input or output JSON Schema. |
-| `validate_workflow(workflow)` | Validate a workflow definition without storing or running it. |
-| `save_workflow(file, workflow)` | Store a valid workflow definition as `file` (a relative path ending in .json). |
-| `build_workflow(task_name, task_description, clarifications, dry_run, without_model)` | Start building a workflow for a task with the prebuilt workflow builder. |
-| `execute_workflow(file, workflow_input, dry_run)` | Start a run of a workflow; returns its `run_id` at once. |
-| `get_execution_status(run_id)` | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
-| `get_execution_events(run_id, after)` | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. Pass `next_after` as `after` to get only newer ones; `finished`: no more will come. |
-| `resume_execution(run_id, file, preview, from_node)` | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
-| `cancel_execution(run_id)` | Cancel a running or suspended run, and its open escalations. |
-| `get_runs(workflow_id, status, limit)` | The newest runs, of all workflows or one, also those started elsewhere. |
-| `get_workflow_analytics(workflow_id, node_id, last)` | How well a workflow and each of its nodes did in its `last` runs. |
-| `get_recommendations(workflow_id)` | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
-| `get_lessons(workflow_id, status)` | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
-| `get_decisions(workflow_id, limit)` | What people decided on suggested lessons, changes of lessons and recommendations, newest first, of all workflows or one. |
-| `propose_lesson(run_id, node_id, lesson, proposed_by)` | Propose a lesson for a task node, from what it did in the run `run_id`. |
-| `suggest_lesson_change(lesson_id, action, reason, text, duplicates, proposed_by)` | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
-| `propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt, proposed_by)` | Recommend to change a task node's system prompt or output schema, for a person to apply or dismiss in the Studio. |
-| `get_improvement_targets(scope, limit)` | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
-| `get_improvement_evidence(target_id)` | What is known about a target's nodes, without data of their runs. |
-| `record_improvement_review(target_id, summary)` | Record that you reviewed a target, with a `summary` of what you found: get_improvement_targets lists it again once there is something new. |
+| Tool | Kind | Does |
+|---|---|---|
+| `get_workflows(search, prebuilt, offset)` | reads | List the stored workflows, then the prebuilt ones, by file. |
+| `get_workflow_definition(file, type, path)` | reads | A workflow's definition (`full`), or its input or output JSON Schema. |
+| `validate_workflow(workflow)` | reads | Validate a workflow definition without storing or running it. |
+| `save_workflow(file, workflow, replaces)` | adds | Store a valid workflow definition as `file` (a relative path ending in .json). |
+| `dry_run_workflow(workflow, workflow_input)` | adds | Try a definition without saving it: a dry run, which needs no model, asks nobody and calls only tools that are safe to try. Returns its `run_id` at once; follow it as any run. Its answers are placeholders: it shows whether the steps fit together. |
+| `get_workflow_guide(topic)` | reads | How to write a workflow definition: start with the `overview`, which lists the other topics (one per node type, how data flows, ...), each with its JSON schema. |
+| `get_available_tools(search, offset)` | reads | The tools that a workflow's task and tool nodes may call, with the `input_schema` of their arguments. `side_effects`: each call asks a person. |
+| `get_available_models(offset)` | reads | The models a task node may name (`selected_model`). `default_model`: the one for nodes that name none. |
+| `build_workflow(task_name, task_description, clarifications, dry_run, without_model, idempotency_key)` | adds | Start building a workflow for a task with the prebuilt workflow builder. |
+| `execute_workflow(file, workflow_input, dry_run, idempotency_key)` | acts | Start a run of a workflow; returns its `run_id` at once. |
+| `get_execution_status(run_id, output_path)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
+| `get_node_execution(run_id, node_run_id, path, offset)` | reads | One node execution of a run, to find out why it failed or did what it did. |
+| `get_execution_events(run_id, after, wait_seconds, limit)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. |
+| `resume_execution(run_id, file, preview, from_node, idempotency_key, offset)` | acts | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
+| `cancel_execution(run_id)` | acts | Cancel a running or suspended run, and its open escalations. |
+| `get_runs(workflow_id, status, limit, offset)` | reads | The newest runs, of all workflows or one, also those started elsewhere. |
+| `get_workflow_analytics(workflow_id, node_id, last)` | reads | How well a workflow and each of its nodes did in its `last` runs. |
+| `get_recommendations(workflow_id, offset)` | reads | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
+| `get_lessons(workflow_id, status, offset, limit)` | reads | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
+| `get_decisions(workflow_id, limit, offset)` | reads | What people decided on suggested lessons, changes of lessons and recommendations, newest first, of all workflows or one. |
+| `propose_lesson(run_id, node_id, lesson, proposed_by)` | adds | Propose a lesson for a task node, from what it did in the run `run_id`. |
+| `suggest_lesson_change(lesson_id, action, reason, text, duplicates, proposed_by)` | adds | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
+| `propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt, proposed_by)` | adds | Recommend to change a task node's system prompt or output schema, for a person to apply or dismiss in the Studio. |
+| `get_improvement_targets(scope, limit)` | reads | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
+| `get_improvement_evidence(target_id, offset, whole)` | reads | What is known about a target's nodes, without data of their runs. |
+| `record_improvement_review(target_id, summary)` | adds | Record that you reviewed a target, with a `summary` of what you found: get_improvement_targets lists it again once there is something new. |
 <!-- END GENERATED: mcp-tools -->
 
-A typical flow is `get_workflows` > `get_workflow_definition(file, type="input")` > `execute_workflow(file, workflow_input)` > `get_execution_status(run_id)`, and for a new workflow `build_workflow` > `get_execution_status` > `save_workflow`. To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A build, and a real run of a workflow with task nodes, [needs a model](running-workflows.md#without-a-model) (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.
+Typical flows, which the server's instructions tell a client too:
+
+- **Run:** `get_workflows` > `get_workflow_definition(file, type="input")` > `execute_workflow(file, workflow_input)` > `get_execution_events(run_id, wait_seconds=25)` until it is `finished` > `get_execution_status(run_id)`.
+- **A run that waits for a person** says what it asks in `escalations`, with the address of the request if the Studio is known (`answer_at`). There is no tool to answer: an agent that approved its own side effects would make the approval pointless.
+- **Find out why a run failed:** `get_execution_status`, then `get_node_execution` with a node's `node_run_id`: its input, the errors it had to correct, its tool calls. What a model answered when that wasn't valid isn't stored: such a text can't be redacted by key as other payloads are.
+- **Write a workflow:** `get_workflow_guide`, `get_available_tools`, `get_available_models`, `validate_workflow`, `dry_run_workflow`, `save_workflow`. To replace a saved one, pass the `content_version` that `get_workflow_definition` gave: if somebody changed it since, nothing is saved. Or have it built: `build_workflow`.
+
+An answer has at most about 20,000 characters. A longer output or definition comes as the sizes of its parts, to be read one by one with `output_path` or `path`; a longer list with `next_offset`. The analytics of a workflow with very many nodes name them in `node_ids`, to ask for one by one. Runs that a client starts have the tag `mcp`, and revisions it saves the author `mcp`.
+
+### Tool Sets
+
+By default a client gets every tool. Give it only what it needs, which also makes the list it has to read shorter:
+
+| Set | For |
+|---|---|
+| `run` | List and describe workflows, run them, follow, resume and cancel runs |
+| `author` | Validate, dry-run, save and build workflows, with the guide and the available tools and models |
+| `improve` | Analytics, recommendations, lessons, decisions and improvement targets |
+
+`agent-framework mcp --tools run,author` offers these sets, and `--read-only` leaves out what changes something. For the Studio's `/mcp` it is the setting `mcp_tools` (**Settings** > **Project** > **MCP servers**), with `read-only` as one of its values. It isn't a login: at `/mcp?tools=all` the server offers every tool, which the bundled `mcp.json` uses, so that the [scheduled improvement](improvement.md) works whatever you set.
+
+### Workflows as Tools
+
+A workflow can be a tool of its own: an agent finds it by its description and calls it with the workflow's input as arguments.
+
+```bash
+agent-framework mcp --tools run --workflow-tool expense_approval.json
+```
+
+For the Studio's `/mcp`, list the files in the setting `mcp_workflows`. The name of the tool is the `workflow_id`, its description and arguments come from the definition as it is saved at the moment, and `_dry_run` tries it (unless the workflow's input has a field of that name, which then goes to the workflow). The call waits up to 25 seconds and returns the output. A run that takes longer, or that waits for a person, returns its `run_id` and, for a person, what it asks. An invalid workflow isn't offered.
+
+To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A build, and a real run of a workflow with task nodes, [needs a model](running-workflows.md#without-a-model) (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.

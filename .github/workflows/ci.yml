@@ -4,54 +4,160 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A push to a pull request cancels its earlier run; on main every commit gets a complete one
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  UV_LOCKED: "1" # the versions of uv.lock; fails if it doesn't fit pyproject.toml
+
+# Pinned runners: ubuntu-latest may lack builds of the Python versions
 jobs:
-  lint:
-    name: Lint & type check
-    # Pinned: ubuntu-latest (26.04) lacks setup-python builds for end-of-life Pythons
+  changes:
+    name: What changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Is it more than documentation?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Everything but the pages that no test reads and no package contains
+          if [ -n "$BASE" ] && [ -z "$(git diff --name-only "$BASE...HEAD" -- . ':!docs' ':!README.md' ':!CLAUDE.md' ':!CHANGELOG.md')" ]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: Lint, types, docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # mypy checks against python_version = 3.11 (pyproject.toml), so the
           # installed dependencies must be the 3.11 ones as well
           python-version: "3.11"
-          cache: pip
-      - name: Install
-        run: pip install -e ".[dev]"
+      - run: uv sync --extra dev
       - name: ruff check
-        run: ruff check agent_framework examples
+        run: uv run --no-sync ruff check agent_framework examples
       - name: ruff format
-        run: ruff format --check agent_framework examples
+        run: uv run --no-sync ruff format --check agent_framework examples
       - name: mypy
-        run: mypy agent_framework
+        run: uv run --no-sync mypy agent_framework
+      - name: eslint
+        run: scripts/check_js.sh
       - name: docs
         # Generated sections current and relative links valid (docs/DEVELOPMENT.md)
-        run: python -m agent_framework.scripts.generate_docs --check
+        run: uv run --no-sync python -m agent_framework.scripts.generate_docs --check
+      - name: tests that read the docs
+        # The other tests are skipped for a change of documentation only
+        run: uv run --no-sync pytest -q --no-cov agent_framework/tests/test_generate_docs.py agent_framework/tests/test_public_api.py
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
-    # Pinned: ubuntu-latest (26.04) lacks setup-python builds for end-of-life Pythons
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # The oldest and the newest; nightly.yml tests those between
+        python-version: ["3.11", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
-      - name: Install
-        run: pip install -e ".[dev]"
+      - run: uv sync --extra dev
       - name: pytest
-        run: pytest --cov-report=term
+        run: uv run --no-sync pytest -q --cov-report=term -n auto --dist loadgroup -m "not browser"
+
+  browser:
+    name: Tests in a browser
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_VERSION: "1.63.0"
+      REQUIRE_BROWSER: "1" # fail, don't skip, without Playwright
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: uv sync --extra dev
+      - name: Playwright and Chromium
+        run: |
+          npm install --global "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root --global)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+      - name: axe-core, for the accessibility test
+        run: scripts/check_js.sh
+      - name: pytest
+        run: uv run --no-sync pytest -q --no-cov -n auto --dist loadgroup -m browser
+
+  api:
+    name: Generated API requests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --extra dev
+      - run: scripts/fuzz_api.sh 1
+
+  package:
+    name: Package
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: scripts/check_package.sh
+
+  # The one check that branch protection requires: jobs may come and go without changing it
+  all:
+    name: All checks
+    if: always()
+    needs: [changes, lint, test, browser, api, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded, or was skipped for a change of documentation only
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          echo "$RESULTS (code: $CODE)"
+          allowed="success"; [ "$CODE" = "false" ] && allowed="success skipped"
+          for result in $RESULTS; do
+            case " $allowed " in *" $result "*) ;; *) exit 1 ;; esac
+          done

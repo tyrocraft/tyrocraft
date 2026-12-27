@@ -81,7 +81,7 @@ async function renderSchedules(data) {
         gridColumns([1, 0.5, 0.5, 0.5, 0.5], 1),
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Cron"), el("th", {}, "Next run"), el("th", {}, "Last run"),
-          el("th", {}, "Enabled"), el("th", {}, ""))),
+          el("th", {}, "Enabled"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
         el("tbody", {}, rows)))
       : el("p", { class: "empty" }, "No schedules yet: create one to run a workflow every day, hour or week."),
     message);
@@ -90,7 +90,7 @@ async function renderSchedules(data) {
 // The page of one schedule's form: a new one (no id) or a change
 async function renderSchedule(data, id) {
   const schedule = id === null ? null : data.schedules.find((s) => s.schedule_id === id);
-  if (schedule === undefined) throw new Error("This schedule doesn't exist (any more).");
+  if (schedule === undefined) throw Object.assign(new Error("There is no such schedule."), { status: 404 });
   const { workflows } = await fetchJson("api/workflows");
   const title = schedule ? "Edit schedule" : "New schedule";
   show(crumbs(["#/schedules", "Schedules"], title),
@@ -100,11 +100,42 @@ async function renderSchedule(data, id) {
 
 // Create (no schedule) or edit form
 function scheduleForm(workflows, defaultTimezone, schedule) {
-  const file = el("select", {}, workflows.map((w) => el("option", {
+  const file = el("select", { "aria-label": "Workflow" }, schedule ? null : el("option", { value: "" }, "Choose a workflow…"), workflows.map((w) => el("option", {
     value: w.file, ...(schedule?.workflow_file === w.file ? { selected: "" } : {}),
-  }, w.workflow_name ? `${w.workflow_name} (${w.file})` : w.file)));
-  const cron = el("input", { type: "text", class: "mono", placeholder: "0 9 * * 1-5", value: schedule?.cron ?? "" });
-  const timezone = el("input", { type: "text", placeholder: defaultTimezone, value: schedule?.timezone ?? "" });
+    ...(w.valid === false && schedule?.workflow_file !== w.file ? { disabled: "" } : {}),
+  }, `${w.workflow_name ? `${w.workflow_name} (${w.file})` : w.file}${w.valid === false ? " – not valid" : ""}`)));
+  const cron = el("input", { type: "text", class: "mono", placeholder: "0 9 * * 1-5", "aria-label": "Cron expression", value: schedule?.cron ?? "" });
+  // The usual times without cron: they fill in the expression, which is what is stored
+  const lib = window.studioLib;
+  const first = schedule ? lib.scheduleChoice(schedule.cron) : { every: "day", time: "09:00", day: "1" };
+  if (!schedule) cron.value = lib.cronOf(first);
+  const select = (label, options, value) => el("select", { "aria-label": label }, options.map(([key, text]) =>
+    el("option", { value: key, ...(key === value ? { selected: "" } : {}) }, text)));
+  const every = select("How often", [["hour", "Every hour"], ["day", "Every day"], ["weekdays", "Weekdays"], ["week", "Every week"], ["custom", "Custom (cron)"]], first.every);
+  const day = select("Day of the week", ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, i) => [String(i), name]), first.day);
+  const at = el("input", { type: "time", "aria-label": "Time", value: first.time });
+  let lastTime = first.time;
+  let lastMinute = Number(first.time.split(":")[1]);
+  const minute = el("input", { type: "number", min: "0", max: "59", "aria-label": "Minute of the hour", value: String(Number(first.time.split(":")[1])) });
+  const offer = () => {
+    day.hidden = every.value !== "week";
+    at.hidden = ["hour", "custom"].includes(every.value);
+    minute.hidden = every.value !== "hour";
+    cron.hidden = every.value !== "custom";
+  };
+  offer();
+  for (const control of [every, day, at, minute]) control.addEventListener("change", () => {
+    offer();
+    if (at.value) lastTime = at.value; else at.value = lastTime; // cleared: not another time unasked
+    if (minute.value !== "") lastMinute = Math.min(59, Math.max(0, Math.round(Number(minute.value))));
+    minute.value = lastMinute;
+    const time = every.value === "hour" ? `0:${lastMinute}` : at.value;
+    if (every.value !== "custom") cron.value = lib.cronOf({ every: every.value, time, day: day.value });
+    say();
+    check();
+  });
+  const zones = el("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") ?? []).map((zone) => el("option", { value: zone })));
+  const timezone = el("input", { type: "text", list: "time-zones", placeholder: defaultTimezone, value: schedule?.timezone ?? "" });
   const overlap = el("select", {}, Object.entries(OVERLAP_LABELS).map(([value, text]) =>
     el("option", { value, ...((schedule?.overlap ?? "skip") === value ? { selected: "" } : {}) }, text)));
   const enabled = toggle(schedule?.enabled ?? true, "Enabled");
@@ -122,6 +153,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
     const chosen = file.value;
     const detail = await fetchJson(`api/workflows/${workflowPath(chosen)}`).catch(() => null);
     if (file.value !== chosen) return; // another was chosen meanwhile
+    if (!chosen) return;
     if (example) inputText = JSON.stringify(detail?.run?.input ?? {}, null, 2);
     const editor = inputEditor({
       schema: detail?.input_schema, key: chosen, text: () => inputText, set: (text) => { inputText = text; },
@@ -134,22 +166,32 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
     if (!cron.value.trim()) { fill(hint); return; }
     const params = new URLSearchParams({ file: file.value, cron: cron.value, timezone: timezone.value });
     const result = await fetchJson(`api/schedules/check?${params}`);
+    if (result.problem) {
+      fill(hint, el("span", { class: "error" }, result.problem));
+      return;
+    }
+    const next = result.next_runs.map((time) => new Date(time).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }));
     if (result.interval_seconds === null) {
-      fill(hint, "Enter a valid 5-field cron expression: minute hour day-of-month month day-of-week.");
+      fill(hint, next.length ? `Runs once: ${next[0]}.` : "It never runs: there is no such day.");
       return;
     }
     const p95 = result.p95_seconds === null ? "too few runs for a p95 yet"
       : `its runs take up to ${interval(result.p95_seconds)} (p95)`;
     fill(hint, el("span", { class: result.too_often ? "error" : "" },
-      `Runs at most every ${interval(result.interval_seconds)}; ${p95}.`,
+      `Next: ${next.join(", ")}${timezone.value.trim() ? " (your time)" : ""}. Runs at most every ${interval(result.interval_seconds)}; ${p95}.`,
       result.too_often ? " Choose a longer interval, or allow overlapping runs." : ""));
   };
   file.addEventListener("change", () => { loadInput(true); check(); });
   for (const control of [cron, timezone]) control.addEventListener("change", check);
   loadInput(!schedule);
-  if (schedule) check();
+  if (schedule) check(); else setTimeout(check);
 
   const save = async () => {
+    if (!file.value) {
+      fill(message, el("p", { class: "error" }, "Choose the workflow to run."));
+      file.focus();
+      return;
+    }
     let workflowInput;
     try {
       workflowInput = JSON.parse(inputText);
@@ -165,13 +207,13 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
     const { response, body: answer } = schedule
       ? await sendJson("PUT", `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body)
       : await sendJson("POST", "api/schedules", body);
-    if (response.ok) location.hash = "#/schedules"; else fill(message, ...problems(answer));
+    if (response.ok) location.hash = "#/schedules"; else showProblems(message, answer, view);
   };
   return el("div", { class: "settings" }, el("section", { class: "settings-card" },
     settingRow("Workflow", file),
-    settingRow("Cron", cron, el("span", {},
-      words, " minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5 (weekdays at 9:00). ", hint)),
-    settingRow("Time zone", timezone, `IANA name, e.g. Europe/Berlin; empty: ${defaultTimezone}`),
+    settingRow("When", el("div", { class: "schedule-when" }, every, day, at, minute, cron), el("span", {},
+      words, " ", hint), "div"),
+    settingRow("Time zone", el("div", {}, timezone, zones), `IANA name, e.g. Europe/Berlin; empty: ${defaultTimezone}`),
     settingRow("Overlap", overlap, "When a run comes due while the last one is still running or waiting"),
     settingRow("Input", input, "The workflow input of every run", "div"),
     settingRow("Enabled", enabled),

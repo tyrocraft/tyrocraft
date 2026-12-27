@@ -159,7 +159,7 @@ def test_max_parallel_bounds_the_running_nodes(make_engine):
 
 
 @pytest.mark.parametrize("strategy", ["parallel", "dag"])
-def test_the_longest_remaining_chain_starts_first(make_engine, strategy):
+def test_the_longest_remaining_chain_starts_first(make_engine, strategy, monkeypatch):
     def nodes(*hinted: str) -> List[Dict[str, Any]]:
         found = [
             _task("x"),
@@ -176,14 +176,15 @@ def test_the_longest_remaining_chain_starts_first(make_engine, strategy):
     def order(max_parallel: int, *hinted: str) -> List[str]:
         started: List[str] = []
         engine = make_engine(SlowAsyncClient(delay=0.01), max_parallel=max_parallel)
-        run = engine._run_top_level_node
+        run = type(engine)._run_top_level_node
 
-        async def record(node_id: str) -> Any:
+        async def record(self: Any, node_id: str) -> Any:
             started.append(node_id)
-            return await run(node_id)
+            return await run(self, node_id)
 
-        engine._run_top_level_node = record
-        result = engine.execute(_workflow(strategy, nodes(*hinted)), {})
+        with monkeypatch.context() as patch:  # the class: each run has its own engine
+            patch.setattr(type(engine), "_run_top_level_node", record)
+            result = engine.execute(_workflow(strategy, nodes(*hinted)), {})
         assert result.success, result.error
         return started
 

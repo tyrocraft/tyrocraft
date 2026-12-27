@@ -14,16 +14,19 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
+    Tuple,
     Union,
     cast,
 )
+from urllib.parse import urlsplit
 
 from ..core.agent_component import ChatCompletionsClient
 from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
 from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
 from ..core.mcp_tools import MCPServerConfig, load_mcp_config, switch_off
-from ..core.nosql_engine import NoSQLEngine, open_store
+from ..core.nosql_engine import NoSQLEngine, StoreFormatError, open_engine, open_store, store_file
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
@@ -39,11 +42,29 @@ if TYPE_CHECKING:
 BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
 #: The variable in it with the server's URL (default: a Studio at its default address)
 MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
+#: How long closing a context waits for its worker to end
+CLOSE_SECONDS = 5.0
 
 
-def _openai_client(settings: StudioSettings) -> ChatCompletionsClient:
-    api_key = os.environ.get(settings.api_key_env) or "not-needed"
+def _file_id(store: str) -> Optional[Tuple[int, int]]:
+    """Which file is at the store's location now; None for a store in memory, or no file."""
+    try:
+        found = os.stat(store_file(store))
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompletionsClient:
+    api_key = (send_key and os.environ.get(settings.api_key_env)) or "not-needed"
     return cast(ChatCompletionsClient, openai_client(settings.base_url, api_key))
+
+
+def _server(base_url: Optional[str]) -> Tuple[str, str]:
+    """The scheme and the host with its port that ``base_url`` names."""
+    url = urlsplit(base_url or "")
+    port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+    return url.scheme, f"{url.hostname}:{port}"
 
 
 class AppContext:
@@ -80,13 +101,23 @@ class AppContext:
         self.overridden: List[str] = overridden if overridden is not None else []
         self.llm_client, self._inline_mcp = llm_client, inline_mcp
         self.settings = StudioSettings()
+        #: The servers the API key may go to: what was set on this machine
+        self._key_servers: Set[Tuple[str, str]] = set()
+        #: The base URL, key variable and whether the key is sent, of ``llm_client``
+        self._endpoint: Tuple[Optional[str], str, bool] = (None, StudioSettings().api_key_env, True)
         # The store runs write to: one instance, opened on first use, whose
         # lock serializes all writes of this process
         self._run_stores: List[NoSQLEngine] = []
+        self._run_store_file: Optional[Tuple[int, int]] = None  # which file it was when opened
         self._run_stores_guard = threading.Lock()
+        #: Held while settings are checked, written and applied
+        self.settings_guard = threading.Lock()
         #: Whether queued runs start this process's own worker (:meth:`worker`);
         #: off, runs wait for another process's (``agent-framework worker``)
         self.run_worker = True
+        #: The runs this process's worker executes; None: every queued one, also those a
+        #: process that has ended left behind (long-running processes)
+        self.own_runs: Optional[Set[str]] = None
         self._worker: Optional[Worker] = None
         #: Whether the terminal shows the log from the level stored up (else warnings)
         self.terminal_logs = False
@@ -138,14 +169,24 @@ class AppContext:
         # flag sets again at the restart a new store needs
         overridden = sorted(k for k, v in overrides.items() if v not in (None, []) and k != "store")
         root = settings_path.resolve().parent if settings_path else Path.cwd()
-        initial = (load_settings(settings_path) if settings_path else StudioSettings()).merged(
-            overrides
-        )
+        initial = load_settings(settings_path) if settings_path else StudioSettings()
+        directories = [k for k in ("workflows", "schemas", "prompts") if overrides[k]]
+        if directories and assets == "store":
+            names = " and ".join(directories)
+            raise SettingsError({"assets": f"'store' doesn't use the {names} given: leave out one"})
+        if directories and initial.assets == "store":
+            overrides["assets"] = "files"  # what was given wins over the project's store
+        initial = initial.merged(overrides)
         if settings_path and (problems := initial.problems(root)):
             raise SettingsError(problems)
         store = initial.resolve_store(root, initial.store)
         if store is None:
             raise SettingsError({"store": "not set: pass a store or set one in the settings"})
+        if Path(store_file(store)).is_file():
+            try:
+                open_store(store, auto_create_dir=False).close()
+            except StoreFormatError as e:  # say so at once, not in the middle of something
+                raise SettingsError({"store": str(e)}) from e
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
         return cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
 
@@ -157,16 +198,32 @@ class AppContext:
         store = cast(str, StudioSettings().resolve_store(root, str(location)))
         return cls(root, StudioSettings(store=store), store)
 
-    def apply(self, settings: StudioSettings, keep_client: bool = False) -> None:
+    def key_withheld(self) -> bool:
+        """Whether the server of the base URL doesn't get the API key, because it was
+        set through the API and not confirmed on this machine (:meth:`apply`)."""
+        settings = self.settings
+        return (
+            bool(settings.base_url and os.environ.get(settings.api_key_env))
+            and _server(settings.base_url) not in self._key_servers
+        )
+
+    def apply(
+        self, settings: StudioSettings, keep_client: bool = False, trusted: bool = True
+    ) -> None:
         """Make ``settings`` the settings in effect; the LLM client is rebuilt if its
-        endpoint changed, unless ``keep_client``."""
+        endpoint changed, unless ``keep_client``. Not ``trusted``: a new server of the
+        base URL doesn't get the API key until a restart, or a trusted call."""
+        if trusted:
+            self._key_servers.add(_server(settings.base_url))
+        send_key = _server(settings.base_url) in self._key_servers
 
         def path(value: Optional[str]) -> Optional[Path]:
             return settings.resolve(self.root, value)
 
-        endpoint = (settings.base_url, settings.api_key_env)
-        if not keep_client and endpoint != (self.settings.base_url, self.settings.api_key_env):
-            self.llm_client = _openai_client(settings) if settings.base_url else None
+        endpoint = (settings.base_url, settings.api_key_env, send_key)
+        if not keep_client and endpoint != self._endpoint:
+            self.llm_client = _openai_client(settings, send_key) if settings.base_url else None
+        self._endpoint = endpoint
         self.workflows_dir = path(settings.workflows)
         self.schema_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.schemas) if p]
         self.prompt_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.prompts) if p]
@@ -204,7 +261,15 @@ class AppContext:
         with self._run_stores_guard:
             if not self._run_stores:
                 self._run_stores.append(open_store(self.store, auto_create_dir=False))
+                self._run_store_file = _file_id(self.store)
             return self._run_stores[0]
+
+    def check_run_store(self) -> None:
+        """Read the store that runs write to; raises if that fails, or if its file was deleted
+        or replaced since it was opened: what is written then is lost."""
+        self.run_store().list_collections()
+        if _file_id(self.store) != self._run_store_file:
+            raise FileNotFoundError(f"{self.store} isn't the file that was opened any more")
 
     def start_logs(self) -> None:
         """Store this process's log in the run store (:mod:`.logs`) until :meth:`close`."""
@@ -241,17 +306,19 @@ class AppContext:
                 options.setdefault("maintenance", partial(prune_events_due, self))
                 options.setdefault("max_jobs", self.settings.max_jobs)
                 options.setdefault("waiting", partial(count_waiting, store))
+                options.setdefault("run_ids", self.own_runs)
                 self._worker = Worker(store, partial(execute_job, self), **options)
                 self._worker.start()
             return self._worker
 
     def close(self) -> None:
-        """Stop the worker claiming jobs and the logs, and close the run store; they start again on
-        next use. Runs in progress go on in the worker's thread."""
+        """Stop the worker and the logs, and close the run store; they start again on next use.
+        Runs in progress go back to the queue: the next worker goes on with them."""
         with self._run_stores_guard:
             worker, self._worker = self._worker, None
         if worker is not None:
-            worker.stop()
+            worker.stop(release=True)
+            worker.join(CLOSE_SECONDS)  # it uses the store
         with self._run_stores_guard:
             logs, self._logs = self._logs, None
         if logs is not None:
@@ -269,7 +336,7 @@ class AppContext:
         (and these for them), so they never see a half-written file. SQLite reads a
         snapshot: no one waits.
         """
-        with open_store(self.store, auto_create_dir=False) as reading:
+        with open_engine(self.store, auto_create_dir=False) as reading:
             reads: Optional[ContextManager[Any]] = reading.snapshot()
             if reads is None:
                 runs = self._run_stores

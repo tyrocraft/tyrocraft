@@ -1,24 +1,33 @@
 #!/usr/bin/env bash
 # Run the checks from .github/workflows/ci.yml locally and print a Markdown summary.
 # Usage: scripts/ci_local.sh [summary-file]   (default: .ci_local.md)
-# Exit code is non-zero if any check fails.
+# Exit code is non-zero if any check fails. A green summary without a remark means: this
+# commit, without local changes, with the dependencies of uv.lock, on CI's Python.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 out="${1:-.ci_local.md}"
-log="$(mktemp)"; trap 'rm -f "$log"' EXIT
-status=0
-rows=""
+logs="$(mktemp -d)"; trap 'rm -rf "$logs"' EXIT
+status=0 rows="" fails="" remarks=""
+remark() { remarks+="- ⚠️ $1"$'\n'; }
 
-# Isolated venv on the CI lint Python (3.11) so site-packages can't leak into mypy
-if [ ! -x .venv/bin/python ]; then
-  py="$(command -v python3.11 || command -v python3)"
-  { command -v uv >/dev/null && uv venv -q -p "$py" .venv && uv pip install -q -p .venv -e ".[dev]"; } \
-    || { "$py" -m venv .venv && .venv/bin/pip install -q -e ".[dev]"; } || exit 1
+commit="$(git rev-parse --short HEAD)"
+[ -z "$(git status --porcelain)" ] || remark "Uncommitted changes: this is not \`$commit\` alone"
+
+# Isolated venv on CI's lint Python (3.11), brought up to date on every run
+if command -v uv >/dev/null; then
+  # --locked: fails if uv.lock doesn't fit pyproject.toml ("uv lock" updates it)
+  uv sync -q --locked --extra dev -p 3.11 || exit 1
+else
+  [ -x .venv/bin/python ] || "$(command -v python3.11 || command -v python3)" -m venv .venv || exit 1
+  .venv/bin/pip install -q --upgrade -e ".[dev]" || exit 1
+  remark "Without uv: the newest allowed dependencies, not those of uv.lock"
 fi
 export PATH="$PWD/.venv/bin:$PATH"
+python="$(python -c 'import platform; print(platform.python_version())')"
+[[ "$python" == 3.11.* ]] || remark "Python $python instead of 3.11"
 
 run() {  # run <name> <cmd...>
-  local name="$1"; shift
+  local name="$1" log="$logs/${1// /_}"; shift
   if "$@" >"$log" 2>&1; then
     rows+="| $name | ✅ |"$'\n'
   else
@@ -28,23 +37,34 @@ run() {  # run <name> <cmd...>
   fi
 }
 
-fails=""
-# Prepare: regenerate the generated documentation sections (CI only checks them)
-run "docs"        python -m agent_framework.scripts.generate_docs
+run "docs"        python -m agent_framework.scripts.generate_docs --check
+if [ $status -ne 0 ] && python -m agent_framework.scripts.generate_docs >/dev/null 2>&1; then
+  remark "Documentation was out of date and has been regenerated: commit it and run this again"
+fi
 run "ruff check"  ruff check agent_framework examples
 run "ruff format" ruff format --check agent_framework examples
 run "mypy"        mypy agent_framework
-run "pytest"      pytest -q -p no:cacheprovider --no-cov
-tests="$(grep -E '(passed|failed|error)' "$log" | tail -n 1 | tr -d '=' | xargs)"
+if command -v npm >/dev/null; then
+  run "eslint"      scripts/check_js.sh
+else
+  remark "Without Node.js: the Studio's scripts weren't checked (eslint)"
+fi
+run "pytest"      pytest -q -p no:cacheprovider --no-cov -n auto --dist loadgroup -rsfE --show-capture=no
+tests="$(tail -n 1 "$logs/pytest" | tr -d '=' | xargs)"
+seed="$(grep -om1 -- '--randomly-seed=[0-9]*' "$logs/pytest")"
+skipped="$(grep '^SKIPPED' "$logs/pytest" | cut -c1-200)"
+[ -z "$skipped" ] || remark "Skipped tests: $(echo "$skipped" | sed 's/^SKIPPED //' | paste -sd';')"
 
 {
-  echo "### Local CI — $(python --version 2>&1), commit \`$(git rev-parse --short HEAD)\`"
+  echo "### Local CI — Python $python, commit \`$commit\`"
   echo
   echo "| Check | Result |"
   echo "|---|---|"
   printf '%s' "$rows"
   echo
-  [ -n "$tests" ] && echo "pytest: \`$tests\`"
+  echo "pytest: \`$tests\` (\`$seed\`)"
+  [ -z "$remarks" ] || printf '\n%s' "$remarks"
+  grep -E '^(FAILED|ERROR) ' "$logs/pytest" | cut -c1-250 | sed 's/^/- /'
   printf '%s' "$fails"
 } >"$out"
 cat "$out"

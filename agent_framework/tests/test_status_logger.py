@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core import RunLimits, TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.assets import content_hash
 from agent_framework.core.node_executor import NodeExecutionResult
 from agent_framework.core.workflow_exceptions import NodeExecutionError
@@ -723,8 +723,7 @@ class TestLastRequest:
             llm_client=_client(),
             default_model="test-model",
             status_logger=status,
-            max_tokens_override=3000,
-            token_budget_override=budget,
+            limits=RunLimits(max_tokens_override=3000, token_budget_override=budget),
         )
         result = engine.execute(workflow, {"text": "hi"})
         node = _first_node(status, result.metadata["run_id"])

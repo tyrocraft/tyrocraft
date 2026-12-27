@@ -11,7 +11,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
@@ -54,6 +54,7 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         overridden=list(ctx.overridden),
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
+        api_key_withheld=ctx.key_withheld(),
     )
 
 
@@ -100,7 +101,7 @@ def list_tools(ctx: "AppContext") -> ToolList:
     (see :func:`agent_framework.core.availability.available_tools`); none without
     servers, and why when the servers can't be asked."""
     try:
-        tools = available_tools(ctx.mcp_config())
+        tools = available_tools(ctx.mcp_config(), schemas=True)
     except Exception as e:  # unreachable or misconfigured servers, too many tools
         return ToolList(tools=[], error=str(e))
     return ToolList(tools=[ListedTool.model_validate(tool) for tool in tools], error=None)
@@ -128,6 +129,7 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
                             tool=spec.name,
                             description=spec.description,
                             side_effects=spec.side_effects,
+                            classified=spec.classified,
                             enabled=spec.name not in config.disabled_tools,
                         )
                         for spec in manager.list_tools(config.name)
@@ -192,13 +194,51 @@ def check_editable(ctx: "AppContext") -> None:
         raise Conflict("The studio was started without a settings file")
 
 
-def save_settings(ctx: "AppContext", document: Any) -> SettingsView:
+#: Who saves settings: code or a command on the project itself ("process"), or a request to
+#: the Studio's API, from this machine or over the network. The API has no logins, so what
+#: gives away secrets or switches off approvals depends on it
+Origin = Literal["process", "local", "network"]
+
+#: Settings that can't be changed by a request, and those only by one from this machine
+FILE_ONLY = ("api_key_env",)
+LOCAL_ONLY = ("mcp", "model_registry", "unattended_tools")  # a registry names servers
+
+
+def _refused(old: StudioSettings, new: StudioSettings, origin: Origin) -> Dict[str, str]:
+    """Each setting ``new`` changes that ``origin`` may not, and how to change it."""
+    names = {
+        "process": (),
+        "local": FILE_ONLY,
+        "network": (*FILE_ONLY, *LOCAL_ONLY),
+    }[origin]
+    how = {name: "can only be changed in studio.json, with a restart" for name in FILE_ONLY}
+    how.update(
+        {name: "can only be changed on the machine the Studio runs on" for name in LOCAL_ONLY}
+    )
+    return {name: how[name] for name in names if getattr(old, name) != getattr(new, name)}
+
+
+def save_settings(
+    ctx: "AppContext", document: Any, origin: Origin = "process", send_key: bool = False
+) -> SettingsView:
     """Check the whole settings object, write it to the file and apply it at once.
+
+    ``origin``: who asks, which decides what they may change (:data:`FILE_ONLY`,
+    :data:`LOCAL_ONLY`). A request that names a new server as ``base_url`` doesn't make the
+    Studio send it the API key, unless it comes from this machine and confirms it with
+    ``send_key``; a restart confirms it too.
 
     Raises:
         Conflict: No settings file to save to
         Invalid: The settings can't be used (``errors`` maps each field to why)
     """
+    with ctx.settings_guard:
+        return _save_settings(ctx, document, origin, send_key)
+
+
+def _save_settings(
+    ctx: "AppContext", document: Any, origin: Origin, send_key: bool
+) -> SettingsView:
     check_editable(ctx)
     assert ctx.settings_path is not None
     try:
@@ -208,11 +248,13 @@ def save_settings(ctx: "AppContext", document: Any) -> SettingsView:
             settings = settings.with_asset_folders(ctx.root)
         if problems := settings.problems(ctx.root):
             raise SettingsError(problems)
+        if refused := _refused(ctx.settings, settings, origin):
+            raise SettingsError(refused)
     except SettingsError as e:
         raise Invalid(str(e), e.errors) from e
     project_settings.save_settings(ctx.settings_path, settings)
     before = ctx.settings.to_dict()
-    ctx.apply(settings)
+    ctx.apply(settings, trusted=origin == "process" or (origin == "local" and send_key))
     if changed := [name for name, value in settings.to_dict().items() if value != before[name]]:
         logger.info("Settings changed: %s", ", ".join(changed))  # never their values
     ctx.overridden.clear()  # the file now holds what is in effect
@@ -228,8 +270,12 @@ def browse(ctx: "AppContext", path: Optional[str] = None, files: bool = False) -
         NotFound: No folder at ``path``
         Forbidden: The folder can't be listed
     """
-    directory = (ctx.root / Path(path or ".").expanduser()).resolve()
-    if not directory.is_dir():
+    try:
+        directory = (ctx.root / Path(path or ".").expanduser()).resolve()
+        found = directory.is_dir()
+    except (OSError, RuntimeError, ValueError):  # a name too long, no such user, a null byte
+        raise NotFound("No folder has this path") from None
+    if not found:
         raise NotFound(f"No folder at {directory}")
     folders: List[str] = []
     names: List[str] = []

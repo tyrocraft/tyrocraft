@@ -18,6 +18,7 @@ from agent_framework.application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unavailable,
 )
 from agent_framework.interfaces.client.protocol import AsyncClient, Call, Client
 
@@ -66,6 +67,20 @@ def _result(call: Call[M], response: httpx.Response) -> M:
     raise error(message, errors=errors, details=data or None)
 
 
+def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -> Unavailable:
+    """Why no answer came. A connection that failed carried nothing; after that, what the
+    request asked for may have happened."""
+    if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return Unavailable(
+            f"No Studio answers at {url}: start it with agent-framework studio, or check the "
+            f"address ({error or type(error).__name__})"
+        )
+    message = f"The Studio at {url} didn't answer: {error or type(error).__name__}"
+    if call.method != "GET":
+        message += ". The request may have been carried out: look before you repeat it"
+    return Unavailable(message)
+
+
 class HttpClient(Client):
     """Every Studio operation, as a request to a running Studio's REST API.
 
@@ -102,7 +117,11 @@ class HttpClient(Client):
 
     def send(self, call: Call[M]) -> M:
         """The result of ``call``: its response parsed into its model."""
-        return _result(call, self.http.request(call.method, call.path, **_arguments(call)))
+        try:
+            response = self.http.request(call.method, call.path, **_arguments(call))
+        except httpx.TransportError as e:
+            raise _unreachable(self.http.base_url, call, e) from e
+        return _result(call, response)
 
 
 class AsyncHttpClient(AsyncClient):
@@ -141,4 +160,8 @@ class AsyncHttpClient(AsyncClient):
 
     async def send(self, call: Call[M]) -> M:
         """The result of ``call``: its response parsed into its model."""
-        return _result(call, await self.http.request(call.method, call.path, **_arguments(call)))
+        try:
+            response = await self.http.request(call.method, call.path, **_arguments(call))
+        except httpx.TransportError as e:
+            raise _unreachable(self.http.base_url, call, e) from e
+        return _result(call, response)

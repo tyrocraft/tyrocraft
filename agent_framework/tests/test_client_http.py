@@ -51,7 +51,9 @@ class TestAsyncHttpClient(ClientContract):
 
         def make() -> AsyncHttpClient:
             transport = httpx.ASGITransport(app=app)
-            return AsyncHttpClient(http=httpx.AsyncClient(transport=transport, base_url="http://t"))
+            return AsyncHttpClient(
+                http=httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1")
+            )
 
         with TestClient(app), synced(make) as client:  # TestClient runs the app's lifespan
             yield client

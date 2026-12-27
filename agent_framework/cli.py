@@ -26,10 +26,20 @@ agent-framework worker --store status.db                          # execute queu
 """
 
 import argparse
+import json
 import os
+import shlex
+import signal
+import sys
+import textwrap
+import threading
+from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+#: Not from PyPI: agent-framework there is another project
+NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" in a checkout'
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -45,21 +55,44 @@ def _positive_int(value: str) -> int:
     return int(value)
 
 
+class _Version(argparse.Action):
+    """``--version``: the version, and where it is installed (another project has the name too)."""
+
+    def __call__(self, parser: argparse.ArgumentParser, *_: Any) -> None:
+        from . import __version__
+
+        print(f"{parser.prog} {__version__} ({Path(__file__).resolve().parent})")
+        parser.exit(0)
+
+
+class _Parser(argparse.ArgumentParser):
+    """Names the closest commands instead of listing all of them."""
+
+    def _check_value(self, action: argparse.Action, value: Any) -> None:
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            close = get_close_matches(str(value), list(action.choices), n=3, cutoff=0.6)
+            hint = f"did you mean {' or '.join(close)}?" if close else f"see {self.prog} --help"
+            raise argparse.ArgumentError(None, f"there is no command '{value}': {hint}")
+        super()._check_value(action, value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``agent-framework`` parser with every command (the CLI reference is generated from it)."""
-    parser = argparse.ArgumentParser(prog="agent-framework")
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = _Parser(prog="agent-framework", formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--version", action=_Version, nargs=0, help="Print the version and where it is installed"
+    )
+    commands = parser.add_subparsers(
+        dest="command", required=True, metavar="COMMAND", help=argparse.SUPPRESS
+    )
     studio = commands.add_parser(
         "studio", help="Serve the Workflow Studio, a web view of workflows and their runs"
     )
     _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
-    studio.add_argument(
-        "--no-worker",
-        action="store_true",
-        help="Don't execute runs in this process: they wait for agent-framework worker",
-    )
+    _add_allowed_host(studio)
+    _add_no_worker(studio)
     worker = commands.add_parser(
         "worker",
         help="Execute queued runs of the studio's store (SQLite to share it between processes)",
@@ -90,6 +123,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mcp.add_argument("--host", default="127.0.0.1", help="Address to bind with --http")
     mcp.add_argument("--port", type=int, default=8766, help="Port with --http (default: 8766)")
+    _add_allowed_host(mcp)
+    _add_no_worker(mcp)
+    mcp.add_argument(
+        "--no-token",
+        action="store_true",
+        help="With --http on an address other machines reach: serve without "
+        "AGENT_FRAMEWORK_MCP_TOKEN, the token clients otherwise have to send. Only for networks you trust",
+    )
+    mcp.add_argument(
+        "--tools",
+        metavar="SETS",
+        help="Offer only these tools: run, author, improve, or several with commas (default: all)",
+    )
+    mcp.add_argument(
+        "--read-only", action="store_true", help="Offer only tools that change nothing"
+    )
+    mcp.add_argument(
+        "--workflow-tool",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Offer this workflow as a tool of its own (repeatable)",
+    )
     _add_server_option(mcp)
     assets = commands.add_parser(
         "assets", help="Copy workflows, schemas and prompts between directories and a store"
@@ -137,20 +193,51 @@ def build_parser() -> argparse.ArgumentParser:
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
     _add_store_options(copying)
+    init = commands.add_parser(
+        "init", help="Start a project: a folder with a workflow, an example input and settings"
+    )
+    init.add_argument(
+        "directory", nargs="?", type=Path, default=Path(), help="Where (default: this folder)"
+    )
+    init.add_argument("--base-url", metavar="URL", help="The model server, for the settings")
+    init.add_argument("--model", help="The model, for the settings (needs --base-url)")
     from .interfaces.commands import add_commands
 
     common = argparse.ArgumentParser(add_help=False)
-    _add_studio_options(common)
-    _add_server_option(common)
-    common.add_argument("--json", action="store_true", help="Print the API's JSON body")
+    common.add_argument("--json", action="store_true", help="Print the result as JSON")
+    project = common.add_argument_group(
+        "project options", "Which project to work on, and with what (default: that of this folder)"
+    )
+    _add_studio_options(project)
+    _add_server_option(project)
     add_commands(commands, common)
+    parser.description = _overview({a.dest: a.help or "" for a in commands._choices_actions})
     return parser
+
+
+def _overview(helps: Dict[str, str]) -> str:
+    """The commands by what they are for (:data:`SECTIONS`), each with its help."""
+    from .interfaces.command_help import SECTIONS
+
+    column = max(map(len, helps)) + 4
+    lines = ["Validated LLM agent workflows."]
+    for title, names in SECTIONS:
+        lines += ["", f"{title}:"]
+        for name in names:
+            indent = " " * column
+            text = textwrap.fill(helps[name], 100, initial_indent=indent, subsequent_indent=indent)
+            lines.append(f"  {name}".ljust(column) + text[column:])
+    lines += ["", "agent-framework COMMAND --help shows a command's arguments."]
+    return "\n".join(lines)
 
 
 def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Run the command ``args`` chose."""
     if getattr(args, "client_command", None):
         _client_command(parser, args)
+        return
+    if args.command == "init":
+        _init(parser, args)
         return
     if args.command == "assets":
         _assets(parser, args)
@@ -178,7 +265,70 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     uvicorn.run(app, host=args.host, port=args.port)
 
 
-def _add_studio_options(parser: argparse.ArgumentParser) -> None:
+def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``init``: a project whose first dry run succeeds as it is."""
+    from .application.project_settings import (
+        SETTINGS_FILE,
+        StudioSettings,
+        save_settings,
+    )
+    from .core import PREBUILT_WORKFLOWS_DIR
+
+    root: Path = args.directory
+    workflow = PREBUILT_WORKFLOWS_DIR / "templates" / "single_task_summary.json"
+    text = workflow.read_text(encoding="utf-8")
+    example = json.dumps(json.loads(text)["workflow_input"]["examples"][0], indent=2)
+    files = {root / "workflows" / "summary.json": text, root / "input.json": f"{example}\n"}
+    taken = [p for p in (root / SETTINGS_FILE, *files) if p.exists() or p.is_symlink()]
+    if taken:
+        parser.error(f"{', '.join(map(str, taken))} exists: choose another folder")
+    settings = StudioSettings(
+        store="runs.sqlite",
+        workflows="workflows",
+        schemas=["schemas"],
+        prompts=["prompts"],
+        base_url=args.base_url,
+        model=args.model,
+    )
+    given = StudioSettings(base_url=args.base_url, model=args.model)
+    if problems := given.problems(Path()):
+        parser.error("; ".join(f"{name}: {why}" for name, why in problems.items()))
+    try:
+        for folder in ("workflows", "schemas", "prompts"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        for path, content in files.items():
+            path.write_text(content, encoding="utf-8")
+        save_settings(root / SETTINGS_FILE, settings)  # last: with it, the project exists
+    except OSError as e:
+        parser.error(f"can't create the project in {root}: {e}")
+    where = "" if root.resolve() == Path.cwd() else f"  cd {shlex.quote(str(root))}\n"
+    print(
+        f"Started a project in {root.resolve()}. Try its workflow without a model:\n{where}"
+        "  agent-framework runs start summary.json --input input.json --dry-run\n"
+        "Or open it in the browser:\n  agent-framework studio"
+    )
+
+
+def _add_no_worker(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-worker",
+        action="store_true",
+        help="Don't execute runs in this process: they wait for agent-framework worker",
+    )
+
+
+def _add_allowed_host(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Host name the server may be called by, e.g. that of a reverse proxy (repeatable); "
+        "localhost and IP addresses always work",
+    )
+
+
+def _add_studio_options(parser: argparse._ActionsContainer) -> None:
     """The studio's options, which ``studio`` and ``mcp`` share."""
     parser.add_argument(
         "--store",
@@ -186,7 +336,9 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
         "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
     )
     parser.add_argument(
-        "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
+        "--workflows",
+        type=Path,
+        help="Directory with your workflow definitions (as the next two, it implies --assets files)",
     )
     parser.add_argument(
         "--schemas",
@@ -205,8 +357,8 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--assets",
         choices=("files", "store"),
-        help="Where your workflows, schemas and prompts live: 'files' (the directories above; "
-        "default) or 'store' (in --store, every save a new version)",
+        help="Where your workflows, schemas and prompts live: 'files' (the directories above) or "
+        "'store' (in --store, every save a new version); default: the settings', else files",
     )
     parser.add_argument(
         "--base-url",
@@ -266,7 +418,7 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
     _add_server_option(parser, _ON_SERVER)
 
 
-def _add_server_option(parser: argparse.ArgumentParser, helptext: Optional[str] = None) -> None:
+def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[str] = None) -> None:
     parser.add_argument(
         "--server",
         metavar="URL",
@@ -284,13 +436,19 @@ def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
         return HttpClient(args.server)
     from .application.context import AppContext
 
-    return LocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+    command = getattr(args, "client_command", None)
+    reads = command is not None and command.reads
+    ctx = _from_studio_options(parser, args, AppContext.from_settings, reads)
+    ctx.own_runs = set()  # a command executes what it starts, not what others left behind
+    return LocalClient(ctx)
 
 
 def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """A command of :mod:`agent_framework.interfaces.commands` on the chosen client."""
     from .interfaces.commands import run
 
+    if not args.server:
+        _stop_on_sigterm()  # it executes the run it starts
     client = _client(parser, args)
     try:
         run(client, args, local=not args.server)
@@ -305,21 +463,51 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
 
         from .studio import create_app
     except ImportError as e:
-        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[studio]"\n')
-    app = _from_studio_options(parser, args, partial(create_app, run_worker=not args.no_worker))
+        parser.exit(1, f"{e}\n{NEEDS_STUDIO}\n")
+    app = _from_studio_options(
+        parser,
+        args,
+        partial(create_app, run_worker=not args.no_worker, allowed_hosts=args.allowed_host),
+    )
     app.state.ctx.terminal_logs = True
     return app
+
+
+def _stop_on_sigterm() -> None:
+    """Treat SIGTERM like Ctrl-C, so that the process cleans up. Not by way of SIGINT: that is
+    ignored in a process that a script started in the background."""
+
+    def stop(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+
+
+def _exit_on_signals(close: Callable[[], None]) -> None:
+    """End the process on SIGTERM and Ctrl-C, after ``close``. A stdio server waits for its
+    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself."""
+
+    def end(*_: Any) -> None:
+        closing = threading.Thread(target=close, daemon=True)  # the signal may have come
+        closing.start()  # while this thread held a lock that closing needs
+        closing.join(10)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
 
 
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Run a worker on the studio options' store until interrupted.
 
-    On Ctrl-C its running jobs go back to the queue: another worker starts them over.
+    On Ctrl-C or SIGTERM (systemd, Docker) its running jobs go back to the queue: another
+    worker goes on with them.
     """
     from .application.context import AppContext
 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
     ctx.terminal_logs = True
+    _stop_on_sigterm()
     max_jobs = args.max_jobs or ctx.settings.max_jobs
     worker = ctx.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
     print(f"Worker {worker.name} on {ctx.store}", flush=True)
@@ -327,13 +515,23 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         while worker.is_alive():
             worker.join(1.0)
     except KeyboardInterrupt:
-        worker.stop(release=True)
+        ctx.close()
+        # Everything is stored. Python would now wait for threads that run what can't be
+        # cancelled, such as a function of a workflow
+        sys.stdout.flush()
+        os._exit(0)
 
 
 def _from_studio_options(
-    parser: argparse.ArgumentParser, args: argparse.Namespace, factory: Callable[..., Any]
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    factory: Callable[..., Any],
+    reads: bool = False,
 ) -> Any:
-    """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options."""
+    """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options.
+
+    Without a project, one in the home folder is used, and created unless the command only
+    ``reads``: then it works on an empty one that isn't kept."""
     from .core.nosql_engine import store_file, store_problem
 
     if args.store is not None and (problem := store_problem(args.store, creatable=True)):
@@ -354,17 +552,27 @@ def _from_studio_options(
         parser.error(f"no model registry at {store_file(args.model_registry)}")
     from .application.project_settings import SETTINGS_FILE, SettingsError, home_settings
 
+    store = args.store
+    assets = args.assets
+    settings_path: Optional[Path]
     if args.settings:
         settings_path = args.settings
     elif args.store:
         settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE
     elif Path(SETTINGS_FILE).is_file():
         settings_path = Path(SETTINGS_FILE)
+    elif home_settings(create=False).is_file():
+        settings_path = home_settings()
+    elif reads:
+        settings_path, store = None, "sqlite:///:memory:"
+        assets = assets or ("files" if args.workflows or args.schemas or args.prompts else "store")
     else:
         settings_path = home_settings()
+        if args.command != "studio":
+            print(f"Using the project in {settings_path.parent}", file=sys.stderr)
     try:
         return factory(
-            args.store,
+            store,
             args.workflows,
             args.schemas,
             args.prompts,
@@ -373,7 +581,7 @@ def _from_studio_options(
             args.mcp,
             args.model_registry,
             base_url=args.base_url,
-            assets=args.assets,
+            assets=assets,
             settings_path=settings_path,
         )
     except SettingsError as e:
@@ -390,25 +598,69 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     import anyio
 
     from .interfaces.client import AsyncHttpClient, AsyncLocalClient
-    from .mcp_server import build_server
+    from .interfaces.guard import MCP_TOKEN_VARIABLE, is_loopback
+    from .mcp_server import READ_ONLY, TOOL_SETS, Offer, build_server
 
+    sets = [name.strip() for name in (args.tools or "").split(",") if name.strip()]
+    if unknown := [name for name in sets if name not in TOOL_SETS]:
+        parser.error(f"--tools: {', '.join(unknown)} is none of {', '.join(TOOL_SETS)}")
+    if args.tools is not None and not sets:
+        parser.error(f"--tools: name at least one of {', '.join(TOOL_SETS)}")
+    if args.read_only and args.workflow_tool:
+        parser.error("--read-only leaves out workflows, which act: leave out --workflow-tool")
+    offer = Offer([*sets, *([READ_ONLY] if args.read_only else [])], args.workflow_tool)
     client: Any
     if args.server:
         client = AsyncHttpClient(args.server)
     else:
         from .application.context import AppContext
 
-        client = AsyncLocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+        ctx = _from_studio_options(parser, args, AppContext.from_settings)
+        ctx.run_worker = not args.no_worker
+        client = AsyncLocalClient(ctx)
+
+    token = os.environ.get(MCP_TOKEN_VARIABLE)
+    if args.http and not is_loopback(args.host) and not token:
+        if not args.no_token:
+            parser.error(
+                f"other machines can reach {args.host}, and there is no login: set "
+                f"{MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, "
+                "or pass --no-token"
+            )
+        print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
 
     async def serve() -> None:
         async with client:
-            server = build_server(client)
+            if not args.server and not args.no_worker:
+                # Not only on its first run: a session that ended may have left runs behind
+                await anyio.to_thread.run_sync(client.ctx.worker)
+            server = build_server(client, args.server, lambda: offer)
             if args.http:
-                await server.run_streamable_http_async(host=args.host, port=args.port)
+                await _serve_http(server, args.host, args.port, args.allowed_host, token)
             else:
                 await server.run_stdio_async()
 
+    if not args.http and not args.server:  # uvicorn handles signals itself
+        _exit_on_signals(ctx.close)
     anyio.run(serve)
+
+
+async def _serve_http(
+    server: Any, host: str, port: int, names: Sequence[str], token: Optional[str]
+) -> None:
+    """Serve the MCP ``server`` at ``/mcp``, with the checks of :mod:`.interfaces.guard`."""
+    import uvicorn
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from .interfaces.guard import ALLOWED_ORIGINS, HostGuard, TokenGuard
+
+    app = server.streamable_http_app(
+        transport_security=TransportSecuritySettings(
+            validate_host=False, allowed_origins=ALLOWED_ORIGINS
+        )
+    )
+    guarded = HostGuard(TokenGuard(app, token), names)
+    await uvicorn.Server(uvicorn.Config(guarded, host=host, port=port)).serve()
 
 
 class _Store:

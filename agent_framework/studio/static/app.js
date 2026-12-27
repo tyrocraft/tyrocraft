@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create[/templates|/json|/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
+//         #/settings[/project]   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -10,6 +10,7 @@ const liveIndicator = document.getElementById("live");
 const ACTIVE_RUN_STATUSES = ["queued", "running", "suspended"];
 const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
+let shownPath = null; // the address of the page on screen, without its query
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
@@ -21,7 +22,24 @@ const expandedMemory = new Set(); // node_run_ids whose lessons row is open
 // Node executions fetched for an open row: node_run_id -> {key, promise, detail}; fetched
 // again once the node's record changes (key), as a live run records its output and lessons
 const nodeDetails = new Map();
-const runInputs = new Map(); // workflow file -> the run input being edited (kept across redraws)
+// A Map whose entries survive a reload of the tab (sessionStorage), for what is typed but not sent
+class KeptMap extends Map {
+  constructor(name) {
+    super();
+    this.key = `workflow-studio.${name}`;
+    try { for (const [key, value] of JSON.parse(sessionStorage.getItem(this.key)) || []) super.set(key, value); } catch { /* none, or not readable */ }
+  }
+
+  keep() {
+    try { sessionStorage.setItem(this.key, JSON.stringify([...this])); } catch { /* storage full or off */ }
+    return this;
+  }
+
+  set(key, value) { super.set(key, value); return this.key ? this.keep() : this; }
+
+  delete(key) { const had = super.delete(key); this.keep(); return had; }
+}
+const runInputs = new KeptMap("inputs"); // workflow file -> the run input being edited
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
@@ -86,7 +104,7 @@ function group(label, ...buttons) {
   return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
 }
 
-function badge(status, label = status) {
+function badge(status, label = window.studioLib.word(status)) {
   return el("span", { class: `status ${status}` }, label || "unknown");
 }
 
@@ -200,25 +218,22 @@ function workflowDownloads(file, message) {
     const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") || "")?.[1];
     saveFile(await response.blob(), name ? decodeURIComponent(name) : "workflow.json");
   };
-  return [group("Download the workflow",
-    el("button", { type: "button", title: "Download the file as saved", onclick: () => download("stored") },
-      icon("download"), "Download"),
-    el("button", {
-      type: "button",
-      title: "Download with every schema and prompt file inlined, so it validates and runs without them",
-      onclick: () => download("self_contained"),
-    }, icon("package"), "Self-contained")),
-  group("Download as BPMN",
-    el("button", {
-      type: "button",
-      title: "Download a diagram for BPMN tools with the whole workflow in it, prompts and schemas included, so it can be imported anywhere",
-      onclick: () => download("bpmn"),
-    }, icon("workflow"), "BPMN"),
-    el("button", {
-      type: "button",
-      title: "Download a diagram for BPMN tools with only the steps, their names and descriptions",
-      onclick: () => download("bpmn_diagram"),
-    }, icon("workflow"), "Diagram only"))];
+  return [
+    { iconName: "download", label: "Download", text: "The file as saved", run: () => download("stored") },
+    { iconName: "package", label: "Download self-contained", text: "With its schemas and prompts in it, so it runs anywhere", run: () => download("self_contained") },
+    { iconName: "workflow", label: "Download as BPMN", text: "A diagram for BPMN tools with the whole workflow in it, to import it again", run: () => download("bpmn") },
+    { iconName: "workflow", label: "Download the BPMN diagram", text: "Only the diagram, without prompts and schemas", run: () => download("bpmn_diagram") }];
+}
+
+// A button that unfolds actions, each with a line on what it is for: { iconName, label, text, run }
+function actionMenu(label, items) {
+  const menu = el("details", { class: "menu" }, el("summary", {}, icon("more"), label),
+    el("div", { class: "menu-items" }, items.map((item) => el("button", { type: "button", onclick: () => {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+      item.run();
+    } }, icon(item.iconName), el("span", {}, item.label, el("span", { class: "muted small" }, item.text))))));
+  return menu;
 }
 
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
@@ -448,7 +463,7 @@ function graphElement(graph, missing, options = {}) {
   drawing.style.setProperty("--frame-width", width);
   drawing.style.setProperty("--frame-height", height);
   view.append(
-    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
+    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a step to find it below" },
       group("Zoom",
         el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoomBy(1.25) }, icon("plus")),
         el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoomBy(0.8) }, icon("minus")),
@@ -620,6 +635,23 @@ function lessonsPanel(node, lessons) {
       : el("p", { class: "muted" }, "Nothing: no output was rejected."));
 }
 
+// What a succeeded run returned, first on its page; a build's and a chat's result has its own place
+const LONG_RESULT = 1500; // characters of JSON from which it opens folded
+function resultCard(run, output) {
+  if (run.status !== "succeeded" || run.build || (run.escalations || []).some((e) => e.presentation === "chat")) return null;
+  if (!output) return null; // not recorded: the tab says how to
+  const dry = window.studioLib.isDryRun(run);
+  const long = JSON.stringify(output.data ?? output.preview ?? "").length > LONG_RESULT;
+  const panel = payloadPanel(output, dry ? "Result (placeholder of a dry run)" : "Result", "run:result", `${run.run_id}_output`, run.output_schema);
+  const folded = long && treeState.get("run:result:open") !== true;
+  const card = el("section", { class: folded ? "result-card folded" : "result-card" }, panel,
+    long ? el("button", { type: "button", class: "link", "aria-expanded": String(!folded), onclick: () => {
+      treeState.set("run:result:open", folded);
+      card.replaceWith(resultCard(run, output));
+    } }, folded ? "Show all" : "Show less") : null);
+  return card;
+}
+
 // Input on the left, output on the right, with their schemas; name: the downloads' file name stem
 function payloadPair(input, output, key, name, schemas, titles = ["Input", "Output"]) {
   return el("div", { class: "payload-pair" }, payloadPanels(input, output, key, name, schemas, titles));
@@ -648,7 +680,7 @@ function time(iso) {
 async function fetchJson(url) {
   const response = await fetch(url);
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(body.error || response.statusText), { status: response.status });
   return body;
 }
 
@@ -673,6 +705,21 @@ function listedModels(refresh = false) {
 
 function forgetModels() {
   modelsRequest = null;
+}
+
+// Schemas by name, resolved (GET api/schemas/{name}), asked at most every 30 s; null for one that
+// can't be loaded, which validation reports
+const schemaRequests = new Map(); // name -> { at, promise }
+async function listedSchemas(names) {
+  const found = await Promise.all(names.map((name) => {
+    let request = schemaRequests.get(name);
+    if (!request || Date.now() - request.at > 30000) {
+      request = { at: Date.now(), promise: fetchJson(`api/schemas/${workflowPath(name)}`).then((detail) => detail.resolved, () => null) };
+      schemaRequests.set(name, request);
+    }
+    return request.promise;
+  }));
+  return Object.fromEntries(names.map((name, i) => [name, found[i]]));
 }
 
 // The MCP servers' tools (GET /api/tools), asked once per page load, and again once the settings change
@@ -773,7 +820,7 @@ function setLive(state) {
 // A page's head: its title, a line on what it shows and its main actions
 function pageHead(title, subtitle, ...actions) {
   return el("div", { class: "page-head" },
-    el("div", { class: "page-title" }, el("h2", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
+    el("div", { class: "page-title" }, el("h1", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
     actions.length ? el("div", { class: "page-actions" }, actions) : null);
 }
 
@@ -805,7 +852,7 @@ function typeIcon(type) {
 // What the marks in a workflow's graph mean, for its legend
 function graphMarks() {
   return el("p", { class: "muted graph-marks" },
-    ["○ start, and end after each output node", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
+    ["○ start, and end after each output step", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
     [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["tool", "tool call"], ["workflow", "child workflow"]]
       .map(([type, label]) => el("span", {}, icon(type), label)));
 }
@@ -844,7 +891,7 @@ function runRow(run, longest, { workflow = true } = {}) {
     onclick: open,
     onkeydown: (event) => { if (event.key === "Enter") open(); },
   },
-  el("td", {}, badge(run.status)),
+  el("td", {}, badge(lib.shownStatus(run))),
   el("td", { class: "run-name" },
     workflow
       ? el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
@@ -860,7 +907,7 @@ function runRow(run, longest, { workflow = true } = {}) {
       run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
         el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
       el("span", { class: "duration-value" }, duration(run.duration_ms) || "–"))),
-  el("td", { class: "num", "data-label": "Nodes" }, run.route?.length || "",
+  el("td", { class: "num", "data-label": "Steps" }, run.route?.length || "",
     failed ? el("span", { class: "nodes-failed" }, ` · ${failed} failed`) : null));
 }
 
@@ -869,27 +916,33 @@ function runTable(rows, { workflow = true } = {}) {
     gridColumns([0.5, 1.5, 1], 3),
     el("thead", {}, el("tr", {},
       el("th", {}, "Status"), el("th", {}, workflow ? "Workflow" : "Run"), el("th", {}, "Route"),
-      el("th", {}, "Started"), el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Nodes"))),
+      el("th", {}, "Started"), el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Steps"))),
     el("tbody", {}, rows)));
 }
 
 const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"],
-  ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
+  ["rejected", "Rejected"], ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
 
 // The run list: the last day at a glance, status chips with counts (filtered here, so
 // every chip can count), dry runs optionally hidden, then the runs, status first
 function renderList(data, params) {
   const lib = window.studioLib;
-  const go = () => { location.hash = `#/?${params}`; };
+  // Another choice starts with the newest runs again
+  const go = () => { params.delete("show"); location.hash = `#/?${params}`; };
   const hideDry = params.get("hide_dry") === "1";
   const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
-  const pool = lib.filterRuns(data.runs, "all", hideDry);
-  const counts = lib.statusCounts(pool);
-  const runs = lib.filterRuns(pool, group);
-  const summary = lib.overview(data.runs);
+  const runs = data.runs; // filtered by the server
+  // Over all runs, whatever part of them is listed (Settings → Runs per page)
+  const byStatus = hideDry ? data.overview.real_counts : data.overview.counts;
+  const counts = lib.statusCounts(byStatus);
+  const day = data.overview.last_day;
+  const judged = day.succeeded + day.failed;
+  const waiting = data.overview.real_counts.suspended;
+  const only = params.get("workflow_id");
+  const span = only ? `last 24 h, only ${only}` : "last 24 h";
   const longest = Math.max(1, ...runs.map((run) => run.duration_ms || 0));
 
-  const chip = ([key, label]) => (key === "cancelled" && !counts.cancelled && group !== key ? null
+  const chip = ([key, label]) => (["cancelled", "rejected"].includes(key) && !counts[key] && group !== key ? null
     : el("button", {
       type: "button",
       class: key === group ? "chip on" : "chip",
@@ -912,17 +965,31 @@ function renderList(data, params) {
 
   const rows = runs.map((run) => runRow(run, longest));
 
-  const filtered = group !== "all" || hideDry || params.get("workflow_id");
+  const filtered = group !== "all" || hideDry || ["workflow_id", "q", "days"].some((name) => params.get(name));
+  // Sent once typing pauses; keepFocus() keeps the text and the focus
+  const search = el("input", { type: "search", class: "run-search", placeholder: "Run ID, workflow or error", "aria-label": "Search runs" });
+  search.value = params.get("q") || "";
+  search.addEventListener("input", () => {
+    clearTimeout(searching);
+    searching = setTimeout(() => {
+      if (search.value.trim()) params.set("q", search.value.trim()); else params.delete("q");
+      go();
+    }, 300);
+  });
+  const period = choice(params.get("days") || "", [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]],
+    (value) => { if (value) params.set("days", value); else params.delete("days"); go(); });
+  period.setAttribute("aria-label", "Started");
   show(
     pageHead("Runs", "Everything your workflows did, newest first.",
       linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
-    el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
-      tile("Runs", summary.runs, { note: "last 24 h, dry runs left out" }),
-      tile("Success rate", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
-        { title: "Succeeded of the runs that finished (succeeded or failed)", note: "of the finished runs, last 24 h" }),
-      tile("Waiting on you", summary.waiting ? [summary.waiting, " ", icon("arrow")] : "0",
-        { href: "#/inbox", tone: summary.waiting ? "attention" : null, note: summary.waiting ? "in the Inbox" : "nothing waiting" }),
-      tile("p95 duration", summary.p95_ms === null ? "–" : duration(summary.p95_ms), { note: "of the finished runs, last 24 h" })),
+    (counts.all || filtered ? null : firstSteps()) ?? el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
+      tile("Runs", day.runs, { note: `${span}, dry runs left out` }),
+      tile("Success rate", judged ? percent(day.succeeded / judged) : "–",
+        { title: "Succeeded of the runs that finished (succeeded or failed). Runs that a person rejected don't count: they worked",
+          note: day.rejected ? `${span}, besides ${day.rejected} rejected` : `of the finished runs, ${span}` }),
+      tile("Waiting for a person", waiting ? [waiting, " ", icon("arrow")] : "0",
+        { href: "#/inbox", tone: waiting ? "attention" : null, note: waiting ? "in the Inbox" : "nothing waiting" }),
+      tile("p95 duration", day.p95_ms === null ? "–" : duration(day.p95_ms), { note: `of the finished runs, ${span}` })),
     el("div", { class: "toolbar" },
       el("div", { class: "chips", role: "group", "aria-label": "Status" }, STATUS_CHIPS.map(chip)),
       el("span", { class: "spacer" }),
@@ -932,14 +999,20 @@ function renderList(data, params) {
           ...(hideDry ? { checked: "" } : {}),
           onchange: (event) => { if (event.target.checked) params.set("hide_dry", "1"); else params.delete("hide_dry"); go(); },
         }), "Hide dry runs"),
-      workflowSelect),
+      search, period, workflowSelect),
     rows.length
-      ? runTable(rows)
+      ? [runTable(rows), rows.length < data.total
+        ? el("p", { class: "list-more" }, el("span", { class: "muted" }, `The newest ${rows.length} of ${data.total}. `),
+          el("button", { type: "button", onclick: () => { params.set("show", String(rows.length + pageSize())); location.hash = `#/?${params}`; } }, "Load more"))
+        : null]
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
             el("a", { href: "#/create?start" }, "create a workflow"), "."]));
 }
+
+let searching = null; // the pause after typing into the search of the run list
+const pageSize = () => prefs().runsLimit || 50;
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
 // GET api/analytics/workflows/{id}). Rates are null below the minimum sample: shown as "–".
@@ -973,7 +1046,7 @@ function kpiLines(kpis, analytics) {
   const number = (n, digits = 1) => (n === null || n === undefined ? "–" : n.toFixed(digits));
   return [
     `${kpis.executions} executions in the last ${analytics.runs} runs`,
-    `failed ${percent(kpis.failure_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
+    `failed ${percent(kpis.failure_rate)} · rejected ${percent(kpis.rejection_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
     `first pass ${percent(kpis.first_pass_rate)} · LLM attempts ${number(kpis.mean_llm_attempts)} on average · corrected ${percent(kpis.correction_rate)}`,
     `max_tokens capped ${percent(kpis.cap_rate)} · human review ${percent(kpis.human_review_rate)} · confidence ${number(kpis.mean_confidence, 2)}`,
     `duration p50 / p95 ${spread(kpis.duration_ms, duration)} · tokens ${spread(kpis.tokens, String)}`,
@@ -1052,7 +1125,7 @@ const shownRunIds = new Set(); // runs whose page was drawn: a failed run select
 // A workflow node's child run (#256): its status and a link to its page
 function childRunLink(run, childRunId) {
   const child = (run.children || []).find((c) => c.run_id === childRunId);
-  return el("p", { class: "child-run" }, child ? [badge(child.status), " "] : null,
+  return el("p", { class: "child-run" }, child ? [badge(window.studioLib.shownStatus(child)), " "] : null,
     el("a", { href: `#/runs/${encodeURIComponent(childRunId)}` },
       `Open the run of ${child?.workflow_name || child?.workflow_id || "its workflow"}`));
 }
@@ -1071,7 +1144,7 @@ function withChildStatuses(run, graph) {
 function nodePanel(run, nodeId) {
   const panel = el("aside", { class: "node-panel", "aria-label": "Selected node" });
   if (!nodeId) {
-    fill(panel, el("p", { class: "muted" }, "Select a node in the graph, timeline or table to see its execution here."));
+    fill(panel, el("p", { class: "muted" }, "Select a step in the graph, timeline or table to see its execution here."));
     return panel;
   }
   const executions = run.nodes.filter((node) => node.node_id === nodeId);
@@ -1093,11 +1166,11 @@ function nodePanel(run, nodeId) {
     fill(data,
       chosen.payloads?.length
         ? payloadPanels(input, output, `panel:${chosen.node_run_id}`, `${run.run_id}_${nodeId}`, nodeSchemas(detail))
-        : el("p", { class: "muted" }, "Input and output weren't captured for this node execution."),
+        : el("p", { class: "muted" }, "Input and output weren't captured for this step execution."),
       chosen.memory ? lessonsPanel(chosen, detail.lessons) : null);
   };
   if (entry.detail) draw(entry.detail); else fill(data, el("p", { class: "muted" }, "Loading…"));
-  entry.promise.then(draw, (error) => fill(data, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+  entry.promise.then(draw, (error) => fill(data, el("p", { class: "error" }, `Can't load the step execution: ${error.message}`)));
   fill(panel,
     el("div", { class: "panel-head" },
       el("div", {}, badge(chosen.status), " ", el("span", { class: "muted" }, chosen.node_type)),
@@ -1131,23 +1204,6 @@ async function renderRun(run) {
   const analytics = run.analytics;
   const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
   const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
-  const summary = facts(
-    [
-      ["Workflow", run.workflow_file
-        ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` },
-          `${run.workflow_name || run.workflow_id} (${run.workflow_id})`)
-        : `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
-      ["Version", run.version ?? ""],
-      ["Run ID", run.run_id],
-      ["Status", [badge(run.status), dryRunBadge(run)]],
-      ["Started", time(run.started_at)],
-      ["Finished", time(run.finished_at)],
-      ["Duration", duration(run.duration_ms)],
-      ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
-        ? `${run.nodes.length} node executions so far`
-        : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
-      withMemory.length ? ["Memory", memoryCounts(sum("used"), sum("learned"))] : null,
-    ]);
 
   // Tooltip lines for a node of the graph: its executions in this run
   const executions = {};
@@ -1210,7 +1266,8 @@ async function renderRun(run) {
   for (const payload of run.payloads || []) payloads[`run:${payload.kind}`] = payload;
   const captured = (run.payloads || []).length > 0 || run.nodes.some((node) => node.payloads?.length);
   const memoryColumn = withMemory.length > 0;
-  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
+  const has = (field) => run.nodes.some((node) => node[field]); // a column that no step has a value for is left out
+  const columns = 4 + ["attempts", "model", "total_tokens", "tool_calls", "error"].filter(has).length + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
   // The node's KPIs over the last runs, and what of this execution is above their p95
   const baselineCell = (node) => {
     const kpis = analytics.nodes[node.node_id];
@@ -1238,7 +1295,7 @@ async function renderRun(run) {
     };
     const entry = nodeDetail(run, node);
     if (entry.detail) draw(entry.detail); // the last fetch meanwhile, so a refresh doesn't flicker
-    entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+    entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the step execution: ${error.message}`)));
     return el("tr", { class: "payload-row" }, cell);
   };
 
@@ -1267,17 +1324,17 @@ async function renderRun(run) {
         node.loop_iteration !== null && node.loop_iteration !== undefined
           ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
       el("td", {}, node.node_type),
-      el("td", {}, badge(node.status)),
+      el("td", {}, badge(window.studioLib.shownStatus(node))),
       el("td", { class: marked(node, "duration_ms") ? "num above" : "num" }, duration(node.duration_ms)),
-      el("td", { class: "num" }, node.attempts ?? ""),
-      el("td", {}, node.model ?? ""),
-      el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? ""),
-      el("td", { class: "num" }, node.tool_calls ?? ""),
-      el("td", { class: "error" }, node.error ?? ""),
+      has("attempts") ? el("td", { class: "num" }, node.attempts ?? "") : null,
+      has("model") ? el("td", {}, node.model ?? "") : null,
+      has("total_tokens") ? el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? "") : null,
+      has("tool_calls") ? el("td", { class: "num" }, node.tool_calls ?? "") : null,
+      has("error") ? el("td", { class: "error" }, node.error ?? "") : null,
       memoryColumn
         ? el("td", {}, node.memory
           ? opener(expandedMemory, memoryOpen, memoryCounts(node.memory.used, node.memory.learned))
-          : el("span", { class: "muted", title: "Agent memory was off for this node" }, "–"))
+          : el("span", { class: "muted", title: "Agent memory was off for this step" }, "–"))
         : null,
       baselineColumn ? baselineCell(node) : null,
       captured ? el("td", {}, hasData ? opener(expandedNodes, dataOpen, "Input / output") : null) : null);
@@ -1330,11 +1387,11 @@ async function renderRun(run) {
     totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,
     el("span", { class: "mono", title: "Run ID" }, run.run_id),
     run.parent_run_id
-      ? el("a", { href: `#/runs/${encodeURIComponent(run.parent_run_id)}`, title: "The run whose workflow node runs this one" },
-        `run by node ${run.parent_node_id} of run ${run.parent_run_id.slice(0, 8)}`)
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.parent_run_id)}`, title: "The run whose workflow step runs this one" },
+        `run by step ${run.parent_node_id} of run ${run.parent_run_id.slice(0, 8)}`)
       : null,
     run.resumed_from
-      ? el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}`, title: "The run this one goes on from: its finished nodes ran there" },
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}`, title: "The run this one goes on from: its finished steps ran there" },
         `resumes run ${run.resumed_from.slice(0, 8)}`)
       : null,
   ].filter(Boolean);
@@ -1349,8 +1406,8 @@ async function renderRun(run) {
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
     el("section", { class: `run-hero ${head.tone}` },
       el("div", { class: "hero-text" },
-        el("h2", {}, head.node_id
-          ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
+        el("h1", {}, head.node_id
+          ? [`${head.lead} at `, el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
           : head.title, run.status === "running" ? movingDots() : null, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
         run.error ? errorText(run.error, lib.runErrorCause(run)) : null,
@@ -1363,6 +1420,7 @@ async function renderRun(run) {
           : null)),
     actions.details,
     answerPanel(run),
+    resultCard(run, payloads["run:output"]),
     buildPanel(run),
     el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
       tile("Duration", duration(run.duration_ms) || "–", {
@@ -1373,7 +1431,7 @@ async function renderRun(run) {
         tone: marks.includes("tokens") ? "warning" : null,
         note: tokensP50 !== null ? `p50 of last ${analytics.runs}: ${tokensP50}` : noComparison,
       }),
-      tile("Node executions", run.nodes.length, {
+      tile("Steps run", run.nodes.length, {
         tone: run.nodes.some((node) => node.status === "failed") ? "bad" : null,
         note: [ACTIVE_RUN_STATUSES.includes(run.status) ? "so far" : null,
           run.nodes.filter((node) => node.status === "failed").length
@@ -1405,20 +1463,20 @@ async function renderRun(run) {
                   el("span", { class: "edge-key rejected" }, "input rejected"),
                   el("span", { class: "edge-key" }, "not run or failed")), graphMarks())
               : null)],
-          ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No node has run yet.")],
-          ["nodes", `Nodes (${run.nodes.length})`, el("div", {},
+          ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No step has run yet.")],
+          ["nodes", `Steps (${run.nodes.length})`, el("div", {},
             withMemory.length
-              ? el("p", { class: "muted" }, `Memory, all nodes: ${memoryCounts(sum("used"), sum("learned"))}`) : null,
+              ? el("p", { class: "muted" }, `Memory, all steps: ${memoryCounts(sum("used"), sum("learned"))}`) : null,
             el("div", { class: "table-scroll" },
             el("table", {},
               el("thead", {}, el("tr", {},
-                el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
-                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
-                el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
-                el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+                el("th", {}, "Step"), el("th", {}, "Type"), el("th", {}, "Status"),
+                el("th", { class: "num" }, "Duration"), has("attempts") ? el("th", { class: "num" }, "Attempts") : null,
+                has("model") ? el("th", {}, "Model") : null, has("total_tokens") ? el("th", { class: "num" }, "Tokens") : null,
+                has("tool_calls") ? el("th", { class: "num" }, "Tool calls") : null, has("error") ? el("th", {}, "Error") : null,
                 memoryColumn ? el("th", {}, "Memory") : null,
                 baselineColumn
-                  ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
+                  ? el("th", { title: `The step over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
                   : null,
                 captured ? el("th", {}, "Data") : null)),
               tbody)))],
@@ -1432,7 +1490,7 @@ async function renderRun(run) {
           ["tools", `Tool calls (${toolRows.length})`, toolRows.length
             ? el("div", { class: "table-scroll" }, el("table", {},
               el("thead", {}, el("tr", {},
-                el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"), el("th", {}, "Approved by"),
+                el("th", {}, "Step"), el("th", {}, "Tool"), el("th", {}, "Status"), el("th", {}, "Approved by"),
                 el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
                 el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
               el("tbody", {}, toolRows)))
@@ -1477,13 +1535,13 @@ function logSection(logs) {
 // The Workflows list: search and Yours / Prebuilt / Examples, then each workflow by name with what it
 // does, how it last ran and its success rate (its last real runs among the latest 500), and Run
 const workflowFilter = { query: "", kind: "all" };
+let workflowStats = {}; // the last ones: until new ones are here, a redraw keeps their links
 function renderWorkflows(data) {
   const lib = window.studioLib;
   const all = data.workflows;
   const body = el("div", {});
-  let stats = {};
   fetchJson("api/runs?limit=500").then((runs) => {
-    stats = lib.statsByWorkflow(runs.runs);
+    workflowStats = lib.statsByWorkflow(runs.runs);
     draw();
   }, () => {});
 
@@ -1496,9 +1554,9 @@ function renderWorkflows(data) {
   const row = (workflow) => {
     const href = `#/workflows/${workflowPath(workflow.file)}`;
     const open = () => { location.hash = href; };
-    const stat = stats[workflow.workflow_id] || null;
+    const stat = workflowStats[workflow.workflow_id] || null;
     const last = stat?.last;
-    return el("tr", { class: "clickable", tabindex: "0", onclick: open,
+    return el("tr", { class: "clickable", tabindex: "0", "data-id": workflow.file, onclick: open,
       onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
     el("td", { class: "workflow-cell" },
       el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
@@ -1514,13 +1572,14 @@ function renderWorkflows(data) {
     el("td", { class: "num", "data-label": "Success" }, stat?.success_rate === null || !stat
       ? el("span", { class: "muted" }, "–")
       : el("span", { title: `${stat.finished} finished runs` }, `${Math.round(stat.success_rate * 100)}%`)),
-    el("td", { class: "num", "data-label": "Nodes" }, workflow.node_count ?? ""),
+    el("td", { class: "num", "data-label": "Steps" }, workflow.node_count ?? ""),
     el("td", { class: "row-action" }, workflow.valid
       ? linkButton(`${href}`, "Run", { iconName: "play", title: "Open it to run it" })
       : linkButton(`${href}`, "Fix", { iconName: "edit", title: "Open it to see what to fix" })));
   };
 
   function draw() {
+    const restore = keepFocus(view); // the runs' figures come later, and a filter is a click here
     fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"], ["example", "Examples"]].map(([kind, label]) => el("button", {
       type: "button", class: workflowFilter.kind === kind ? "chip on" : "chip", "aria-pressed": String(workflowFilter.kind === kind),
       onclick: () => { workflowFilter.kind = kind; draw(); },
@@ -1532,7 +1591,7 @@ function renderWorkflows(data) {
         gridColumns([2, 1], 3),
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Last run"), el("th", { class: "num" }, "Success"),
-          el("th", { class: "num" }, "Nodes"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
+          el("th", { class: "num" }, "Steps"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
         el("tbody", {}, shown.map(row))))
       : filtered
         ? el("p", { class: "empty" }, "No workflows match. ", el("button", { type: "button", class: "link", onclick: () => {
@@ -1541,6 +1600,8 @@ function renderWorkflows(data) {
           draw();
         } }, "Clear filters"))
         : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
+    restore();
+    watchTables(body);
   }
 
   show(
@@ -1583,20 +1644,24 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
     crumbs(section, name),
     el("div", { class: "page-head" },
       el("div", { class: "page-title" },
-        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
+        el("div", { class: "title-row" }, el("h1", {}, name), validity(detail.valid, detail.errors.length),
           detail.prebuilt ? badge("unset", studioLib.workflowKind(detail)) : null),
         el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
-          `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
-          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
+          `${nodeCount} step${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
+          el("span", { class: "mono", title: "Workflow file" }, detail.file),
+          detail.revision ? ` · revision ${detail.revision}` : null,
+          detail.saved_at ? el("span", { title: time(detail.saved_at) }, ` saved ${studioLib.ago(detail.saved_at)}`,
+            detail.saved_by ? ` by ${detail.saved_by === "mcp" ? "an MCP client" : detail.saved_by}` : null) : null),
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
-          ? group("Change this workflow",
-            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
-              detail.prebuilt ? "Edit a copy" : "Edit"),
-            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("duplicate"), "Duplicate"))
+          ? el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+            detail.prebuilt ? "Edit a copy" : "Edit")
           : null,
-        workflowDownloads(detail.file, downloadMessage))),
+        actionMenu("More", [
+          ...(Object.keys(definition).length
+            ? [{ iconName: "duplicate", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
+          ...workflowDownloads(detail.file, downloadMessage)]))),
   ];
 }
 
@@ -1615,7 +1680,7 @@ function workflowTiles(definition, file, recent) {
     }),
     tile("Success rate", stats.success_rate === null ? "–" : percent(stats.success_rate), { note: finished }),
     tile("p95 duration", stats.p95_ms === null ? "–" : duration(stats.p95_ms), { note: finished }),
-    tile("Nodes", nodeCount, { href: `#/workflows/${workflowPath(file)}?tab=nodes`, note: definition.execution_strategy || "the workflow's nodes" }));
+    tile("Steps", nodeCount, { href: `#/workflows/${workflowPath(file)}?tab=nodes`, note: definition.execution_strategy || "the workflow's steps" }));
 }
 
 async function renderWorkflow(detail, params = new URLSearchParams()) {
@@ -1639,7 +1704,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
         ? runPanel(detail, params)
         : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
           el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page.")))],
-    nodes: nodesSection || el("p", { class: "empty" }, "No nodes."),
+    nodes: nodesSection || el("p", { class: "empty" }, "No steps."),
     plan: planSection,
     definition: definitionSection,
     runs: recent.length
@@ -1671,7 +1736,6 @@ function inputEditor({ schema, key, text, set, filename }) {
   const draw = () => {
     const view = formable ? (inputViews.get(key) || "form") : "json";
     const choose = (value, label) => segment(view === value, label, () => { inputViews.set(key, value); draw(); });
-    const [note, say] = fieldNote();
     let editor;
     let box; // the JSON's textarea
     let replace;
@@ -1683,16 +1747,6 @@ function inputEditor({ schema, key, text, set, filename }) {
       const keep = () => set(JSON.stringify(state.value ?? {}, null, 2));
       editor.addEventListener("input", keep);
       editor.addEventListener("change", keep);
-      replace = (pasted) => {
-        try {
-          window.studioLib.fieldValue({ type: "object" }, pasted);
-        } catch (error) {
-          say(error.message);
-          return;
-        }
-        set(pasted);
-        draw();
-      };
     } else {
       box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
       box.value = text();
@@ -1704,8 +1758,9 @@ function inputEditor({ schema, key, text, set, filename }) {
       el("div", { class: "run-input-head" }, el("span", {}, "Input"),
         formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
           choose("form", "Form"), choose("json", "JSON")) : null),
-      jsonActions("Workflow input", { text, filename, set: replace, box }),
-      note, editor);
+      // The form's fields have their own; the whole input is copied, pasted and loaded as JSON
+      view === "json" ? jsonActions("Workflow input", { text, filename, set: replace, box }) : null,
+      editor);
   };
   draw();
   return root;
@@ -1775,10 +1830,11 @@ function runPanel(detail, params) {
       });
       const body = await response.json();
       if (response.status === 202) {
+        runInputs.delete(key);
         location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
         return;
       }
-      fill(message, problems(body));
+      showProblems(message, body, panel);
     } catch (error) {
       fill(message, el("p", { class: "error" }, error.message));
     }
@@ -1799,14 +1855,14 @@ function runPanel(detail, params) {
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it for a real run."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "This workflow needs a model and none is set up, so only dry runs can start. ",
-        el("a", { href: "#/settings" }, "Set up a model in Settings"))
+        el("a", { href: "#/settings/project" }, "Set up a model in Settings"))
       : real
         ? el("p", { class: "muted small" }, run.needs_model
           ? `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`
           : "This workflow needs no model. It runs in the background; the run page follows it live.")
         : el("p", { class: "muted small" }, (run.needs_model
-          ? "Each task node answers with the smallest valid output for its schema: check which nodes run and where data routing fails, without a model."
-          : "Tools answer with placeholders, except those allowed in dry runs, such as the basic tools; questions to people take their first action: check which nodes run and where data routing fails.")
+          ? "Each task step answers with the smallest valid output for its schema: check which steps run and where data routing fails, without a model."
+          : "Tools answer with placeholders, except those allowed in dry runs, such as the basic tools; questions to people take their first action: check which steps run and where data routing fails.")
           + " Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
     inputEditor({
@@ -1836,9 +1892,9 @@ function planTiles(definition, plan) {
   const outputs = plan.output_nodes;
   return el("section", { class: "tiles side-tiles", "aria-label": "Execution plan" },
     tile(oneByOne ? "Steps" : "Stages", stages, { note: oneByOne ? "one after the other" : "each starts when the one before it is done" }),
-    tile("At once", atOnce, { note: oneByOne ? `runs one node at a time (${definition.execution_strategy})` : "the most nodes that run together" }),
-    tile("Nodes", plan.total_nodes, { note: inside ? `${inside} of them inside other nodes` : "none inside other nodes" }),
-    tile("Returns", outputs.length === 1 ? outputs[0] : `${outputs.length} nodes`,
+    tile("At once", atOnce, { note: oneByOne ? `runs one step at a time (${definition.execution_strategy})` : "the most steps that run together" }),
+    tile("Steps", plan.total_nodes, { note: inside ? `${inside} of them inside other steps` : "none inside other steps" }),
+    tile("Returns", outputs.length === 1 ? outputs[0] : `${outputs.length} steps`,
       { note: outputs.length === 1 ? "its output is the workflow's result" : outputs.join(", ") }));
 }
 
@@ -1906,7 +1962,7 @@ function planBrowser(detail, context) {
   const inside = items.filter((item) => item.parent === chosen.node_id).map((item) => item.node_id);
   const node = detail.definition.nodes.find((n) => n.node_id === chosen.node_id) || {};
   fill(browser,
-    el("ol", { class: "workflow-main plan-list", "aria-label": "Nodes in the order they run" }, rows),
+    el("ol", { class: "workflow-main plan-list", "aria-label": "Steps in the order they run" }, rows),
     el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "Selected node" },
       el("h3", { class: "mono" }, typeIcon(chosen.type), chosen.node_id),
       el("p", { class: "muted" }, `${chosen.type} · ${word.toLowerCase()} ${chosen.stage}`),
@@ -1917,9 +1973,9 @@ function planBrowser(detail, context) {
       chosen.parent ? links("Runs inside", [chosen.parent]) : null,
       links("Waits for", chosen.before, chosen.parent ? null : "Nothing: it can start right away."),
       oneByOne ? null : links("Runs at the same time", chosen.beside),
-      links("Needed by", chosen.after, chosen.parent ? null : "No other node."),
+      links("Needed by", chosen.after, chosen.parent ? null : "No other step."),
       after.size > chosen.after.length
-        ? el("p", { class: "muted" }, `${after.size} later nodes depend on it, directly or through others.`) : null,
+        ? el("p", { class: "muted" }, `${after.size} later steps depend on it, directly or through others.`) : null,
       inside.length ? links(`Inside it: ${chosen.note}`, inside) : null,
       detail.file
         ? el("p", {}, el("a", { href: `#/workflows/${workflowPath(detail.file)}?tab=nodes` }, "Model requirements and prompts"))
@@ -1986,7 +2042,7 @@ async function workflowSections(detail) {
           ? el("p", { class: "error" }, `The prompt can't be built: ${prompt.error}`)
           : [
             el("p", { class: "muted" },
-              "The prompt the node's first attempt sends. At run time its input replaces the " +
+              "The prompt the step's first attempt sends. At run time its input replaces the " +
               "placeholder; with memory, \"Lessons from previous runs\" are added to the system " +
               "prompt, and retries send fuller schema guidance."),
             el("pre", { class: "prompt" }, prompt.template),
@@ -2033,11 +2089,11 @@ async function workflowSections(detail) {
     planSection,
     nodes.length
       ? [
-        el("h3", {}, "Nodes"),
+        el("h3", {}, "Steps"),
         el("table", {},
           el("thead", {}, el("tr", {},
-            el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Name"),
-            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, ""))),
+            el("th", {}, "Step"), el("th", {}, "Type"), el("th", {}, "Name"),
+            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
           tbody),
       ]
       : null,
@@ -2132,7 +2188,7 @@ function renderSchema(schema) {
   };
   show(
     crumbs(["#/schemas", "Schemas"], schema.name),
-    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h2", { class: "mono" }, schema.name))),
+    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h1", { class: "mono" }, schema.name))),
     facts(
       [
         ["File", el("span", { class: "mono" }, schema.path)],
@@ -2182,15 +2238,50 @@ function renderSchema(schema) {
 
 // The Create page's draft, kept in the browser (localStorage) across navigation and reloads
 const DRAFT_KEY = "workflow-studio.draft";
-const draft = (() => {
+function storedDraft(text = localStorage.getItem(DRAFT_KEY)) {
   try {
-    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    const stored = JSON.parse(text);
     if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "", applies: stored.applies };
   } catch { /* no or unreadable draft */ }
   return { text: "", name: "" };
-})();
+}
+const draft = storedDraft();
+let draftEdited = false; // whether this tab changed the draft since it last read it
+let otherDraft = null; // another tab's draft that this one's work is up against: nothing is stored until a person chose
 function storeDraft() {
+  draftEdited = true;
+  if (otherDraft) return;
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage full or off */ }
+}
+
+// Another tab stored its draft: take it over, unless this tab has edits of its own
+window.addEventListener("storage", (event) => {
+  if (event.key !== DRAFT_KEY) return;
+  const other = storedDraft(event.newValue);
+  if (other.text === draft.text && other.name === draft.name) {
+    otherDraft = null;
+    document.querySelector(".draft-conflict")?.remove();
+    return;
+  }
+  if (!draftEdited || !draft.text.trim()) { useDraft(other); return; }
+  otherDraft = other;
+  if (document.querySelector(".draft-conflict")) return;
+  document.body.append(el("div", { class: "draft-conflict", role: "alert" },
+    el("p", {}, "Another tab changed the workflow draft. Only one can be kept."),
+    el("button", { type: "button", onclick: () => useDraft(otherDraft) }, "Load that one"),
+    el("button", { type: "button", class: "primary", onclick: () => {
+      otherDraft = null;
+      document.querySelector(".draft-conflict").remove();
+      storeDraft();
+    } }, "Keep mine")));
+});
+
+function useDraft(other) {
+  Object.assign(draft, { applies: undefined }, other);
+  draftEdited = false;
+  otherDraft = null;
+  document.querySelector(".draft-conflict")?.remove();
+  if (location.hash.startsWith("#/create")) route();
 }
 
 // Puts a definition into the draft (asking before it replaces another one) and opens the Create page.
@@ -2249,7 +2340,7 @@ function memoryForm(definition, commit, state) {
   const status = el("span", { class: "muted" });
   const describe = ({ enabled, max_injected: max, workflow_scope: scope }) => {
     status.textContent = !enabled ? "off"
-      : `on · ${max} ${max === 1 ? "lesson" : "lessons"} per node${scope ? " · workflow scope" : ""}`;
+      : `on · ${max} ${max === 1 ? "lesson" : "lessons"} per step${scope ? " · workflow scope" : ""}`;
   };
   const set = (changes) => {
     WorkflowEdit.setMemory(definition, changes);
@@ -2288,14 +2379,14 @@ function memoryForm(definition, commit, state) {
   const details = el("details", { class: "node-card memory-card", ...(state.open ? { open: "" } : {}) },
     el("summary", {}, "Memory ", status),
     el("p", { class: "muted" },
-      "Task nodes learn from real runs (not dry runs): lessons are kept in the run store per " +
-      "workflow and node, and the most relevant are added to the node's system prompt."),
+      "Task steps learn from real runs (not dry runs): lessons are kept in the run store per " +
+      "workflow and step, and the most relevant are added to the step's system prompt."),
     el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
-    el("label", { class: "field" }, el("span", {}, "Lessons per node (max_injected, 0–50)"), max),
-    el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"),
+    el("label", { class: "field" }, el("span", {}, "Lessons per step (max_injected, 0–50)"), max),
+    el("label", { class: "check field" }, scope, " Also the lessons of the other steps (workflow_scope)"),
     el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
     el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
-    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes, and from their reasons and edits at human nodes; a person approves each (learn_from_people)"),
+    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed steps, and from their reasons and edits at human steps; a person approves each (learn_from_people)"),
     el("label", { class: "check field" }, improve, " Review this workflow on a schedule and suggest improvements; a person decides on each (improve)"));
   details.addEventListener("toggle", () => { state.open = details.open; });
   return el("div", { class: "node-forms" }, details);
@@ -2362,7 +2453,7 @@ function workflowCard(definition, commit) {
       definition.inherited_constraints = { domain: null, tone: null, audience: null, other_constraints: [], ...definition.inherited_constraints, token_budget: tokens };
       commit();
     }),
-    el("p", { class: "muted small" }, `${(definition.nodes || []).length} node${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
+    el("p", { class: "muted small" }, `${(definition.nodes || []).length} step${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
 }
 
 function nodeForms(definition, commit, openCards) {
@@ -2376,12 +2467,16 @@ function nodeForms(definition, commit, openCards) {
     const mapping = node.input_mapping || {};
     const listId = `sources-${node.node_id}`;
     const nameList = el("datalist", { id: `inputs-${node.node_id}` });
+    const pathList = el("datalist", { id: listId });
     let unused = [];
-    const offerNames = (tools) => {
-      unused = WorkflowEdit.inputNames(node, tools).filter((name) => !(name in mapping));
+    const offer = (schemas, tools) => {
+      unused = WorkflowEdit.inputNames(node, tools, schemas).filter((name) => !(name in mapping));
       fill(nameList, unused.map((name) => el("option", { value: name })));
+      fill(pathList, WorkflowEdit.sourcePaths(definition, node.node_id, schemas).map((path) => el("option", { value: path })));
     };
-    if (node.node_type === "tool") listedTools().then(({ tools }) => offerNames(tools)); else offerNames();
+    offer();
+    Promise.all([listedSchemas(WorkflowEdit.schemaNames(definition)), node.node_type === "tool" ? listedTools() : {}])
+      .then(([schemas, { tools }]) => offer(schemas, tools));
     const rename = (name, input) => {
       const to = input.value.trim();
       if (!to || (to !== name && to in mapping)) {
@@ -2434,8 +2529,7 @@ function nodeForms(definition, commit, openCards) {
             commit({ redraw: true });
           } }, icon("bin"))));
     };
-    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"), nameList,
-      el("datalist", { id: listId }, WorkflowEdit.sourcePaths(definition, node.node_id).map((path) => el("option", { value: path }))),
+    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"), nameList, pathList,
       Object.entries(mapping).map(row),
       el("div", {}, el("button", { type: "button", class: "link", onclick: () => {
         let name = unused[0] || "input";
@@ -2448,7 +2542,7 @@ function nodeForms(definition, commit, openCards) {
   // Checkboxes choosing among the other nodes (dependencies, container members)
   const listField = (label, node, selected, set) => {
     const others = ids.filter((id) => id !== node.node_id);
-    if (!others.length) return el("div", { class: "field" }, el("span", { class: "muted" }, `${label}: no other nodes`));
+    if (!others.length) return el("div", { class: "field" }, el("span", { class: "muted" }, `${label}: no other steps`));
     const boxes = others.map((id) => {
       const box = el("input", { type: "checkbox", onchange: () => {
         set(others.filter((other, i) => boxes[i].checked));
@@ -2459,6 +2553,23 @@ function nodeForms(definition, commit, openCards) {
     });
     return el("fieldset", { class: "field" }, el("legend", {}, label),
       others.map((id, i) => el("label", { class: "check" }, boxes[i], " ", id)));
+  };
+
+  // The chosen dependencies, and the steps that can be added: not those that depend on this one
+  const dependenciesField = (node) => {
+    const chosen = Array.isArray(node.dependencies) ? node.dependencies : [];
+    const possible = window.studioLib.possibleDependencies(nodes, node.node_id);
+    const choose = (next) => { node.dependencies = next; commit({ redraw: true }); };
+    const add = el("select", { "aria-label": `Add a dependency of ${node.node_id}`, onchange: () => choose([...chosen, add.value]) },
+      el("option", { value: "" }, "Add a step it waits for…"), possible.map((id) => el("option", { value: id }, id)));
+    return el("fieldset", { class: "field" }, el("legend", {}, "Dependencies"),
+      chosen.length
+        ? el("ul", { class: "chosen" }, chosen.map((id) => el("li", {}, el("span", { class: "mono" }, id),
+          el("button", { type: "button", class: "link", "aria-label": `Remove the dependency on ${id}`, onclick: () => choose(chosen.filter((other) => other !== id)) }, icon("close")))))
+        : el("p", { class: "muted" }, "None: it starts at once."),
+      possible.length ? add
+        : nodes.some((other) => other.node_id !== node.node_id && !chosen.includes(other.node_id))
+          ? el("p", { class: "muted small" }, "The other steps depend on it.") : null);
   };
 
   const text = (label, value, onchange, attrs = {}) => {
@@ -2540,7 +2651,7 @@ function nodeForms(definition, commit, openCards) {
       el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open") : null));
   };
 
-  const card = (node, index) => {
+  const card = (node) => {
     const type = node.node_type || "task";
     const move = (offset) => {
       const list = definition.nodes;
@@ -2551,10 +2662,10 @@ function nodeForms(definition, commit, openCards) {
       commit({ redraw: true });
     };
     const fields = [
-      text("Node ID", node.node_id, (value, input) => {
+      text("Step ID", node.node_id, (value, input) => {
         if (!value || value === node.node_id) { input.value = node.node_id; return; }
         if (ids.includes(value)) {
-          message.textContent = `There is already a node '${value}'`;
+          message.textContent = `There is already a step '${value}'`;
           input.value = node.node_id;
           return;
         }
@@ -2563,7 +2674,7 @@ function nodeForms(definition, commit, openCards) {
         commit({ redraw: true });
       }),
       text("Name", node.name, (value) => { node.name = value; commit(); }),
-      listField("Dependencies", node, node.dependencies, (chosen) => { node.dependencies = chosen; }),
+      dependenciesField(node),
     ];
     if (["task", "human", "function", "tool", "workflow"].includes(type)) fields.push(inputsField(node));
     const output = el("input", { type: "checkbox", onchange: () => {
@@ -2628,7 +2739,7 @@ function nodeForms(definition, commit, openCards) {
           } }, icon("duplicate")),
           el("button", { class: "link", title: "Remove", onclick: (e) => {
             e.preventDefault();
-            if (!confirm(`Remove node '${node.node_id}'?`)) return;
+            if (!confirm(`Remove step '${node.node_id}'?`)) return;
             WorkflowEdit.removeNode(definition, node.node_id);
             commit({ redraw: true });
           } }, icon("bin")))),
@@ -2695,7 +2806,7 @@ function renderCreate(data) {
       definition = JSON.parse(textarea.value);
     } catch {
       fill(forms, textarea.value.trim()
-        ? el("p", { class: "muted" }, "The node forms appear once the JSON above parses.") : null);
+        ? el("p", { class: "muted" }, "The step forms appear once the JSON above parses.") : null);
       return;
     }
     if (!definition || typeof definition !== "object" || !Array.isArray(definition.nodes)) {
@@ -2793,11 +2904,11 @@ function renderCreate(data) {
       return null;
     }
   };
-  const palette = el("div", { class: "palette", role: "toolbar", "aria-label": "Add a node" },
+  const palette = el("div", { class: "palette", role: "toolbar", "aria-label": "Add a step" },
     el("span", { class: "muted palette-label" }, "Add"),
     NODE_TYPES.map((type) => el("button", {
       type: "button",
-      title: `Add a ${type} node (after the selected node, if one is selected)`,
+      title: `Add a ${type} step (after the selected step, if one is selected)`,
       onclick: async () => {
         nodeTemplates ??= await fetchJson("node_templates.json");
         edit((definition) => {
@@ -2809,9 +2920,9 @@ function renderCreate(data) {
       },
     }, type)));
   // Copy node from: a saved, prebuilt or example workflow, then one of its nodes (copied after the selected node)
-  const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
-    el("option", { value: "" }, "Copy a node from…"));
-  const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
+  const fromWorkflow = el("select", { "aria-label": "Workflow to copy a step from" },
+    el("option", { value: "" }, "Copy a step from…"));
+  const fromNode = el("select", { "aria-label": "Step to copy", disabled: "" });
   const copyNodeButton = el("button", { type: "button", disabled: "" }, icon("duplicate"), "Copy");
   let sourceNodes = [];
   fetchJson("api/workflows").then((list) => {
@@ -2850,7 +2961,7 @@ function renderCreate(data) {
       : "";
   });
   const copyNote = el("p", { class: "muted", role: "status" });
-  const copyFrom = el("div", { class: "palette copy-from", title: "Copies the node: later changes to the original don't follow" },
+  const copyFrom = el("div", { class: "palette copy-from", title: "Copies the step: later changes to the original don't follow" },
     fromWorkflow, fromNode, copyNodeButton);
 
   const canvasOptions = (body) => {
@@ -2890,7 +3001,7 @@ function renderCreate(data) {
         },
         disconnect: (from, to) => edit((d) => { WorkflowEdit.disconnect(d, from, to); }),
         remove: (id) => {
-          if (!confirm(`Remove node '${id}'?`)) return;
+          if (!confirm(`Remove step '${id}'?`)) return;
           if (selectedNode === id) selectedNode = null;
           edit((d) => { WorkflowEdit.removeNode(d, id); });
         },
@@ -2923,7 +3034,7 @@ function renderCreate(data) {
     }
     fill(canvas, Array.isArray(body.definition?.nodes)
       ? graphElement(body.graph, "This draft can't be drawn as a workflow graph.", canvasOptions(body))
-      : el("p", { class: "muted" }, "The canvas needs a definition with a nodes list."));
+      : el("p", { class: "muted" }, "The canvas needs a definition with a list of nodes."));
     showSelection();
     const workflowId = body.definition?.workflow_id;
     if (body.valid && !draft.name && workflowId) {
@@ -3044,12 +3155,12 @@ function renderCreate(data) {
     editor?.classList.toggle("node-open", Boolean(shown));
     const type = shown?.querySelector("summary .muted")?.textContent;
     fill(inspectorHead, shown
-      ? [el("span", { class: "eyebrow" }, `${type || "task"} node`),
+      ? [el("span", { class: "eyebrow" }, `${type || "task"} step`),
         el("button", { type: "button", class: "link", onclick: () => selectNode(null) }, "Workflow settings"),
         el("button", { type: "button", class: "icon sheet-close", "aria-label": "Close", title: "Close",
           onclick: () => selectNode(null) }, icon("close"))]
       : [el("span", { class: "eyebrow" }, "Workflow"),
-        el("span", { class: "muted small" }, "Select a node on the canvas to edit it.")]);
+        el("span", { class: "muted small" }, "Select a step on the canvas to edit it.")]);
   }
   selectionListener = showInspector;
 
@@ -3082,17 +3193,17 @@ function renderCreate(data) {
       el("div", { class: "editor-history" }, undoButton, redoButton),
       el("div", { class: "editor-actions" }, jsonButton, dryRunButton, saveButton)),
     el("div", { class: "studio-editor" },
-      el("nav", { class: "editor-palette", "aria-label": "Add a node" },
-        el("span", { class: "eyebrow" }, "Add a node"),
+      el("nav", { class: "editor-palette", "aria-label": "Add a step" },
+        el("span", { class: "eyebrow" }, "Add a step"),
         palette,
         el("span", { class: "eyebrow" }, "Reuse"),
         copyFrom,
         copyNote,
         el("details", { class: "editor-help" }, el("summary", {}, "How to edit"),
           el("p", { class: "muted small" },
-            "A node is added after the selected one. Drag from one node onto another to make the second depend on the first; " +
+            "A step is added after the selected one. Drag from one step onto another to make the second depend on the first; " +
             "onto a group or loop to move it in, onto the empty canvas to take it out. " +
-            "Click a line or a node and press Delete to remove it. Renaming a node updates the references to it; " +
+            "Click a line or a step and press Delete to remove it. Renaming a step updates the references to it; " +
             "branch targets and mappings are edited in the forms or the JSON. Ctrl+Z undoes."))),
       el("section", { class: "editor-canvas", "aria-label": "Canvas" }, canvas, canvasMessage, drawer),
       el("aside", { class: "inspector", "aria-label": "Inspector" }, inspectorHead, forms, problemList)),
@@ -3148,7 +3259,7 @@ function renderImportBpmn() {
         body.steps.map((step) => [el("strong", {}, step.id), el("span", { class: "muted" }, studioLib.stepType(step.type)), el("span", {}, step.description)])),
       body.calls.length ? [rows("Calls of other processes", body.calls.map((call) => callRow(call, body.workflows)), { class: "bpmn-calls" }),
         el("p", { class: "muted small" }, "A call can run any workflow that is switched on under ",
-          el("a", { href: "#/settings" }, "Settings → Workflow builder"), ".")] : null,
+          el("a", { href: "#/settings/project" }, "Settings → Workflow builder"), ".")] : null,
       list("The workflow will not have", body.unsupported, { class: "rows warnings" }),
       list("Good to know", body.warnings),
       list("Left open", body.questions),
@@ -3213,9 +3324,43 @@ function renderImportJson() {
 
 // How to start a workflow: describe it to the builder, a template, a blank canvas, JSON or BPMN;
 // an unsaved draft can be resumed (or discarded)
+const BUILDER = "prebuilt:clarify_and_build.json";
+// Whether runs that need a model can start (null: can't tell)
+const modelAvailable = () => fetchJson(`api/workflows/${workflowPath(BUILDER)}`).then((w) => Boolean(w.run?.available), () => null);
+
+// The first steps in a Studio without runs, which tick themselves off; null once dismissed
+function firstSteps() {
+  if (prefs().firstStepsDone) return null;
+  const step = (done, title, text) => el("li", { class: done ? "done" : "" },
+    el("span", { class: "step-mark" }, done ? icon("check") : null, el("span", { class: "sr-only" }, done ? "Done:" : "To do:")),
+    el("div", {}, el("strong", {}, title), el("p", { class: "muted" }, text)));
+  const model = step(false, "Set up a model", "Checking…");
+  const run = step(false, "Start a first run", "Checking…");
+  const text = (item, ...children) => fill(item.querySelector("p"), ...children);
+  Promise.all([modelAvailable(), listedModels().catch((error) => ({ models: [], discovery_error: error.message }))]).then(([available, listed]) => {
+    const settings = el("a", { href: "#/settings/project" }, "Settings");
+    if (!available) return text(model, "Steps done by an AI need one. Give the address of its server in ", settings, ".");
+    if (listed.discovery_error) return text(model, el("span", { class: "error" }, `The server doesn't answer as expected: ${listed.discovery_error} `), "Check its address in ", settings, ".");
+    model.replaceWith(step(true, "Set up a model", `${listed.models.length} listed${listed.discovered_from ? ` by ${listed.discovered_from}` : ""}.`));
+  });
+  fetchJson("api/workflows").then(({ workflows }) => {
+    const first = workflows.find((w) => w.workflow_id === "expense_approval");
+    text(run, first ? [el("a", { href: `#/workflows/${workflowPath(first.file)}` }, first.workflow_name), " needs no model and asks you a question. "] : null,
+      el("a", { href: "#/workflows" }, first ? "All workflows" : "Choose a workflow"));
+  }, (error) => text(run, error.message));
+  const card = el("section", { class: "first-steps", "aria-label": "First steps" },
+    el("div", { class: "payload-head" }, el("h3", {}, "First steps"),
+      el("button", { type: "button", class: "link", onclick: () => { setPref("firstStepsDone", true); route(); } }, "Dismiss")),
+    el("ol", {},
+      step(Boolean(responder()), "Say who you are", responder() ? `You answer as ${responder()}.`
+        : [el("a", { href: "#/settings" }, "Set your name"), ": it is recorded with what you answer."]),
+      model, run));
+  return card;
+}
+
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
-  const builder = workflows.find((w) => w.file === "prebuilt:clarify_and_build.json");
+  const builder = workflows.find((w) => w.file === BUILDER);
   const templates = studioLib.templates(workflows);
   // One way to start: its icon, its title (the recommended one with a badge) and a line on it
   const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
@@ -3230,7 +3375,7 @@ function renderCreateStart(data) {
     let definition = null;
     try { definition = JSON.parse(draft.text); } catch { /* shown as unreadable */ }
     const name = definition?.workflow_name || definition?.workflow_id || draft.name || "Untitled workflow";
-    const nodes = Array.isArray(definition?.nodes) ? `${definition.nodes.length} nodes` : "JSON that doesn't parse";
+    const nodes = Array.isArray(definition?.nodes) ? `${definition.nodes.length} steps` : "JSON that doesn't parse";
     resume = el("div", { class: "resume" },
       el("span", {}, "Unsaved draft: ", el("strong", {}, name), el("span", { class: "muted" }, ` (${nodes})`)),
       el("span", { class: "page-actions" },
@@ -3244,18 +3389,24 @@ function renderCreateStart(data) {
         linkButton("#/create", "Resume draft", { primary: true, iconName: "play" })));
   }
 
+  const describe = card({ href: `#/workflows/${workflowPath(BUILDER)}`, recommended: true }, "sparkles", "Describe it",
+    "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.");
+  if (builder) modelAvailable().then((available) => {
+    if (available !== false) return;
+    describe.href = "#/settings/project";
+    describe.querySelector(".start-text").textContent = "The workflow builder needs a model, and none is set up yet: set one up in Settings first.";
+  });
   show(
     pageHead("New workflow", "Every change is checked with the engine's validation as you go; you can switch to the JSON at any time."),
     resume,
     el("div", { class: "start-grid" },
       builder
-        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
-          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
+        ? describe
         : null,
       card({ href: "#/create/templates" }, "template", "Start from a template",
         `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
-        "One task node to build on, with its input and output schemas set up."),
+        "One task step to build on, with its input and output schemas set up."),
       card({ href: "#/create/json" }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
       card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
 }
@@ -3272,11 +3423,24 @@ const INBOX_FILTERS = {
   resolved: { label: "Resolved", query: () => ({ status: "resolved,expired,cancelled" }) },
 };
 const SEVERITIES = ["critical", "high", "medium", "low"];
-const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
+const responseDrafts = new KeptMap("responses"); // "<escalation>:<action>" -> response being edited
 
 // Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
 function responder() {
   return (localStorage.getItem(RESPONDER_KEY) || "").trim();
+}
+
+// Asks for the name where it is needed first; the same as Settings → Your name
+function nameForm() {
+  const input = el("input", { type: "text", autocomplete: "name", maxlength: "80", required: "" });
+  return el("form", { class: "name-form", onsubmit: (event) => {
+    event.preventDefault();
+    if (!input.value.trim()) return;
+    localStorage.setItem(RESPONDER_KEY, input.value.trim());
+    route();
+  } },
+  el("label", {}, "Your name, to answer: it is recorded with what you do", input),
+  el("button", { type: "submit", class: "primary" }, icon("check"), "Save name"));
 }
 
 function needName(message) {
@@ -3293,6 +3457,36 @@ async function postJson(url, body) {
     body: JSON.stringify(body),
   });
   return { response, body: await response.json() };
+}
+
+// Shows a refused request's validation errors at the fields of the form in container, the first
+// with the focus; what belongs to no field, and the original messages, go into message
+function showProblems(message, body, container) {
+  for (const field of container.querySelectorAll("[aria-invalid]")) {
+    field.removeAttribute("aria-invalid");
+    field.removeAttribute("aria-describedby");
+  }
+  for (const note of container.querySelectorAll(".field-error")) note.remove();
+  const rest = [];
+  const originals = [];
+  let first = null;
+  for (const error of body.errors || []) {
+    const found = window.studioLib.fieldError(error);
+    const field = found && container.querySelector(`[data-field="${CSS.escape(found.field)}"]`);
+    if (!field) { rest.push(found ? `${found.field || "Input"}: ${found.text}` : error); if (found) originals.push(error); continue; }
+    originals.push(error);
+    const id = `field-error-${++schemaFields}`;
+    const control = field.querySelector("input, select, textarea");
+    control?.setAttribute("aria-invalid", "true");
+    control?.setAttribute("aria-describedby", id);
+    field.append(el("p", { class: "error small field-error", id }, found.text));
+    first ??= control;
+  }
+  fill(message, first && !rest.length ? el("p", { class: "error" }, "Some fields need another look: see above.")
+    : [el("p", { class: "error" }, body.error), rest.length ? el("ul", { class: "errors" }, rest.map((e) => el("li", {}, e))) : null],
+  originals.length ? el("details", { class: "muted small" }, el("summary", {}, "Details"),
+    el("ul", { class: "errors" }, originals.map((e) => el("li", {}, e)))) : null);
+  first?.focus();
 }
 
 function problems(body) {
@@ -3393,7 +3587,7 @@ function finishedItems(runs) {
     const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
     return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
       el("td", {}, run.workflow_name || run.workflow_id, run.error ? el("div", { class: "muted", title: run.error }, window.studioLib.errorCause(run.error)) : null),
-      el("td", {}, badge(run.status)),
+      el("td", {}, badge(window.studioLib.shownStatus(run))),
       el("td", {}, duration(run.duration_ms)),
       el("td", {}, time(run.finished_at)));
   });
@@ -3408,11 +3602,34 @@ function finishedItems(runs) {
   ];
 }
 
+// The Inbox last seen: after an answer, the next request comes from there
+let inboxShown = { filter: "open", severity: "" };
+
+// When a request decides itself soon, and how
+function deadline(e) {
+  const soon = window.studioLib.requestDeadline(e);
+  return soon ? el("div", { class: soon.urgent ? "error small" : "small deadline" }, soon.text) : null;
+}
+
+// After an answer: the way to the next open request, or back to the Inbox
+function nextRequest(e) {
+  const place = el("p", { class: "next-request" });
+  const { filter, severity } = inboxShown;
+  const query = INBOX_FILTERS[filter === "resolved" ? "open" : filter].query();
+  fetchJson(`api/escalations?${new URLSearchParams(query)}`).then(({ escalations }) => {
+    const left = escalations.filter((other) => other.escalation_id !== e.escalation_id && (!severity || other.severity === severity));
+    fill(place, left.length
+      ? linkButton(`#/escalations/${encodeURIComponent(left[0].escalation_id)}`, `Next request (${left.length} left)`, { primary: true, iconName: "arrow" })
+      : ["No more open requests. ", el("a", { href: "#/inbox" }, "Back to the Inbox")]);
+  }, () => fill(place, el("a", { href: "#/inbox" }, "Back to the Inbox")));
+  return place;
+}
+
 async function renderInbox(data, filter, severity) {
   const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
   const [recommended, proposed] = await Promise.all([recommendationItems(filter), waitingLessons(filter)]);
   const finished = finishedItems(data.finished);
-  const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
+  const tabs = el("nav", { class: "chips", "aria-label": "Which requests" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
       el("a", { href: address(name, severity), class: name === filter ? "chip on" : "chip",
         ...(name === filter ? { "aria-current": "page" } : {}) }, label)));
@@ -3421,48 +3638,54 @@ async function renderInbox(data, filter, severity) {
     SEVERITIES.map((level) =>
       el("a", { href: address(filter, level === severity ? "" : level), class: level === severity ? "chip on" : "chip",
         ...(level === severity ? { "aria-current": "true", title: "Show all severities" } : {}) }, `${level[0].toUpperCase()}${level.slice(1)}`)));
+  const lib = window.studioLib;
+  const line = (e) => lib.requestLine(e);
   const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
+  inboxShown = { filter, severity };
   const rows = data.escalations.filter((e) => !severity || e.severity === severity).map((e) =>
     el("tr", {
       class: "clickable",
+      "data-id": e.escalation_id, // two may look the same
       tabindex: "0",
       onclick: () => open(e),
       onkeydown: (event) => { if (event.key === "Enter") open(e); },
     },
-    el("td", {}, e.title, el("div", { class: "muted" }, e.kind.replace("_", " "))),
+    el("td", {}, e.title,
+      line(e) ? el("div", { class: "request-line" }, line(e)) : null,
+      el("div", { class: "muted" }, lib.requestKind(e.kind))),
     el("td", {}, badge(`severity-${e.severity}`, e.severity)),
     el("td", {}, e.workflow_id ?? "", el("div", { class: "muted" }, e.node_id ?? "")),
     el("td", {}, badge(e.status)),
-    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
+    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? [waited(e.created_at), deadline(e)] : time(e.resolution?.resolved_at)),
     el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
   const name = responder();
   // Empty states say what would show up here, and how to get there
   const empty = {
-    open: "Nothing is waiting. When a run needs a person (a human node's question, a failed node to decide on, " +
+    open: "Nothing is waiting. When a run needs a person (a human step's question, a failed step to decide on, " +
       "or a tool call to approve), it shows up here.",
-    mine: name ? "You have nothing claimed. Claim an open escalation to answer it." : null,
+    mine: name ? "You have nothing claimed. Claim an open request to answer it." : null,
     unassigned: "Nothing is waiting without someone on it.",
     resolved: "Nothing resolved yet.",
   }[filter] ?? "Nothing here.";
   show(
     pageHead("Inbox", ["Runs waiting for a person, finished runs, workflows with new recommendations from their analytics, and lessons to review.",
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
-    name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
+    name ? null : el("p", { class: "notice warning" }, "To claim and answer requests, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     el("div", { class: "toolbar" }, tabs, severities),
     finished,
     recommended,
     proposed,
-    finished || recommended || proposed ? el("h3", {}, "Escalations") : null,
+    finished || recommended || proposed ? el("h3", {}, "Requests") : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1.5, 0.5, 1], 3),
         el("thead", {}, el("tr", {},
-          el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
+          el("th", {}, "Request"), el("th", {}, "Severity"), el("th", {}, "Workflow / step"),
           el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
           el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
         el("tbody", {}, rows)))
-      : el("p", { class: "empty" }, data.escalations.length ? `Nothing here with ${severity} severity.` : empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
+      : el("p", { class: "empty" }, data.escalations.length ? `Nothing here with ${severity} severity.` : empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim requests."]));
 }
 
 // The Studio's one form for JSON: of a workflow's input, a run's and its nodes' inputs and outputs, and
@@ -3517,11 +3740,13 @@ function schemaForm(schema, state, readKey = null) {
     const options = reading ? null : choices(s);
     const itemKey = t === "array" && !choices(s.items) ? keyOf(s.items) : undefined;
     const [note, say] = fieldNote();
+    // Where its value is, as validation errors name it ("a.b"), to show them here
+    const place = reading || depth === 0 ? {} : { "data-field": String(path).split("/").slice(1).join(".") };
     let node; // the field, drawn anew with a pasted value
     const use = async (text) => {
       const allowed = await (t === "array" ? choices(itemKey ? s.items.properties[itemKey] : s.items) : options);
       set(fieldValue(s, text, allowed, itemKey));
-      const next = field(s, get, set, label, required);
+      const next = field(s, get, set, label, required, path, depth);
       node.replaceWith(next);
       next.dispatchEvent(new Event("input", { bubbles: true }));
       next.querySelector("input, select, textarea")?.focus();
@@ -3550,7 +3775,7 @@ function schemaForm(schema, state, readKey = null) {
     // The label names the control beside the buttons; a set of checkboxes has none
     const framed = (control, id = null) => {
       if (id) control.id = id;
-      node = el("div", { class: "field" },
+      node = el("div", { class: "field", ...place },
         el("div", { class: "field-head" },
           el(id ? "label" : "div", id ? { for: id } : {}, label, required ? " *" : "",
             s.description ? el("div", { class: "muted" }, s.description) : null),
@@ -3562,7 +3787,7 @@ function schemaForm(schema, state, readKey = null) {
     const fieldset = (names) => {
       const properties = s.properties || {};
       const value = () => (get() && typeof get() === "object" ? get() : {});
-      node = el("fieldset", { class: "schema-object" },
+      node = el("fieldset", { class: "schema-object", ...place },
         label ? el("legend", { class: "field-head" }, label, actions) : null, note,
         names.map((name) => field(properties[name] ?? {},
           () => value()[name],
@@ -3652,7 +3877,7 @@ function escalationAction(e, message) {
       route();
       return true;
     }
-    fill(message, problems(result));
+    showProblems(message, result, view);
     return false;
   };
 }
@@ -3660,7 +3885,7 @@ function escalationAction(e, message) {
 // An answer that fails the node can't be taken back: ask first
 function confirmAnswer(e, action) {
   return action.outcome !== "fail"
-    || confirm(`${action.label}? This fails the node ${e.node_id}, and the run with it unless the workflow handles the error. It can't be undone.`);
+    || confirm(`${action.label}? This fails the step ${e.node_id}, and the run with it unless the workflow handles the error. It can't be undone.`);
 }
 
 // An escalation's action buttons (the main one first, those that fail the node set apart)
@@ -3677,14 +3902,15 @@ function answerControls(e, act, enabled) {
     for (const [other, draft] of responseDrafts) if (other.startsWith(`${e.escalation_id}:`)) draft.open = false;
     state.open = true;
     responseDrafts.set(key, state);
-    fill(actionArea, el("div", { class: "response-form" },
+    const kept = () => responseDrafts.keep(); // the form changes the state's value
+    fill(actionArea, el("div", { class: "response-form", oninput: kept, onchange: kept, onclick: kept },
       el("h4", {}, action.label),
       action.description ? el("p", { class: "muted" }, action.description) : null,
       state.prefilled.length ? el("p", { class: "muted small" }, `Filled in from the context: ${state.prefilled.join(", ")}`) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
         el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => { if (confirmAnswer(e, action)) act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }); } }, icon("send"), `Submit: ${action.label}`),
-        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
+        el("button", { onclick: () => { state.open = false; responseDrafts.keep(); fill(actionArea); } }, icon("close"), "Cancel"))));
   };
   const main = e.actions.find((action) => action.outcome !== "fail");
   const ordered = [...e.actions].sort((a, b) => (a.outcome === "fail") - (b.outcome === "fail"));
@@ -3727,7 +3953,7 @@ function callApproval(call) {
 function questionCard(e, message, title, ended) {
   const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
   const heldByOther = e.status === "claimed" && e.claimed_by !== responder();
-  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther);
+  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther && Boolean(responder()));
   return el("section", { class: "answer" },
     title,
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
@@ -3736,6 +3962,7 @@ function questionCard(e, message, title, ended) {
     approvedCalls(e),
     active
       ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+        responder() ? null : nameForm(),
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
       : ended,
     message);
@@ -3766,22 +3993,23 @@ function renderEscalation(e) {
               ? valueView(e.resolution.response, `resolution:${e.escalation_id}`,
                 e.actions.find((action) => action.id === e.resolution.action)?.response_schema)
               : null]
-          : el("p", { class: "muted" }, `This escalation was ${e.status}.`))),
+          : el("p", { class: "muted" }, `This request was ${window.studioLib.word(e.status)}.`)),
+        active ? null : nextRequest(e)),
       el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "About this escalation" },
         el("dl", { class: "panel-facts" }, [
           ["Status", badge(e.status)],
           ["Severity", badge(`severity-${e.severity}`, e.severity)],
           active ? ["Waiting", waited(e.created_at)] : null,
-          ["Kind", e.kind.replace("_", " ")],
+          ["Kind", window.studioLib.requestKind(e.kind)],
           ["Workflow", e.workflow_file
             ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
-          ["Node", e.node_id],
+          ["Step", e.node_id],
           ["Run", run
-            ? [el("a", { class: "mono", href: `#/runs/${encodeURIComponent(e.run_id)}`, title: e.run_id }, e.run_id.slice(0, 8)), " ", badge(run.status)]
+            ? [el("a", { class: "mono", href: `#/runs/${encodeURIComponent(e.run_id)}`, title: e.run_id }, e.run_id.slice(0, 8)), " ", badge(window.studioLib.shownStatus(run))]
             : e.run_id, "wide"],
           ["Created", time(e.created_at), "wide"],
           active ? null : ["Resolved", time(e.resolution?.resolved_at), "wide"],
-          active && e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`, "wide"] : null,
+          active && e.timeout_at ? ["Times out", [`${time(e.timeout_at)} (then: ${e.on_timeout})`, deadline(e)], "wide"] : null,
           ["Claimed by", e.claimed_by, "wide"],
         ].filter((fact) => fact?.[1]).map(([term, value, wide]) => el("div", { class: wide || "" }, el("dt", {}, term), el("dd", {}, value)))),
         claim))),
@@ -3812,7 +4040,7 @@ function runActions(run) {
     ? el("button", {
       onclick: async () => {
         if (needName(message)) return;
-        if (!confirm(`Cancel this run? It stops at its next node${waiting.length ? " and its open escalations are cancelled" : ""}.`)) return;
+        if (!confirm(`Cancel this run? It stops at its next step${waiting.length ? " and its open requests are cancelled" : ""}.`)) return;
         const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/cancel`, { responder: responder() });
         if (response.ok) route(); else fill(message, problems(body));
       },
@@ -3822,11 +4050,11 @@ function runActions(run) {
   const resume = run.resumable
     ? [el("button", {
       class: "primary",
-      title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
+      title: "Start a new run that goes on where this one ended: its finished steps don't run again",
       onclick: (event) => resumeRun(run, {}, event.currentTarget, message),
     }, icon("play"), "Resume"),
     el("button", {
-      title: "Choose an earlier node or a changed version of the workflow; see first which nodes run again",
+      title: "Choose an earlier step or a changed version of the workflow; see first which steps run again",
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
     }, icon("play"), "Resume from…")]
     : null;
@@ -3882,7 +4110,7 @@ async function resumeVersions(run, target) {
     const message = el("div", {});
     fill(preview,
       el("table", {},
-        el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "On resume"), el("th", {}, "Why"))),
+        el("thead", {}, el("tr", {}, el("th", {}, "Step"), el("th", {}, "On resume"), el("th", {}, "Why"))),
         el("tbody", {}, resumeRows(plan.nodes, 0))),
       plan.warnings.map((warning) => el("p", {}, warning)),
       el("button", { class: "primary", onclick: (event) => resumeRun(run, options, event.currentTarget, message) },
@@ -4027,6 +4255,7 @@ function chatPanel(run, chat, open) {
       : null;
     composer = el("div", { class: "composer" },
       approvedCalls(open),
+      responder() ? null : nameForm(),
       heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
       send ? box : null,
       el("div", { class: "create-actions" },
@@ -4114,7 +4343,7 @@ function buildPanel(run) {
     el("h3", {}, "Your workflow"),
     el("p", {}, el("strong", {}, definition.workflow_name || definition.workflow_id), " ",
       validity(build.validation?.is_valid, build.validation?.errors?.length || 0),
-      ` · ${(definition.nodes || []).length} nodes · built in `, buildRun),
+      ` · ${(definition.nodes || []).length} steps · built in `, buildRun),
     build.validation?.warnings?.length
       ? el("ul", { class: "warnings" }, build.validation.warnings.map((w) => el("li", {}, w))) : null,
     drawing,
@@ -4128,6 +4357,20 @@ function buildPanel(run) {
 
 // Shows the page for the current hash and keeps it up to date: refetches its
 // data at the page's interval and redraws only when the data changed.
+// The browser's title: status first, if the page has one, else its heading's text
+function nameThePage(title) {
+  const heading = view.querySelector("h1")?.cloneNode(true);
+  for (const extra of heading?.querySelectorAll(".badge, .status, button:not(.link)") ?? []) extra.remove();
+  setTitle(title ?? heading?.textContent.trim().replace(/\s+/g, " "));
+}
+const runName = (run) => run.workflow_name || run.workflow_id;
+const runNews = { one: "run", name: runName, state: (run) => window.studioLib.word(window.studioLib.shownStatus(run)) };
+
+document.getElementById("skip").addEventListener("click", () => {
+  focusTitle(view);
+  if (!view.contains(document.activeElement)) view.focus();
+});
+
 async function route() {
   const current = ++generation;
   clearTimeout(timer);
@@ -4145,7 +4388,7 @@ async function route() {
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
-    : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
+    : hash.startsWith("/schemas") ? "schemas" : hash.startsWith("/settings") ? "settings"
     : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   const help = document.getElementById("help");
@@ -4193,7 +4436,11 @@ async function route() {
     page = {
       url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
       render: renderEscalation,
-      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) ? RUN_REFRESH_MS : null),
+      title: (e) => `${e.title} · Inbox`,
+      news: (old, e) => (old.status === e.status ? null : `Request ${window.studioLib.word(e.status)}`),
+      // After the answer too, until its run has ended
+      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) || ACTIVE_RUN_STATUSES.includes(e.run?.status)
+        ? RUN_REFRESH_MS : null),
     };
   } else if (hash.startsWith("/inbox")) {
     const params = new URLSearchParams(hash.split("?")[1] || "");
@@ -4206,6 +4453,9 @@ async function route() {
       load: async (url) => ({ ...await fetchJson(url), finished: filter === "open" ? await finishedRuns() : [] }),
       events: "api/events",
       render: (data) => renderInbox(data, filter, severity),
+      title: (data) => (data.open_count ? `Inbox (${data.open_count})` : "Inbox"),
+      news: (old, data) => whatChanged(old.escalations, data.escalations, "escalation_id",
+        { one: "request", name: (e) => e.title, state: (e) => window.studioLib.word(e.status) }),
       interval: () => listRefreshMs(),
     };
   } else if (scheduleMatch) {
@@ -4215,8 +4465,9 @@ async function route() {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
-  } else if (hash === "/settings") {
-    page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
+  } else if (hash === "/settings" || hash === "/settings/project") {
+    const project = hash === "/settings/project";
+    page = { url: "api/settings", render: (data) => renderSettings(data, project), interval: () => null }; // a form: rendered once
   } else if (hash === "/create/templates") {
     page = { url: "api/workflows", render: renderTemplates, interval: () => null };
   } else if (hash === "/create/json") {
@@ -4238,23 +4489,47 @@ async function route() {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       events: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
       render: renderRun,
+      title: (run) => `${window.studioLib.headline(run).title} · ${runName(run)}`,
+      news: (old, run) => {
+        const [was, now] = [old, run].map((r) => window.studioLib.headline(r).title);
+        return was === now ? null : `Run: ${now}`;
+      },
       interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
         ? RUN_REFRESH_MS : null),
     };
+  } else if (!/^\/(\?|$)/.test(hash)) {
+    page = { url: hash, load: async () => null, interval: () => null,
+      render: () => show(pageHead("Page not found"),
+        el("p", {}, "There is no page at ", el("code", {}, `#${hash}`), ". The link may be mistyped or from another version."),
+        el("p", {}, "Go to ", el("a", { href: "#/" }, "Runs"), ", ", el("a", { href: "#/workflows" }, "Workflows"), " or the ",
+          el("a", { href: "#/inbox" }, "Inbox"), ".")) };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
-    const query = new URLSearchParams({ route: "true" });
-    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
-    if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
+    const query = new URLSearchParams({ route: "true", overview: "true" });
+    const statuses = window.studioLib.STATUS_GROUPS[params.get("status")];
+    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id"));
+    if (statuses) query.set("status", statuses.join(","));
+    if (params.get("hide_dry") === "1") query.set("dry_runs", "false");
+    if (params.get("q")) query.set("search", params.get("q"));
+    // Whole hours, so that the address stays the same between refreshes
+    if (Number(params.get("days"))) query.set("since", new Date(Math.floor(Date.now() / 3600e3 - params.get("days") * 24) * 3600e3).toISOString());
+    query.set("limit", Math.max(pageSize(), Number(params.get("show")) || 0));
     page = {
       url: `api/runs?${query}`,
       events: "api/events",
       render: (data) => renderList(data, params),
+      news: (old, data) => whatChanged(old.runs, data.runs, "run_id", runNews),
       interval: () => listRefreshMs(),
     };
   }
 
+  // A filter or tab of the same page keeps the focus; a new page starts at its title
+  const path = hash.split("?")[0];
+  const samePage = shownPath === path;
+  const firstPage = shownPath === null;
+  shownPath = path;
   let shown = null; // the fingerprint of the data on screen
+  let before = null; // that data
   const refresh = async () => {
     clearTimeout(timer);
     if (current !== generation || document.hidden) return; // resumed on visibilitychange
@@ -4265,9 +4540,16 @@ async function route() {
       help.href = helpFor(hash, data);
       const text = window.studioLib.fingerprint(data);
       if (text !== shown) {
+        const restore = keepFocus(view);
         await page.render(data);
         showSelection();
+        watchTables(view);
+        if (shown !== null || samePage) restore();
+        else if (!firstPage && (document.activeElement === document.body || document.activeElement.closest("header"))) focusTitle(view);
+        if (shown !== null) announce(page.news?.(before, data));
+        nameThePage(page.title?.(data));
         shown = text;
+        before = data;
       }
       interval = page.interval(data);
       setLive(interval === null ? null : "on");
@@ -4278,7 +4560,10 @@ async function route() {
         const home = document.querySelector(`header a[data-section="${section}"]`);
         show(crumbs([home ? home.getAttribute("href") : "#/",
           home ? home.getAttribute("aria-label") ?? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
-        el("p", { class: "error" }, error.message));
+        pageHead("This page can't be shown"),
+        el("p", { class: "error" }, error.message),
+        error.status === 404 ? el("p", {}, "It may have been deleted, or be in another store or project than this Studio's.") : null);
+        nameThePage();
         return;
       }
       interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
@@ -4311,18 +4596,27 @@ function closeStream() {
   streaming = false;
 }
 
-window.addEventListener("hashchange", () => {
+let staying = false; // the address goes back to the page that wasn't left
+window.addEventListener("hashchange", (event) => {
+  if (staying) { staying = false; return; }
+  if (unsavedSettings() && !confirm("Leave without saving the project's settings?")) {
+    staying = true;
+    location.hash = new URL(event.oldURL).hash;
+    return;
+  }
+  unsavedSettings = () => false;
   window.scrollTo(0, 0); // a new page starts at its top (refreshes and redraws keep the position)
   route();
 });
-// The header's More menu closes on a click elsewhere or Escape
+// The menus close on a click elsewhere or Escape
 document.addEventListener("click", (event) => {
-  const more = document.querySelector("nav details.more");
-  if (more?.open && !more.contains(event.target)) more.open = false;
+  for (const menu of document.querySelectorAll("nav details.more[open], details.menu[open]")) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
 });
 document.addEventListener("keydown", (event) => {
-  const more = document.querySelector("nav details.more");
-  if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
+  const menu = document.querySelector("nav details.more[open], details.menu[open]");
+  if (event.key === "Escape" && menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
 setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); }, 15000); // hidden: only to notify
 setInterval(tickElapsed, 1000);

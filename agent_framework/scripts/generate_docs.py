@@ -16,6 +16,8 @@ Generators:
 - ``toc``: the file's own ``##`` and ``###`` headings.
 - ``docs-index``: every documentation file with its title and first sentence.
 - ``cli-options``, ``cli-commands``: the ``agent-framework`` parser (:func:`agent_framework.cli.build_parser`).
+- ``studio-settings``: the fields of
+  :class:`agent_framework.application.project_settings.StudioSettings`, from their metadata.
 - ``mcp-tools``: the tools of :func:`agent_framework.mcp_server.build_server`.
 - ``basic-tools``: the tools of :func:`agent_framework.basic_tools_server.build_server`.
 - ``schema-enums``: execution strategies and node types of ``schemas/common/enums.json``.
@@ -33,6 +35,7 @@ import asyncio
 import json
 import re
 import sys
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -207,6 +210,24 @@ def cli_commands(path: Path, root: Path) -> str:
     return "\n".join(rows)
 
 
+def studio_settings(path: Path, root: Path) -> str:
+    """Each project setting with its meaning, default and command-line flag."""
+    from agent_framework.application.project_settings import StudioSettings
+
+    flags = {a.dest: f"`{a.option_strings[-1]}`" for a in _cli_common()._actions}
+    rows = ["| Setting | Meaning | Default | Flag |", "|---|---|---|---|"]
+    for f in fields(StudioSettings):
+        default = f.metadata.get("default_text")
+        if default is None:
+            if f.default_factory is list:
+                default = "none"
+            else:
+                default = "not set" if f.default is None else f"`{f.default}`"
+        flag = f.metadata.get("flag") or flags.get(f.name, "none")
+        rows.append(f"| `{f.name}` | {_cell(f.metadata.get('help'))} | {default} | {flag} |")
+    return "\n".join(rows)
+
+
 def mcp_tools(path: Path, root: Path) -> str:
     from agent_framework.mcp_server import build_server
 
@@ -223,11 +244,13 @@ def basic_tools(path: Path, root: Path) -> str:
 def _tool_table(server: Any) -> str:
     """An MCP server's tools with their parameters and the first paragraph of their docstring."""
     tools = asyncio.run(server.list_tools())
-    rows = ["| Tool | Does |", "|---|---|"]
+    rows = ["| Tool | Kind | Does |", "|---|---|---|"]
     for tool in tools:
+        hints = tool.annotations
+        kind = "reads" if hints.read_only_hint else "acts" if hints.destructive_hint else "adds"
         params = ", ".join(tool.input_schema.get("properties", {}))
         first = re.split(r"\n\s*\n", tool.description or "")[0].replace("``", "`")
-        rows.append(f"| `{tool.name}({params})` | {_cell(first)} |")
+        rows.append(f"| `{tool.name}({params})` | {kind} | {_cell(first)} |")
     return "\n".join(rows)
 
 
@@ -327,6 +350,7 @@ GENERATORS: Dict[str, Callable[[Path, Path], str]] = {
     "docs-index": docs_index,
     "cli-options": cli_options,
     "cli-commands": cli_commands,
+    "studio-settings": studio_settings,
     "mcp-tools": mcp_tools,
     "basic-tools": basic_tools,
     "schema-enums": schema_enums,

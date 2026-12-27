@@ -43,12 +43,44 @@
     running: ["queued", "running"],
     waiting: ["suspended"],
     failed: ["failed", "abandoned"],
+    rejected: ["rejected"],
     succeeded: ["succeeded"],
     cancelled: ["cancelled"],
   };
 
   function statusGroup(status) {
     return Object.keys(STATUS_GROUPS).find((group) => STATUS_GROUPS[group].includes(status)) || null;
+  }
+
+  // A run's (or node execution's) status as it is shown: a person's rejection is stored as a
+  // failure, but nothing broke
+  function shownStatus(run) {
+    return run.status === "failed" && (run.rejected || run.error_cause === "RejectedError") ? "rejected" : run.status;
+  }
+
+  // The words people see for stored values (docs/guide/studio.md): a run that waits is "waiting"
+  // everywhere, what it asks is a request
+  const WORDS = { suspended: "waiting", not_run: "not run", expired: "timed out" };
+  const REQUEST_KINDS = { human_task: "question", node_failure: "failed step", tool_approval: "tool call to approve" };
+  const word = (status) => WORDS[status] ?? status;
+  const requestKind = (kind) => REQUEST_KINDS[kind] ?? String(kind ?? "").replace(/_/g, " ");
+
+  // What tells a request from others of the same step: the values of its context, one line
+  function requestLine(request, length = 140) {
+    const values = (value) => (value === null || value === undefined || typeof value === "boolean" ? []
+      : typeof value === "object" ? Object.values(value).flatMap(values) : [String(value).replace(/\s+/g, " ").trim()]);
+    const line = values(request.context).filter(Boolean).slice(0, 4).join(" · ");
+    return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+  }
+
+  // When a waiting request decides itself within a day: { text, urgent }, else null
+  function requestDeadline(request, now = Date.now()) {
+    if (!request.timeout_at) return null;
+    const left = new Date(request.timeout_at).getTime() - now;
+    if (left > DAY) return null;
+    const time = left < MINUTE ? "in less than a minute" : left < HOUR ? `in ${Math.floor(left / MINUTE)} min` : `in ${Math.floor(left / HOUR)} h`;
+    const action = (request.actions || []).find((a) => a.id === request.on_timeout);
+    return { text: `times out ${time}${request.on_timeout ? `: ${action?.label ?? request.on_timeout}` : ""}`, urgent: left < HOUR };
   }
 
   function isDryRun(run) {
@@ -60,18 +92,21 @@
     const tags = run.tags || [];
     if (tags.includes("dry-run")) return tags.includes("draft") ? "dry run · draft" : "dry run";
     if (tags.includes("scheduled")) return "scheduled";
+    if (tags.includes("mcp")) return "MCP client";
     return "manual";
   }
 
   // Runs of a status group ("all": every run), without dry runs if hideDry
   function filterRuns(runs, group = "all", hideDry = false) {
-    return runs.filter((run) => (!hideDry || !isDryRun(run)) && (group === "all" || statusGroup(run.status) === group));
+    return runs.filter((run) => (!hideDry || !isDryRun(run)) && (group === "all" || statusGroup(shownStatus(run)) === group));
   }
 
-  // How many runs each chip shows: {all, running, waiting, failed, succeeded, cancelled}
-  function statusCounts(runs) {
-    const counts = { all: runs.length };
-    for (const group of Object.keys(STATUS_GROUPS)) counts[group] = filterRuns(runs, group).length;
+  // How many runs each chip stands for, from the server's counts by status: {all, running, ...}
+  function statusCounts(byStatus) {
+    const counts = { all: byStatus.all };
+    for (const [group, statuses] of Object.entries(STATUS_GROUPS)) {
+      counts[group] = statuses.reduce((sum, status) => sum + byStatus[status], 0);
+    }
     return counts;
   }
 
@@ -89,23 +124,6 @@
     if (!values.length) return null;
     const sorted = [...values].sort((a, b) => a - b);
     return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
-  }
-
-  // The run list's overview of the last 24 hours, dry runs left out: how many runs started,
-  // the share of finished ones (succeeded or failed) that succeeded, the p95 duration of
-  // finished ones, and how many runs wait for a person (any age)
-  function overview(runs, now = Date.now()) {
-    const real = runs.filter((run) => !isDryRun(run));
-    const recent = real.filter((run) => run.started_at && now - new Date(run.started_at).getTime() < DAY);
-    const finished = recent.filter((run) => ["succeeded", "failed"].includes(run.status));
-    const succeeded = finished.filter((run) => run.status === "succeeded").length;
-    const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
-    return {
-      runs: recent.length,
-      success_rate: finished.length ? succeeded / finished.length : null,
-      p95_ms: percentile(durations, 95),
-      waiting: real.filter((run) => run.status === "suspended").length,
-    };
   }
 
   // Node executions as a tree, each under the container that ran it (in start order): a
@@ -253,6 +271,33 @@
     return line.length > 240 ? `${line.slice(0, 239)}…` : line;
   }
 
+  // A validation error of a value by its schema ("At 'root': 'message' is a required property
+  // (schema path: required)"), for whoever fills in the form: { field: "a.b", text, original }.
+  // The message itself stays as it is: models and analytics read its form. null: another error
+  function fieldError(message) {
+    const match = /At '([^']*)': ([\s\S]*) \(schema path: ([^)]*)\)/.exec(message);
+    if (!match) return null;
+    const [, at, detail, schemaPath] = match;
+    const parts = at === "root" ? [] : at.split(".");
+    const rule = schemaPath.split(".").pop();
+    const missing = /^'(.+)' is a required property$/.exec(detail);
+    if (missing) parts.push(missing[1]);
+    const name = (parts.filter((part) => !/^\d+$/.test(part)).pop() || "input").replace(/_/g, " ");
+    const limit = /(-?[\d.]+)$/.exec(detail)?.[1];
+    const types = { string: "a text", number: "a number", integer: "a whole number", boolean: "yes or no", array: "a list", object: "a group of fields", null: "nothing" };
+    const wanted = [...detail.matchAll(/'(\w+)'/g)].map((m) => types[m[1]]).filter(Boolean);
+    const options = /is not one of (\[.*\])$/s.exec(detail)?.[1];
+    const text = missing ? `Enter ${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}.`
+      : rule === "type" && wanted.length ? `This has to be ${wanted.slice(-1)[0]}.`
+      : rule === "minLength" || rule === "minItems" ? (/^('{2}|"{2}|\[\])/.test(detail) ? "This can't be empty." : "This is too short.")
+      : rule === "maxLength" || rule === "maxItems" ? "This is too long."
+      : rule === "minimum" && limit ? `This has to be at least ${limit}.`
+      : rule === "maximum" && limit ? `This can be at most ${limit}.`
+      : rule === "enum" && options ? `Choose one of: ${options.slice(1, -1).replace(/'/g, "")}.`
+      : null;
+    return { field: parts.join("."), text: text ?? detail, original: message };
+  }
+
   // The cause of a run's error: its failed node's own error, if that is what ended the run
   function runErrorCause(run) {
     const own = failedNode(run)?.error;
@@ -263,9 +308,15 @@
   function headline(run) {
     const titles = { succeeded: "Succeeded", running: "Running", queued: "Queued", suspended: "Waiting for a person",
       cancelled: "Cancelled", abandoned: "Abandoned" };
+    if (shownStatus(run) === "rejected") {
+      const node = failedNode(run);
+      const person = (run.escalations || []).filter((e) => e.resolution?.outcome === "fail").pop()?.resolution?.responder;
+      const lead = person ? `Rejected by ${person}` : "Rejected";
+      return { tone: "rejected", lead, title: lead, node_id: node ? node.node_id : null };
+    }
     if (run.status === "failed") {
       const node = failedNode(run);
-      return { tone: "failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
+      return { tone: "failed", lead: "Failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
     }
     return { tone: run.status, title: titles[run.status] || run.status, node_id: null };
   }
@@ -280,7 +331,7 @@
   // them finished (succeeded or failed), the share that succeeded and their p95 duration
   function workflowStats(runs) {
     const real = runs.filter((run) => !isDryRun(run));
-    const finished = real.filter((run) => ["succeeded", "failed"].includes(run.status));
+    const finished = real.filter((run) => ["succeeded", "failed"].includes(shownStatus(run)));
     const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
     return {
       last: real[0] || null,
@@ -515,7 +566,7 @@
 
   // How a node runs the nodes inside it (count of them), in words
   function insideNote(type, count) {
-    if (type === "loop") return `repeats ${count} node${count === 1 ? "" : "s"}`;
+    if (type === "loop") return `repeats ${count} step${count === 1 ? "" : "s"}`;
     if (type === "group") return `runs all ${count}`;
     if (type === "conditional" || type === "switch") return count > 1 ? `one of ${count}` : "if needed";
     return "has a fallback";
@@ -561,6 +612,36 @@
     return { oneByOne, stages: stages.length, widest: Math.max(0, ...stages.map((ids) => ids.length)), items };
   }
 
+  // The steps that node_id can wait for: not those it waits for already, nor those that wait for it
+  function possibleDependencies(nodes, nodeId) {
+    const waits = (node) => (Array.isArray(node?.dependencies) ? node.dependencies : []);
+    const later = new Set([nodeId]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const node of nodes) {
+        if (!later.has(node.node_id) && waits(node).some((id) => later.has(id))) grew = Boolean(later.add(node.node_id));
+      }
+    }
+    const chosen = waits(nodes.find((node) => node.node_id === nodeId));
+    return nodes.map((node) => node.node_id).filter((id) => id && !later.has(id) && !chosen.includes(id));
+  }
+
+  // A cron expression as the choices of the schedule form: { every: hour | day | weekdays | week |
+  // custom, time: "HH:MM", day: "0"–"6" (Sunday first) }, and back
+  function scheduleChoice(expression) {
+    const [, minute, hour, dow] = /^(\d{1,2}) (\*|\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(String(expression ?? "").trim().replace(/\s+/g, " ")) ?? [];
+    const custom = { every: "custom", time: "09:00", day: "1" };
+    if (minute === undefined || Number(minute) > 59 || Number(hour) > 23) return custom;
+    const time = `${(hour === "*" ? "00" : hour).padStart(2, "0")}:${minute.padStart(2, "0")}`;
+    if (hour === "*") return dow === "*" ? { ...custom, every: "hour", time } : custom;
+    return { every: dow === "*" ? "day" : dow === "1-5" ? "weekdays" : "week", time, day: /^\d$/.test(dow) ? String(dow % 7) : "1" };
+  }
+  function cronOf({ every, time, day }) {
+    const [hour, minute] = String(time || "09:00").split(":").map(Number);
+    const at = `${minute} ${hour} * *`;
+    return { hour: `${minute} * * * *`, day: `${at} *`, weekdays: `${at} 1-5`, week: `${at} ${day}` }[every];
+  }
+
   // The nodes reached from one along key ("before" or "after"), directly or through others
   function planReach(items, item, key, found = new Set()) {
     for (const id of item[key]) {
@@ -574,8 +655,8 @@
   const STEP_TYPES = { task: "task", workflow: "runs an existing workflow", condition: "yes or no", switch: "one of several ways", approval: "a person decides", input: "a person does it", for_each: "for each item", merge: "puts results together", pick_best: "takes the best" };
   const stepType = (type) => STEP_TYPES[type] || type;
 
-  const api = { stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
-    nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
+  const api = { shownStatus, word, requestKind, requestLine, requestDeadline, possibleDependencies, scheduleChoice, cronOf, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
+    nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, fieldError, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

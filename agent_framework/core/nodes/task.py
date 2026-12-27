@@ -349,6 +349,13 @@ class TaskNodes(NodeBase):
 
         return True
 
+    def _registry_is_no_help(self, requirements: Dict[str, Any]) -> bool:
+        """Whether the model registry is empty, and there is a model without it. A registry
+        with models but none that fits is different: then the requirements are a constraint."""
+        registry = self._model_registry
+        fallback = requirements.get("suggested_model") or self._default_model
+        return bool(fallback) and registry is not None and registry.count_models() == 0
+
     def _select_best_model(self, requirements: Dict[str, Any], node_id: str) -> Optional[str]:
         """Select the best model based on requirements with fallback logic.
 
@@ -668,7 +675,7 @@ class TaskNodes(NodeBase):
             metadata=metadata_dict,
         )
 
-    def _prepare_task_node(self, node: Dict[str, Any]) -> Tuple[Any, ...]:
+    def _prepare_task_node(self, node: Dict[str, Any]) -> Tuple[Any, ...]:  # noqa: C901
         """A task node's agent config, model requirements, resolved config, input,
         LLM parameters, tokens left and configured ``max_tokens`` (blocking)."""
         node_id = node.get("node_id", "unknown")
@@ -736,7 +743,11 @@ class TaskNodes(NodeBase):
                 f"Node {node_id}: Using selected model {model_reqs['selected_model']} "
                 "(explicit, recommended or templated); skipping registry selection"
             )
-        elif model_reqs and self._model_registry:
+        elif (
+            (model_reqs or not self._default_model)  # one that asks for nothing takes the default
+            and self._model_registry
+            and not self._registry_is_no_help(model_reqs)
+        ):
             # Select the best model based on requirements with fallback logic
             selected_model = self._select_best_model(model_reqs, node_id)
 
@@ -760,7 +771,7 @@ class TaskNodes(NodeBase):
                 f"Selected model: {selected_model}"
             )
         elif model_reqs.get("suggested_model"):
-            # No registry: use the suggested model (node's, else global) as is
+            # No registry, or an empty one: use the suggested model (node's, else global) as is
             model_reqs["selected_model"] = model_reqs["suggested_model"]
             logger.info(
                 f"Node {node_id}: Using suggested model {model_reqs['selected_model']}; "

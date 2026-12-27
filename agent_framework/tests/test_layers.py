@@ -12,7 +12,8 @@ import pytest
 PACKAGE = Path(__file__).parents[1]
 #: Modules of the package that a layer may import, besides itself
 ALLOWED = {
-    "core": {"dry_run"},  # the placeholder model client, which imports nothing of the package
+    # the placeholder model client, which imports nothing of the package, and a constant
+    "core": {"dry_run", "__version__"},
     "runtime": {"core"},
 }
 

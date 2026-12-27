@@ -5,7 +5,7 @@ client method. Its arguments come from the method's signature: parameters
 without a default (and those in ``Command.positional``) become positional
 arguments (``responder`` is always the ``--responder`` option), the others ``--options`` typed by their annotation
 (``bool`` a flag, ``int``/``float`` a number, ``List[str]`` repeatable). The
-help text is the method's docstring, an argument's help text its entry in :data:`PARAM_HELP`. Document parameters (:data:`JSON_PARAMS`)
+help texts are in :mod:`agent_framework.interfaces.command_help`. Document parameters (:data:`JSON_PARAMS`)
 take a file path, ``-`` for stdin, or JSON text.
 
 A command with ``call`` (``analytics``) runs that function on the client instead:
@@ -19,10 +19,12 @@ print the error on stderr and exit with :data:`EXIT_CODES` of the error type.
 import argparse
 import inspect
 import json
+import shlex
 import sys
 import time
 import typing
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import (
     Any,
@@ -46,8 +48,10 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
-from agent_framework.application.models import Run, WorkflowExport, dump
-from agent_framework.interfaces.client import Client
+from agent_framework.application.models import Run, RunAccepted, WorkflowExport, dump
+from agent_framework.application.runs import start_definition
+from agent_framework.interfaces.client import Client, LocalClient
+from agent_framework.interfaces.command_help import COMMAND_HELP, GROUP_HELP, PARAM_HELP
 
 #: Exit code per error type (the first match in the error's MRO); 1 otherwise.
 EXIT_CODES: Dict[Type[ApplicationError], int] = {
@@ -59,29 +63,24 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
     Invalid: 6,
 }
 
+#: Exit codes of a started run that waits for a person, and after Ctrl-C
+EXIT_SUSPENDED, EXIT_INTERRUPTED = 7, 130
+#: How long Ctrl-C waits for the run to stop
+CANCEL_WAIT_SECONDS = 5.0
+
 #: Parameters that hold a JSON document (a file path, ``-`` for stdin, or JSON text).
 JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml", "calls"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
-#: Help text of each command argument, by parameter name (one table for every command).
-PARAM_HELP = {
-    "xml": "a BPMN 2.0 file, - for stdin",
-    "calls": 'JSON or a file: {"<call activity ID>": "<workflow file>"}, null to leave the call '
-    "out; default: the offered workflow whose workflow_id the file calls",
-    "clarify": "ask for what the file leaves open first (a conversation on the Studio's run page)",
-    "leave_out": "build without the elements that can't be converted",
-    "workflow_id": "the workflow's id (where optional, left out means every workflow)",
-    "node": "one node of the workflow: segments and top errors (needs workflow_id)",
-    "last": "runs for the history, node analysis and recommendations: a number or all",
-    "from_node": "an earlier node to resume from (one of the resume plan's from_nodes)",
-    "nodes": 'JSON or a file: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
-    "the same output schema",
-    "overwrite": "change the prompt if there is another one at that path",
-    "mode": "stored (the file as saved), self_contained (schema and prompt files inlined), bpmn "
-    "(a diagram with the self-contained definition in it) or bpmn_diagram (only the diagram)",
-}
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
 ACTIVE = ("queued", "running")
+
+
+#: How the names of the methods that only read start
+READS = (
+    *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
+    *("run_events", "events", "logs", "improvement_evidence", "browse"),
+)
 
 
 @dataclass(frozen=True)
@@ -96,7 +95,17 @@ class Command:
     text: Tuple[str, ...] = ()  # document parameters passed as text, verbatim
     positional: Tuple[str, ...] = ()  # optional parameters taken as positional arguments
     # instead of the method: call(client, **arguments) -> (result printed as JSON, exit code)
-    call: Optional[Callable[..., Tuple[Any, int]]] = None
+    # (of one that starts a run: -> RunAccepted)
+    call: Optional[Callable[..., Any]] = None
+
+    @property
+    def name(self) -> str:
+        return f"{self.group} {self.action}" if self.action else self.group
+
+    @property
+    def reads(self) -> bool:
+        """Whether it only reads, so that it creates no project of its own."""
+        return self.call is analytics or self.method.startswith(READS)
 
     @property
     def function(self) -> Callable[..., Any]:
@@ -154,8 +163,35 @@ def analytics(
     return result, int(bool(found) or worse(trends))
 
 
+def run_file(
+    client: Client,
+    file: str,
+    workflow_input: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
+) -> RunAccepted:
+    """Start a run of the workflow file at a path, recorded in the project as every run."""
+    if not isinstance(client, LocalClient):
+        raise BadRequest(
+            "run executes a file of this machine: leave out --server, or save the workflow there "
+            "(workflows save) and use runs start"
+        )
+    path = Path(file)
+    if not path.is_file():
+        raise NotFound(f"no such file: {file}")
+    try:
+        definition = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Invalid(f"{file} is not a JSON file: {e}") from e
+    if not isinstance(definition, dict):
+        raise Invalid(f"{file} is not a workflow definition: it has to be a JSON object")
+    return RunAccepted(
+        run_id=start_definition(client.ctx, definition, workflow_input or {}, dry_run)
+    )
+
+
 _VERB_ONLY = ("action", "response", "idempotency_key")
 COMMANDS: Tuple[Command, ...] = (
+    Command("run", None, "run_file", call=run_file),
     Command("workflows", "list", "list_workflows"),
     Command("workflows", "get", "get_workflow"),
     Command("workflows", "validate", "validate_workflow"),
@@ -167,14 +203,14 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "list", "list_runs"),
     Command("runs", "get", "get_run"),
     Command("runs", "node", "get_node_run"),
-    Command("runs", "start", "start_run"),
+    Command("runs", "start", "start_run", exclude=("started_by",)),
     Command("runs", "resume", "resume_run"),
     Command("runs", "resume-plan", "resume_plan"),
     Command("runs", "cancel", "cancel_run"),
     Command("runs", "events", "run_events"),
     Command("events", None, "events"),
     Command("logs", None, "logs"),
-    Command("build", None, "start_build"),
+    Command("build", None, "start_build", exclude=("started_by",)),
     Command("bpmn", "read", "read_bpmn", text=("xml",)),
     Command("bpmn", "build", "build_bpmn", text=("xml",)),
     Command("escalations", "list", "list_escalations"),
@@ -221,27 +257,32 @@ COMMANDS: Tuple[Command, ...] = (
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )
 #: Commands that start a run: ``--wait`` prints the finished run.
-STARTS = ("start_run", "start_build", "build_bpmn", "resume_run")
+STARTS = ("run_file", "start_run", "start_build", "build_bpmn", "resume_run")
 
 
 def add_commands(
-    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    commands: "argparse._SubParsersAction[Any]",
     common: argparse.ArgumentParser,
 ) -> None:
     """Add every command of :data:`COMMANDS` to ``commands``; ``common`` is their parent
     parser (the client options: ``--server``, ``--store``, ``--settings``, ...)."""
     groups: Dict[str, Any] = {}
     for command in COMMANDS:
-        doc = inspect.getdoc(command.function) or ""
-        summary = " ".join(doc.split("\n\n")[0].split()).replace("``", "")
+        summary = COMMAND_HELP[command.name]
         if command.action is None:
-            parser = commands.add_parser(command.group, help=summary, parents=[common])
+            parser = commands.add_parser(
+                command.group, help=summary, description=summary, parents=[common]
+            )
         else:
             if command.group not in groups:
-                group = commands.add_parser(command.group, help=f"{command.group.capitalize()}")
+                group = commands.add_parser(
+                    command.group,
+                    help=GROUP_HELP[command.group],
+                    description=GROUP_HELP[command.group],
+                )
                 groups[command.group] = group.add_subparsers(dest="action", required=True)
             parser = groups[command.group].add_parser(
-                command.action, help=summary, parents=[common]
+                command.action, help=summary, description=summary, parents=[common]
             )
         _add_arguments(parser, command)
         if command.method in STARTS:
@@ -250,6 +291,12 @@ def add_commands(
                 action="store_true",
                 help="Wait for the run to finish and print it (always so without --server: "
                 "the run lives in this process)",
+            )
+        if command.method in (*STARTS, "get_run"):
+            parser.add_argument(
+                "--output-only",
+                action="store_true",
+                help="Print just the run's output as JSON, for scripts (waits for the run)",
             )
         if command.method == "run_events":
             parser.add_argument(
@@ -268,16 +315,15 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
         kind = _kind(hint)
         if param.name in JSON_PARAMS:
             meta = "JSON" if param.name not in command.text else "FILE"
-            helptext = "a file, - for stdin" + (", or JSON text" if meta == "JSON" else "")
-            kwargs: Dict[str, Any] = {"metavar": meta, "help": helptext}
+            kwargs: Dict[str, Any] = {"metavar": meta}
         elif kind is bool:
             kwargs = {"action": "store_true"}
         elif kind is list:
             kwargs = {"action": "append", "metavar": name.upper()}
         else:
             kwargs = {"type": kind} if kind in (int, float) else {}
-        if param.name in PARAM_HELP:
-            kwargs["help"] = PARAM_HELP[param.name]
+        help_text = PARAM_HELP.get(f"{command.name}.{param.name}") or PARAM_HELP[param.name]
+        kwargs["help"] = help_text.replace("%", "%%")
         required = param.default is inspect.Parameter.empty
         if param.name in command.positional:
             parser.add_argument(param.name, nargs="?", default=param.default, **kwargs)
@@ -324,9 +370,11 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     """Run ``args.client_command`` on ``client``; print the result and exit.
 
     ``local``: the client runs in this process, so a started run is waited for.
-    Exit code 0, :data:`EXIT_CODES` for an error, 1 for a waited run that failed.
+    Exit code 0, :data:`EXIT_CODES` for an error, 1 for a waited run that failed,
+    :data:`EXIT_SUSPENDED` for one that waits for a person, 130 after Ctrl-C.
     """
     command: Command = args.client_command
+    started: Optional[str] = None
     try:
         kwargs = {
             p.name: (
@@ -336,27 +384,187 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             )
             for p in command.params
         }
-        if command.call is not None:
+        if command.call is not None and command.method not in STARTS:
             result, code = command.call(client, **kwargs)
             print(json.dumps(result, indent=2, default=str))
             sys.exit(code)
         if getattr(args, "follow", False):
             _follow(client, kwargs["run_id"], kwargs["after"], args.json)
             return
-        result = getattr(client, command.method)(**command.fixed, **kwargs)
+        method = partial(command.call, client) if command.call else getattr(client, command.method)
+        result = method(**command.fixed, **kwargs)
         for warning in getattr(result, "warnings", []) if command.method in STARTS else []:
             print(f"warning: {warning}", file=sys.stderr)
-        if command.method in STARTS and (local or args.wait):
-            result = _wait(client, result.run_id)
+        if command.method in STARTS and (local or args.wait or args.output_only):
+            started = result.run_id
+            result = _wait(client, started)
+    except KeyboardInterrupt:
+        _interrupted(client, started, local)
     except ApplicationError as e:
         fail(e)
+    if getattr(args, "output_only", False):
+        _print_output(dump(result))
     if isinstance(result, WorkflowExport) and not args.json:
         sys.stdout.write(result.content)  # the file itself, e.g. to redirect into one
         return
     data = dump(result)
-    print(json.dumps(data, indent=2, default=str) if args.json else render(data))
+    text = RENDER.get(command.method, render)
+    print(json.dumps(data, indent=2, default=str) if args.json else text(data))
+    if command.method == "save_settings" and data.get("api_key_withheld"):
+        print(
+            f"{data['settings']['base_url']} doesn't get the API key yet: "
+            "save again with --send-key on the machine the Studio runs on, or restart the Studio",
+            file=sys.stderr,
+        )
+    if code := _problem(command, data):
+        sys.exit(code)
     if command.method in STARTS and data.get("status") == "failed":
         sys.exit(1)
+    if command.method in STARTS and data.get("status") == "suspended":
+        print(_how_to_go_on(data, args, local), file=sys.stderr)
+        sys.exit(EXIT_SUSPENDED)
+
+
+def _problem(command: Command, data: Dict[str, Any]) -> int:
+    """The exit code of a result that reports a problem in a field, 0 for none."""
+    if command.method == "validate_workflow" and not data["valid"]:
+        return EXIT_CODES[Invalid]
+    if command.method == "get_schema" and data.get("error"):
+        return EXIT_CODES[Invalid]
+    if command.method in ("list_tools", "list_mcp_servers") and data.get("error"):
+        return EXIT_CODES[Unavailable]
+    return 0
+
+
+def _output(run: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The payload with the run's output, None if it has none (yet); a build's is the workflow."""
+    build = run.get("build") or {}
+    if build.get("workflow_definition"):
+        return {"data": build["workflow_definition"]}
+    for payload in run.get("payloads") or []:
+        if payload["kind"] == "output" and payload.get("node_id") is None:
+            return dict(payload)
+    return None
+
+
+def _print_output(run: Dict[str, Any]) -> NoReturn:
+    """``--output-only``: just the run's output on stdout, or on stderr why there is none."""
+    output = _output(run)
+    if run.get("status") == "succeeded" and output and not output.get("truncated"):
+        print(json.dumps(output["data"], indent=2, default=str))
+        sys.exit(0)
+    if run.get("status") == "succeeded":
+        error = "its output is too large to be stored whole" if output else "it stored no output"
+    else:
+        error = run.get("error") or "it has no output yet"
+    print(f"run {run['run_id']} is {run.get('status') or 'started'}: {error}", file=sys.stderr)
+    sys.exit(EXIT_SUSPENDED if run.get("status") == "suspended" else 1)
+
+
+def _render_run(run: Dict[str, Any]) -> str:
+    """A run as text: how it went, a line per node, then its output."""
+    if "nodes" not in run:  # started on a server, not waited for
+        return render(run)
+    facts = {
+        "run_id": run["run_id"],
+        "workflow": f"{run.get('workflow_id')} {run.get('version') or ''}".rstrip(),
+        "status": run.get("status"),
+        "error": run.get("error"),
+        "duration": _seconds(run.get("duration_ms")),
+        "tags": ", ".join(run.get("tags") or []),
+    }
+    lines = [f"{key}: {value}" for key, value in facts.items() if value]
+    if run["nodes"]:
+        lines.append("nodes:")
+    for node in run["nodes"]:
+        parts = (node["node_id"], node.get("status"), _seconds(node.get("duration_ms")))
+        error = f"  {node['error']}" if node.get("error") else ""
+        lines.append("  " + "  ".join(p for p in parts if p) + error)
+    if output := _output(run):
+        if output.get("truncated"):
+            lines += ["output (too large to be stored whole):", str(output.get("preview"))]
+        else:
+            lines += ["output:", json.dumps(output["data"], indent=2, default=str)]
+    return "\n".join(lines)
+
+
+def _seconds(duration_ms: Any) -> str:
+    return "" if duration_ms is None else f"{duration_ms / 1000:.1f} s"
+
+
+def _render_validation(result: Dict[str, Any]) -> str:
+    lines = result["errors"] if not result["valid"] else ["valid"]
+    warnings = [f"warning: {w}" for w in (result.get("run") or {}).get("warnings") or []]
+    skipped = result.get("checks_skipped")
+    more = [f"not checked yet: {', '.join(skipped)}"] if skipped else []
+    return "\n".join([*lines, *more, *warnings])
+
+
+#: How the text form of a method's result differs from :func:`render`
+RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
+    "validate_workflow": _render_validation,
+    **dict.fromkeys((*STARTS, "get_run"), _render_run),
+}
+
+
+def _interrupted(client: Client, run_id: Optional[str], local: bool) -> NoReturn:
+    """After Ctrl-C: cancel the run this process executes; one of a server goes on."""
+    message = "interrupted"
+    if run_id is not None and not local:
+        message = f"interrupted: run {run_id} goes on at the server (cancel it with runs cancel)"
+    elif run_id is not None:
+        try:
+            client.cancel_run(run_id, "Ctrl-C")
+            deadline = time.monotonic() + CANCEL_WAIT_SECONDS
+            while (
+                client.get_run(run_id).status in (*ACTIVE, "suspended")
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            message = f"interrupted: run {run_id} is {client.get_run(run_id).status}"
+        except (ApplicationError, KeyboardInterrupt) as e:  # it had ended, or Ctrl-C again
+            message = f"interrupted: {e}" if str(e) else message
+    print(message, file=sys.stderr)
+    sys.exit(EXIT_INTERRUPTED)
+
+
+#: The options that say which project a command works on, and with what
+PROJECT_OPTIONS = (
+    "server",
+    "settings",
+    "store",
+    "workflows",
+    "schemas",
+    "prompts",
+    "assets",
+    "base_url",
+    "model",
+    "mcp",
+    "model_registry",
+)
+
+
+def _how_to_go_on(run: Dict[str, Any], args: argparse.Namespace, local: bool) -> str:
+    """What a suspended run waits for, and the commands that answer it and go on."""
+    options = "".join(
+        f" --{name.replace('_', '-')} {shlex.quote(str(value))}"
+        for name in PROJECT_OPTIONS
+        if (given := getattr(args, name, None)) is not None
+        for value in (given if isinstance(given, list) else [given])
+    )
+    lines = [f"Run {run['run_id']} waits for a person."]
+    for escalation in run.get("escalations") or []:
+        if escalation.get("status") not in ("open", "claimed"):
+            continue
+        actions = [str(action["id"]) for action in escalation.get("actions") or []]
+        lines += [
+            f"{escalation.get('title') or escalation.get('node_id')} ({' or '.join(actions)}):",
+            f"  agent-framework escalations resolve {escalation['escalation_id']} "
+            f"--responder YOU --action {actions[0] if actions else 'ACTION'}{options}",
+        ]
+    if local:
+        lines += ["Then go on:", f"  agent-framework runs resume {run['run_id']}{options}"]
+    return "\n".join(lines)
 
 
 def fail(error: ApplicationError) -> NoReturn:

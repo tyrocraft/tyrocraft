@@ -171,6 +171,14 @@ __all__ = [
 ]
 
 
+_IDEMPOTENCY_KEY: Any = Field(
+    None,
+    min_length=1,
+    max_length=200,
+    description="A name for this request: sent again with it, it starts nothing new",
+)
+
+
 class StartRunRequest(Model):
     """``POST /api/runs``: run a listed workflow file, or dry-run an unsaved definition."""
 
@@ -184,6 +192,8 @@ class StartRunRequest(Model):
     )
     input: Dict[str, Any] = Field(default_factory=dict, description="The workflow input")
     dry_run: bool = Field(False, description="Answer task nodes with minimal valid output")
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class StartBuildRequest(Model):
@@ -196,6 +206,8 @@ class StartBuildRequest(Model):
     without_model: bool = Field(
         False, description="Fail unless the workflow can run without a model"
     )
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class ReadBpmnRequest(Model):
@@ -275,6 +287,9 @@ class RunAccepted(Model):
     """The 202 answer to a started run or build."""
 
     run_id: str
+    repeated: bool = Field(
+        default=False, description="Started before, by a request with the same idempotency_key"
+    )
 
 
 class RunResumed(RunAccepted):
@@ -296,6 +311,7 @@ class ResumeRequest(Model):
     from_node: Optional[str] = Field(
         None, description="One of the plan's from_nodes: runs again, with everything after it"
     )
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
 
 
 class ResumeFile(Model):
@@ -500,7 +516,10 @@ class Trend(Model):
 class WorkflowKpis(Record):
     """A workflow's KPIs over its counted runs."""
 
-    success_rate: Optional[Number] = None
+    success_rate: Optional[Number] = Field(
+        None, description="Succeeded of the runs that no person rejected"
+    )
+    rejection_rate: Optional[Number] = Field(None, description="Rejected by a person, of all runs")
     duration_ms: Spread = Field(default_factory=Spread)
     tokens: Spread = Field(default_factory=Spread)
     trend: List[Trend] = Field(default_factory=list)
@@ -510,7 +529,8 @@ class NodeKpis(Record):
     """A node's KPIs over its executions in the counted runs (rates None: too few)."""
 
     executions: int
-    failure_rate: Optional[Number] = None
+    failure_rate: Optional[Number] = Field(None, description="Without rejections by a person")
+    rejection_rate: Optional[Number] = None
     skip_rate: Optional[Number] = None
     escalation_rate: Optional[Number] = None
     first_pass_rate: Optional[Number] = None
@@ -927,11 +947,47 @@ class ListedRun(RunSummary):
     )
 
 
+class RunCounts(Model):
+    """How many runs there are by status; ``failed`` without those a person ``rejected``."""
+
+    all: int
+    queued: int
+    running: int
+    suspended: int
+    succeeded: int
+    failed: int
+    rejected: int
+    cancelled: int
+    abandoned: int
+
+
+class LastDay(Model):
+    """The runs started in the last 24 hours, dry runs left out."""
+
+    runs: int
+    succeeded: int
+    failed: int
+    rejected: int
+    p95_ms: Optional[Number] = Field(description="Of the finished runs' durations")
+
+
+class RunsOverview(Model):
+    """Figures over all runs (or all of a workflow), whatever part of them is listed."""
+
+    counts: RunCounts
+    real_counts: RunCounts = Field(description="Dry runs left out")
+    last_day: LastDay
+
+
 class RunList(Model):
     """``GET /api/runs``."""
 
     runs: List[ListedRun]
     workflow_ids: List[str] = Field(description="The workflow IDs of all runs (for filters)")
+    overview: Optional[RunsOverview] = Field(None, description="Only with ``overview=true``")
+    total: Optional[int] = Field(
+        None, description="How many runs match, with ``limit``, whatever part of them is listed"
+    )
 
 
 class BuildRecord(Record):
@@ -1063,6 +1119,10 @@ class WorkflowDescription(Model):
     definition: Optional[Object] = Field(description="None when not a JSON object")
     valid: bool
     errors: List[str]
+    checks_skipped: List[str] = Field(
+        default_factory=list,
+        description="What wasn't checked because of the errors: more may follow",
+    )
     unchecked_references: List[Reference] = Field(
         description="Hook and handler names only a running engine can check"
     )
@@ -1101,7 +1161,12 @@ class WorkflowDetail(WorkflowDescription):
 
     file: str
     prebuilt: bool
+    content_version: Optional[str] = Field(
+        None, description="Of the file or revision: what a save that replaces it has to name"
+    )
     revision: Optional[int]
+    saved_at: Optional[str] = Field(None, description="When the revision was saved")
+    saved_by: Optional[str] = Field(None, description="Its author, if one was given")
     input_schema: Optional[Object]
     output_schema: Optional[Object]
     run: RunForm = Field(description="available, model and an example input")
@@ -1125,6 +1190,9 @@ class SavedWorkflow(WorkflowDescription):
 
     file: str
     revision: Optional[int] = Field(None, description="The stored revision (store assets)")
+    content_version: Optional[str] = Field(
+        None, description="What a save that replaces it has to name"
+    )
 
 
 class SchemaDirectory(Model):
@@ -1206,6 +1274,8 @@ class ScheduleCheck(Model):
     interval_seconds: Optional[Number]
     p95_seconds: Optional[Number] = Field(description="The workflow's p95 duration, if known")
     too_often: bool
+    problem: Optional[str] = Field(None, description="Of the time zone or the cron expression")
+    next_runs: List[str] = Field(description="The next three")
 
 
 class SavedSchedule(Schedule):
@@ -1239,6 +1309,12 @@ class SettingsView(Model):
     overridden: List[str]
     problems: Dict[str, str] = Field(description="Why a setting can't be used, by setting")
     api_key_set: bool
+    api_key_withheld: bool = Field(
+        False, description="The base URL's server gets no key until the Studio is restarted"
+    )
+    locked: List[str] = Field(
+        default_factory=list, description="Settings this caller can't change through the API"
+    )
 
 
 class ListedModel(Model):
@@ -1270,6 +1346,7 @@ class ListedTool(Model):
     description: str
     parameters: List[str]
     side_effects: bool
+    input_schema: Optional[Object] = Field(None, description="Of its arguments")
 
 
 class ToolList(Model):
@@ -1286,6 +1363,9 @@ class McpTool(Model):
     tool: str
     description: str
     side_effects: bool
+    classified: bool = Field(
+        True, description="False: neither mcp.json nor the server says if it has side effects"
+    )
     enabled: bool
 
 

@@ -15,7 +15,8 @@ import pytest
 pytest.importorskip("fastapi")
 
 from agent_framework.scripts.generate_docs import anchors, headings  # noqa: E402
-from agent_framework.tests.test_studio import _has_playwright, _inbox_app  # noqa: E402
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
+from agent_framework.tests.studio_helpers import _inbox_app  # noqa: E402
 from agent_framework.tests.test_studio_ui import _serving  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
@@ -111,6 +112,7 @@ def test_every_place_has_its_help() -> None:
         "/analytics/w": "track-quality",
         "/schedules": "run-workflows#run-on-a-schedule",
         "/settings": "getting-started#set-your-name",
+        "/settings/project": "getting-started#set-up-a-model",
         "/logs": "getting-started",
     }
     found = _help(f"{json.dumps(list(places))}.map((hash) => help.helpFor(hash))")
@@ -132,12 +134,12 @@ const [url, shots] = process.argv.slice(1);
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     await page.goto(`${url}/#/schedules`);
-    await page.locator("#view h2").waitFor();
+    await page.locator("#view h1").waitFor();
     const [help] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Help", exact: true }).click()]);
-    await help.locator(".help-page h2").waitFor();
+    await help.locator(".help-page h1").waitFor();
     const top = await help.locator("#run-on-a-schedule").evaluate((e) => e.getBoundingClientRect().top);
     if (shots) await help.screenshot({ path: `${shots}/${size}-help.png` });
-    const title = await help.locator(".help-page h2").textContent();
+    const title = await help.locator(".help-page h1").textContent();
     const wide = await help.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     await help.locator(".help-page a", { hasText: "tries the steps" }).click();
     await help.getByRole("heading", { name: "Getting Started with the Studio" }).waitFor();
@@ -155,7 +157,7 @@ const [url, shots] = process.argv.slice(1);
 """
 
 
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_help_opens_at_the_part_for_the_page(tmp_path: Path) -> None:
     with _inbox_app(tmp_path / "status.json") as client, _serving(client.app) as url:
         found = _node(_BROWSER_SCRIPT, url, os.environ.get("STUDIO_SHOTS", ""))

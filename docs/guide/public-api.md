@@ -8,7 +8,7 @@ from agent_framework.core import EscalationStore, WorkflowEngine, WorkflowStatus
 
 | For | Names |
 |---|---|
-| [Running workflows](running-workflows.md) | `WorkflowEngine`, `WorkflowExecutionResult`, `NodeExecutionResult`, `WorkflowValidator`, `execution_plan`, `NodeMemory`, `LessonConflict`, `CheckpointStore` |
+| [Running workflows](running-workflows.md) | `WorkflowEngine`, `RunLimits`, `WorkflowExecutionResult`, `NodeExecutionResult`, `WorkflowValidator`, `execution_plan`, `NodeMemory`, `LessonConflict`, `CheckpointStore` |
 | [Functions as nodes](../../agent_framework/docs/workflow_definition_schema.md#function-node) | `FunctionContext`, `FunctionError` |
 | Workflow errors | `WorkflowError` and its subclasses `WorkflowValidationError`, `WorkflowSchemaResolutionError`, `DependencyCycleError`, `NodeNotFoundError`, `DataRoutingError`, `NodeExecutionError`, `AggregationError`, `ConditionEvaluationError`, `LoopExecutionError`, `WorkflowTimeoutError`, `TokenBudgetExhaustedError`, `WorkflowCancelledError` |
 | [Bundled workflows](building-workflows.md) | `get_workflow_builder_definition`, `PREBUILT_WORKFLOWS_DIR` |
@@ -30,3 +30,12 @@ Three modules are public under their own path, because they contain names that `
 - `agent_framework.core.decisions`: the [decision log](analytics.md#recommendations)
 
 The [bundled components](../../agent_framework/docs/README_LLM_COMPONENTS.md#available-prebuilt-components) (`agent_framework.components`) and the [visualization](visualization.md) (`agent_framework.visualization`) have pages of their own.
+
+## Stable and experimental
+
+The [README](../../README.md#stable-and-experimental) gives each feature a level:
+
+- **Stable.** The names on this page, the workflow definition, the commands with their options and exit codes, and stores: they change only after a deprecation. That means a `DeprecationWarning` and an entry in the [changelog](../../CHANGELOG.md) for at least one minor version. A newer version opens the stores of an older one.
+- **Experimental.** It may change or go in any version, with an entry in the changelog. Its data stays readable as part of the store.
+
+A new feature starts as experimental. Its issue says what would make it stable, for example two versions without a change of its interface.

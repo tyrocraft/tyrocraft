@@ -1,6 +1,6 @@
 # Agent Framework
 
-A production-ready framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
+A framework (beta) for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
 
 ## Overview
 
@@ -28,18 +28,24 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of workflows and their runs that can also start runs
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
+### Stable and experimental
+
+The project is in beta. What is **stable** changes only after a deprecation; what is **experimental** may change or go in any version ([what that covers](docs/guide/public-api.md#stable-and-experimental)).
+
+| Level | Features |
+|---|---|
+| Stable | Engine, node types, schemas, stores, status log, human-in-the-loop, MCP tools, command line |
+| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API |
+
 ## Installation
 
 ### Prerequisites
 
-Python 3.11–3.14. Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
+Python 3.11–3.14, on Linux or macOS. The tests don't run on Windows: use [WSL](https://learn.microsoft.com/windows/wsl/) there. Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
 
 ```bash
 # macOS/Linux
 curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Windows
-powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 
 # Or with pip
 pip install uv
@@ -54,7 +60,7 @@ cd agent-framework
 
 # Create virtual environment and install dependencies
 uv venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+source .venv/bin/activate
 
 # Install the package in development mode
 uv pip install -e .
@@ -90,7 +96,6 @@ llm_client = OpenAI(
 engine = WorkflowEngine(
     llm_client=llm_client,
     default_model="Qwen/Qwen2.5-7B-Instruct",  # the model your server serves
-    model_registry_path="./data/model_registry.db"  # optional
 )
 
 # Load and execute a workflow
@@ -107,8 +112,16 @@ workflow_input = {
 }
 
 result = engine.execute(workflow_def, workflow_input)
-print(f"Workflow completed: {result.success}")
-print(f"Output: {json.dumps(result.output, indent=2)}")
+if result.success:
+    print(json.dumps(result.output, indent=2))
+else:
+    print(f"Failed: {result.error}")
+```
+
+**From the command line**, `agent-framework init` starts a project with a workflow to try, and a workflow file runs without any Python. Either way its runs are recorded for the [Workflow Studio](docs/guide/studio.md):
+
+```bash
+agent-framework run ./flow.json --input input.json --base-url http://localhost:8000/v1 --model NAME
 ```
 
 **Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
@@ -162,10 +175,11 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
-| [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
+| [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `agent-framework` command. |
+| [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
-| [Scheduled Improvement](docs/guide/improvement.md) | The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people accept or decline. |
+| [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
 | [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients. |
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |

@@ -163,7 +163,7 @@ def test_a_failed_run_is_resumed_as_a_new_linked_run(ctx: AppContext, model: Mod
 def test_a_cancelled_run_asks_again(ctx: AppContext, model: Model) -> None:
     run_id = uc.start_run(ctx, "w.json", {})
     _status(ctx, run_id, "suspended")
-    with pytest.raises(Conflict, match="nothing to resume"):
+    with pytest.raises(Conflict, match="waits for an answer"):
         uc.resume_run(ctx, run_id)
     uc.cancel_run(ctx, run_id, "alex")
     assert _status(ctx, run_id, "cancelled").resumable
@@ -446,3 +446,16 @@ def test_a_queued_run_whose_model_is_gone_fails(ctx: AppContext) -> None:
 
     run = uc.get_run(ctx, "queued")
     assert run.status == "failed" and "No model configured" in str(run.error)
+
+
+def test_a_dry_run_stays_one_however_often_it_is_resumed(
+    ctx: AppContext, model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with a changed file, which doesn't say that the run is a dry run."""
+    monkeypatch.setattr(uc, "DryRunClient", lambda: model)
+    model.down = True
+    run_id = uc.start_run(ctx, "w.json", {}, dry_run=True)
+    for file in ("w.json", None):
+        assert "dry-run" in _status(ctx, run_id, "failed").tags
+        run_id = uc.resume_run(ctx, run_id, file).run_id
+    assert "dry-run" in _status(ctx, run_id, "failed").tags

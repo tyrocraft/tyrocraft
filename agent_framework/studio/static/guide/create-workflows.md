@@ -3,6 +3,7 @@
 How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Open **Workflows** and click **New workflow** to begin.
 
 <!-- screenshot: new-workflow | The ways to start a new workflow -->
+![The ways to start a new workflow](images/new-workflow.webp)
 
 | Start with | When |
 |---|---|
@@ -64,11 +65,12 @@ To get a good result:
 The editor shows the steps as a graph. Everything you change is checked at once: **valid** at the top means that the workflow can run, **problems** are listed on the right. Click one to go to its step.
 
 <!-- screenshot: editor | The editor with a workflow's graph -->
+![The editor with a workflow's graph](images/editor.webp)
 
 | To | Do this |
 |---|---|
 | Change a step | Click it and edit its form on the right, such as its instructions to the model (the system prompt) |
-| Add a step | Click its type under **Add a node**. It is placed after the selected step |
+| Add a step | Click its type under **Add a step**. It is placed after the selected step |
 | Reuse a step | Choose a workflow and a step under **Reuse** and click **Copy**. Then check where its input comes from |
 | Make a step wait for another | Drag the earlier step onto the later one |
 | Put a step into a group or loop | Drag it onto the group or loop and choose **Move … into …**. Drag it onto the empty canvas to take it out |
@@ -93,10 +95,10 @@ Open it under **Workflows**:
 
 - **Edit** opens a copy with the next version number. Save it as a new version.
 - **Edit a copy** is the same for a prebuilt workflow or an example, which can't be changed itself.
-- **Duplicate** opens a copy as a separate workflow.
+- **More**, then **Duplicate** opens a copy as a separate workflow.
 
 A [schedule](run-workflows.md#run-on-a-schedule) keeps using the workflow file chosen in it, so choose the new version there if you saved it under a new name.
 
-To see a workflow in bpmn.io or another BPMN tool, use **BPMN** on its page. The file has the whole workflow in it, also the instructions to the model, so others can import it too. You can rename and move steps there and bring it back with **Import BPMN**. If you add, remove or reconnect steps, it has to be built anew. **Diagram only** downloads just the drawing, to share it.
+To see a workflow in bpmn.io or another BPMN tool, use **More**, then **Download as BPMN** on its page. The file has the whole workflow in it, also the instructions to the model, so others can import it too. You can rename and move steps there and bring it back with **Import BPMN**. If you add, remove or reconnect steps, it has to be built anew. **Download the BPMN diagram** gives just the drawing, to share it.
 
-To give a workflow to someone else, use **Self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.
+To give a workflow to someone else, use **More**, then **Download self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.

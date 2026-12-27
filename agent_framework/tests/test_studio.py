@@ -1,5 +1,6 @@
 """Tests for the Workflow Studio (agent_framework.studio) and its CLI."""
 
+import copy
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -37,6 +38,19 @@ from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests import test_bpmn
+from agent_framework.tests.helpers import needs_browser  # noqa: E402
+from agent_framework.tests.studio_helpers import (  # noqa: E402
+    _built,
+    _finished,
+    _inbox_app,
+    _load,
+    _open_escalation,
+    _say,
+    _start,
+    _start_approval,
+    _triage_input,
+    _wait_for,
+)
 from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
     HEADER,
     LESSON,
@@ -63,11 +77,6 @@ def _graph_status(graph: Dict[str, Any]) -> Dict[str, Any]:
 
     assert list(Draft7Validator(GRAPH_SCHEMA).iter_errors(graph)) == []
     return {element["id"]: element["status"] for element in graph["nodes"]}
-
-
-def _load(name: str) -> Dict[str, Any]:
-    with open(EXAMPLES_DIR / f"{name}.json", encoding="utf-8") as f:
-        return json.load(f)  # type: ignore[no-any-return]
 
 
 def _record(store_path: Path, name: str, llm_client: Any = None, capture: bool = False) -> str:
@@ -274,6 +283,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="lessons.js" defer>',
         '<script src="logs.js" defer>',
         '<script src="help.js" defer>',
+        '<script src="access.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -667,7 +677,17 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
     assert posted.json() == {
         k: v
         for k, v in from_file.items()
-        if k not in ("file", "prebuilt", "revision", "input_schema", "output_schema")
+        if k
+        not in (
+            "file",
+            "prebuilt",
+            "revision",
+            "saved_at",
+            "saved_by",
+            "content_version",
+            "input_schema",
+            "output_schema",
+        )
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
@@ -1033,27 +1053,6 @@ def test_cli_passes_prompt_directories(
 
 
 # ------------------------------------------------------------ starting runs (#169)
-
-
-def _start(client: TestClient, file: str, **body: Any) -> Any:
-    return client.post("/api/runs", json={"file": file, **body})
-
-
-def _finished(client: TestClient, run_id: str, timeout: float = 10) -> Dict[str, Any]:
-    """The run once it is no longer queued, running or suspended; every read on the way must succeed.
-
-    A suspended run resumes in its own thread a moment after an escalation is
-    resolved, so it is waited for too.
-    """
-    deadline = time.monotonic() + timeout
-    while True:
-        response = client.get(f"/api/runs/{run_id}")
-        assert response.status_code == 200, response.text
-        run: Dict[str, Any] = response.json()
-        if run["status"] not in ("queued", "running", "suspended"):
-            return run
-        assert time.monotonic() < deadline, "the run did not finish"
-        time.sleep(0.01)
 
 
 @pytest.fixture
@@ -1612,40 +1611,6 @@ def test_graph_shape_changes_when_the_structure_does() -> None:
 # ------------------------------------------------------------ inbox and cancel (#173)
 
 
-class _SchemaClient:
-    """Answers task nodes with minimal valid outputs, as a real (not dry-run) client."""
-
-    def __init__(self) -> None:
-        from agent_framework.dry_run import DryRunClient
-
-        self.chat = DryRunClient().chat
-
-
-def _inbox_app(run_store_path: Path, **kwargs: Any) -> TestClient:
-    return TestClient(
-        create_app(
-            run_store_path, EXAMPLES_DIR, llm_client=_SchemaClient(), default_model="m", **kwargs
-        )
-    )
-
-
-def _start_approval(client: TestClient) -> str:
-    workflow = _load("reply_approval")
-    response = _start(
-        client, "reply_approval.json", input=workflow["workflow_input"]["examples"][0]
-    )
-    assert response.status_code == 202, response.text
-    return str(response.json()["run_id"])
-
-
-def _wait_for(check: Any, timeout: float = 10) -> Any:
-    deadline = time.monotonic() + timeout
-    while not (value := check()):
-        assert time.monotonic() < deadline, "timed out"
-        time.sleep(0.02)
-    return value
-
-
 def test_a_run_waits_in_the_inbox_until_someone_resolves_it(run_store_path: Path) -> None:
     with _inbox_app(run_store_path) as client:
         run_id = _start_approval(client)
@@ -1829,61 +1794,6 @@ def _clarify_task_llm(questions: List[str]) -> Any:
 
     client.chat.completions.create.side_effect = recording
     return client
-
-
-def _open_escalation(client: TestClient, run_id: str) -> Dict[str, Any]:
-    """The open question the run page shows: the run's own or a child run's."""
-    return _wait_for(
-        lambda: next(
-            (
-                e
-                for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
-                if e["status"] == "open"
-            ),
-            None,
-        )
-    )
-
-
-def _say(
-    client: TestClient, run_id: str, action: str, answer: Optional[str] = None
-) -> Dict[str, Any]:
-    """Answer the run's open escalation as the run page does (no claim); returns it as
-    the run page saw it."""
-    escalation = _open_escalation(client, run_id)
-    seen = next(
-        e
-        for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
-        if e["escalation_id"] == escalation["escalation_id"]
-    )
-    response = client.post(
-        f"/api/escalations/{escalation['escalation_id']}/resolve",
-        json={
-            "responder": "alex",
-            "action": action,
-            "response": {"answer": answer} if answer is not None else None,
-        },
-    )
-    assert response.status_code == 200, response.text
-    _wait_for(
-        lambda: (
-            client.get(f"/api/escalations/{escalation['escalation_id']}").json()["status"]
-            == "resolved"
-        )
-    )
-    return seen
-
-
-def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
-    """The run once it has finished (its build, if any, with it)."""
-    return _wait_for(
-        lambda: (
-            (run := client.get(f"/api/runs/{run_id}").json())["status"]
-            not in ("queued", "running", "suspended")
-            and run
-        ),
-        timeout=60,  # a dry build takes some 20 s, more on a busy machine
-    )
 
 
 @pytest.mark.parametrize("file", [BUILD, CLARIFY])
@@ -2381,8 +2291,8 @@ def test_connect_and_disconnect_edit_dependencies(edit_client: TestClient) -> No
         None,
         None,
         "'task_1' already depends on 'first_task'",
-        "A node can't depend on itself",
-        "No such node",
+        "A step can't depend on itself",
+        "No such step",
     ]
     assert edit_client.post("/api/validate", json=definition).json()["valid"]
 
@@ -2455,6 +2365,21 @@ def test_mappings_with_fixed_values_are_renamed_shown_and_edited() -> None:
         *("workflow_input", "workflow_input.x", "each_current_item.output"),
         *("load.output", "load.output.x", "each.output"),
     ]
+    # Schemas in files and references, once they are loaded
+    file = {"source_type": "file", "file_path": "in.json"}
+    part = {"source_type": "reference", "reference": "common/all.json#/$defs/out"}
+    placed: Any = copy.deepcopy(definition)
+    placed["workflow_input"]["schema"] = file
+    placed["nodes"][0]["agent_component"]["output_schema"] = part
+    loaded = {
+        "in": {"properties": {"name": {}}},
+        "common/all": {"$defs": {"out": {"properties": {"y": {}}}}},
+    }
+    steps = [["schemaNames"], ["sourcePaths", "add"], ["sourcePaths", "add", loaded]]
+    _, [names, unknown, paths] = _edit(placed, *steps)
+    assert names == ["in", "common/all"]
+    assert unknown == ["workflow_input", "each_current_item.output", "load.output", "each.output"]
+    assert paths[:2] == ["workflow_input", "workflow_input.name"] and "load.output.y" in paths
     script = """
     const edit = require(process.argv[1]);
     const { values, mappings } = JSON.parse(process.argv[2]);
@@ -2631,7 +2556,7 @@ def test_moving_nodes_into_and_out_of_containers(edit_client: TestClient, contai
         None,
         None,
         f"'task_1' is already in '{box}'",
-        "A node can't contain itself",
+        "A step can't contain itself",
         "'first_task' is not a group or loop",
         box,
         None,
@@ -3082,10 +3007,6 @@ def _schedule_app(store: Path, **kwargs: Any) -> Any:
     return create_app(store, EXAMPLES_DIR, schedule_interval_seconds=None, **kwargs)
 
 
-def _triage_input() -> Dict[str, Any]:
-    return _load("support_ticket_triage")["workflow_input"]["examples"][0]  # type: ignore[no-any-return]
-
-
 def test_schedules_are_created_listed_changed_and_deleted(run_store_path: Path) -> None:
     with TestClient(_schedule_app(run_store_path)) as client:
         body = {"workflow_file": "support_ticket_triage.json", "cron": "0 9 * * 1-5"}
@@ -3157,6 +3078,7 @@ def test_a_schedule_running_more_often_than_its_p95_needs_overlap_allowed(
             "/api/schedules/check",
             params={"file": "support_ticket_triage.json", "cron": "*/5 * * * *"},
         ).json()
+        assert check.pop("problem") is None and len(check.pop("next_runs")) == 3
         assert check == {"interval_seconds": 300, "p95_seconds": 600, "too_often": True}
 
         refused = client.post("/api/schedules", json=body)
@@ -3236,9 +3158,11 @@ const [url, runId, file, definition] = process.argv.slice(1);
 
   // A workflow's run input: Paste, Upload, drop, Download
   await page.goto(`${url}/#/workflows/${file}`);
-  const workflowDownloads = page.getByRole("group", { name: "Download the workflow" });
-  out.stored = await download(button(workflowDownloads, "Download"));
-  out.selfContained = await download(button(workflowDownloads, "Self-contained"));
+  const more = page.locator("details.menu");
+  await more.locator("summary").click();
+  out.stored = await download(more.getByRole("button", { name: /^Download ?The file/ }));
+  await more.locator("summary").click();
+  out.selfContained = await download(more.getByText("Download self-contained"));
   const form = page.locator(".run-panel");
   await form.getByText("JSON", { exact: true }).click(); // the input as JSON instead of a form
   const input = page.getByLabel("Workflow input (JSON)");
@@ -3274,18 +3198,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
 """
 
 
-def _has_playwright() -> bool:
-    import subprocess
-
-    if shutil.which("node") is None:
-        return False
-    found = subprocess.run(
-        ["node", "-e", "require('playwright')"], capture_output=True, check=False
-    )
-    return found.returncode == 0
-
-
-@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+@needs_browser
 def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
     """Run outputs copy and download; the run input and the Create draft also paste and upload.
 

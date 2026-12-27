@@ -11,6 +11,7 @@ How to start a workflow with your own input, follow it, read its result, and run
 5. Click **Run with …** (the name of the model; only **Run** if the workflow needs none) or **Start dry run**.
 
 <!-- screenshot: run-panel | The panel Run this workflow, with its input filled in -->
+![The panel Run this workflow, with its input filled in](images/run-panel.webp)
 
 You don't have to type everything:
 
@@ -26,22 +27,24 @@ If the run can't start, the reasons are listed under the button. **Run (needs a 
 The run's page opens by itself, and the run goes on if you close it. To come back, open **Runs**.
 
 <!-- screenshot: runs | The Runs page with a waiting, a failed and a succeeded run -->
+![The Runs page with a waiting, a failed and a succeeded run](images/runs.webp)
 
 | Status | Meaning |
 |---|---|
 | **queued** | Waiting to start |
 | **running** | Working |
-| **suspended** | Waiting for a person: [answer the request](answer-requests.md) |
+| **waiting** | Waiting for a person: [answer the request](answer-requests.md) |
 | **succeeded** | Finished, with a result |
 | **failed** | Stopped by an error or by an answer such as *Reject* |
 | **cancelled** | Stopped by a person |
 | **abandoned** | The program that ran it stopped before it was finished |
 
-The buttons above the list show one group at a time: **Running** includes queued runs, **Waiting** shows suspended ones, and **Failed** includes abandoned ones. **Hide dry runs** leaves out the trials. The small shapes under **Route** are the run's steps: green is done, red failed and orange waiting. Point at them to see their names.
+The buttons above the list show one group at a time: **Running** includes queued runs, **Waiting** shows those that wait for a person, and **Failed** includes abandoned ones. **Hide dry runs** leaves out the trials. The small shapes under **Route** are the run's steps: green is done, red failed and orange waiting. Point at them to see their names.
 
 ## Read the result
 
 <!-- screenshot: run-result | The page of a run that succeeded, with its graph -->
+![The page of a run that succeeded, with its graph](images/run-result.webp)
 
 The box at the top of the run's page says what happened. Below it:
 
@@ -59,14 +62,15 @@ A schedule starts a real run by itself, such as every weekday at 9:00.
 
 1. Open **Schedules** and click **New schedule**.
 2. Choose the **Workflow**.
-3. Enter the time under **Cron**. The Studio shows in words what you typed, such as *At 09:00 on weekdays*.
-4. Enter your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
+3. Choose under **When** how often it runs, and at what time. The Studio shows the next times.
+4. Choose your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
 5. Check the **Input**, filled in as for a single run: every run gets the same.
 6. Click **Create schedule**.
 
 <!-- screenshot: schedule | The form of a new schedule for every weekday at 9:00 -->
+![The form of a new schedule for every weekday at 9:00](images/schedule.webp)
 
-The five parts of a **Cron** time are minute, hour, day of the month, month and day of the week; `*` means every:
+For other times choose **Custom (cron)**. Its five parts are minute, hour, day of the month, month and day of the week; `*` means every:
 
 | Cron | Runs |
 |---|---|

@@ -8,7 +8,7 @@ Each row is a workflow with its last finished runs. Dry runs, cancelled runs and
 
 | Column | Meaning |
 |---|---|
-| **Success rate** | How many of the finished runs succeeded. A run that a person rejected counts as failed |
+| **Success rate** | How many of the finished runs succeeded. Runs that a person rejected don't count: they worked. They are shown as *rejected*, and a step's rejections have a rate of their own |
 | **Duration p50 / p95** | Half of the runs were faster than the first value, and 95 of 100 were faster than the second |
 | **Tokens p50 / p95** | The same for the amount of text the AI model processed, which usually decides the cost |
 | **Degrading** | The steps that do worse than before |
@@ -23,10 +23,11 @@ An arrow beside a rate means that it moved clearly in the newest 10 runs compare
 Click a workflow to see how it developed. Beside the heading **Workflow** you choose how many runs the charts cover.
 
 <!-- screenshot: analytics | The Analytics page of one workflow, with its charts -->
+![The Analytics page of one workflow, with its charts](images/analytics.webp)
 
 - Each point in a chart sums up 10 runs. A chart is red while its value is getting worse, and a dashed line marks a new version of the workflow. If a rate drops right after one, that change is the likely cause.
 - **First-pass rate** shows how often the model's answers were usable at the first attempt. When it falls, runs may still succeed, but they take longer and cost more.
-- **Nodes** lists the steps, with those getting worse first. Click one to see its charts and its most frequent errors.
+- **Steps** lists the steps, with those getting worse first. Click one to see its charts and its most frequent errors.
 
 ## Use the recommendations
 
@@ -36,7 +37,7 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 - Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
 - **Speed** suggestions say how much time a run could save at best, and which steps take the most. Before you apply one, check that steps which write or send something may run in another order.
 - A suggestion can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.
-- **Use in the ticked nodes** gives new instructions to every step you tick, also in other workflows, and saves those workflows at once. The steps then share the instructions, under the name you choose. You see this when the Studio keeps your workflows in its store.
+- **Use in the ticked steps** gives new instructions to every step you tick, also in other workflows, and saves those workflows at once. The steps then share the instructions, under the name you choose. You see this when the Studio keeps your workflows in its store.
 - **Mark as applied** tells the Studio that you made such a change yourself. The suggestion only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
 - **Dismiss** hides one suggestion until the numbers behind it change clearly.
 - **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.

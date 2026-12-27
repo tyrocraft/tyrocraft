@@ -342,7 +342,7 @@ def _engine(**more: Any) -> WorkflowEngine:
 def test_the_records_say_what_a_workflow_does(tmp_path: Path) -> None:
     outer = child("outer", {**_call("inner.json"), "input_mapping": {}}, _task("think"), ASK)
     engine = _engine(**options(tmp_path, child("inner", CONVERT, BOOK), outer))
-    inner, outer = engine._discover_workflows()
+    inner, outer = engine._builder.workflows()
     assert (inner["needs_model"], inner["asks_people"]) == (False, False)
     # The converter is known to have none; a tool that nobody lists may have some
     assert inner["side_effects"] == outer["side_effects"] == ["ledger/book"]
@@ -360,14 +360,14 @@ def test_what_cannot_be_offered_fails_the_build_with_the_reason(tmp_path: Path) 
     assert "it is invalid: " in str(engine.offer_problem("broken.json"))
     assert "no such workflow" in str(engine.offer_problem("gone.json"))
     with pytest.raises(WorkflowError, match="'vague.json' can't be offered"):
-        engine._discover_workflows()
+        engine._builder.workflows()
 
 
 def test_too_many_workflows(tmp_path: Path) -> None:
     offer = options(tmp_path, child("one"), child("two"))
-    assert len(_engine(**offer, max_builder_workflows=2)._discover_workflows()) == 2
+    assert len(_engine(**offer, max_builder_workflows=2)._builder.workflows()) == 2
     with pytest.raises(WorkflowError, match="2 workflows are offered.*at most 1"):
-        _engine(**offer, max_builder_workflows=1)._discover_workflows()
+        _engine(**offer, max_builder_workflows=1)._builder.workflows()
 
 
 def test_a_build_without_a_client_says_so_first(tmp_path: Path) -> None:
@@ -385,7 +385,7 @@ def record(tmp_path: Path) -> Dict[str, Any]:
     definition = child("listed")
     definition["workflow_input"]["schema"]["inline"]["properties"] = {**VAT, "items": items}
     definition["workflow_output"]["schema"]["inline"]["properties"]["items"] = items
-    return _engine(**options(tmp_path, definition))._discover_workflows()[0]
+    return _engine(**options(tmp_path, definition))._builder.workflows()[0]
 
 
 def _items(**fields: Any) -> Dict[str, Any]:
