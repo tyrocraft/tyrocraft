@@ -19,7 +19,9 @@ from agent_framework.core.nosql_engine import (
     SQLiteEngine,
     StoreFormatError,
     TinyDBEngine,
+    check_format,
     copy_store,
+    open_engine,
     open_store,
 )
 
@@ -108,3 +110,13 @@ def test_an_unknown_setting_names_the_version(tmp_path: Path) -> None:
     (tmp_path / "studio.json").write_text(json.dumps({"store": "s.json", "from_later": 1}))
     with pytest.raises(SettingsError, match="unknown setting: a version newer than"):
         AppContext.from_settings(settings_path=tmp_path / "studio.json")
+
+
+def test_a_store_that_can_only_be_read_is_opened_without_a_format(tmp_path: Path) -> None:
+    file = tmp_path / "old.sqlite"
+    open_engine(file).close()  # as before formats were
+    store = open_engine(file)
+    store._conn.execute("PRAGMA query_only = ON")  # type: ignore[attr-defined]
+    check_format(store)
+    assert store.find_one(FORMAT_COLLECTION, {}) is None
+    store.close()
