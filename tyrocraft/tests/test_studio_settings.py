@@ -1,8 +1,10 @@
 """The studio's project settings: studio.json, the Settings API and the --settings flag."""
 
 import json
+import re
 import shutil
 from dataclasses import fields
+from inspect import signature
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import Mock
@@ -15,6 +17,8 @@ pytest.importorskip("httpx")
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
+from tyrocraft.application.project_settings import INT_SETTINGS  # noqa: E402
+from tyrocraft.core.recommendations import recommendations  # noqa: E402
 from tyrocraft.studio import STATIC_DIR, create_app  # noqa: E402
 from tyrocraft.studio.settings import (  # noqa: E402
     SettingsError,
@@ -407,10 +411,34 @@ def test_analytics_settings_are_positive_integers() -> None:
         ("degradation_delta", 1.5),
         ("hold_back_decisions", 0),
         ("hold_back_below", 101),  # percent
+        ("recommendation_limit_cases", 0),
+        ("recommendation_limit_share", 101),  # percent
+        ("recommendation_check_share", 101),  # percent
+        ("recommendation_error_share", 101),  # percent
     ]:
         with pytest.raises(SettingsError) as error:
             StudioSettings.from_dict({name: value})
         assert name in error.value.errors
+
+
+def test_settings_of_recommendations_are_in_sync() -> None:
+    """The same defaults and names in the rules, the settings, their help and the page."""
+    page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
+    shown = re.findall(r'group: "([^"]+)", name: "(\w+)", number: true, placeholder: "(\d+)"', page)
+    help_defaults = {f.name: f.metadata.get("default_text") for f in fields(StudioSettings)}
+    assert {name: default for _, name, default in shown} == {
+        name: help_defaults[name] for _, name, _ in shown
+    }
+    together = {name for group, name, _ in shown if group == "Recommendations"}
+    prefixes = ("degradation_", "recommendation_", "hold_back_")
+    assert together == {name for name in help_defaults if name.startswith(prefixes)}
+
+    options = signature(recommendations).parameters
+    for name in help_defaults:
+        if name.startswith("recommendation_"):
+            default = options[name.removeprefix("recommendation_")].default
+            percent = INT_SETTINGS[name] == 100
+            assert help_defaults[name] == f"{default * (100 if percent else 1):.0f}"
 
 
 def test_analytics_use_the_settings(client: TestClient) -> None:

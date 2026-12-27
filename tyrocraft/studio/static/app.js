@@ -3957,6 +3957,7 @@ function questionCard(e, message, title, ended) {
   return el("section", { class: "answer" },
     title,
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
+    e.control ? el("p", { class: "muted" }, "Picked at random: with the new limit, cases like this one no longer need a person. Your answer shows whether the limit is right.") : null,
     e.context !== null && e.context !== undefined
       ? valueView(e.context, `escalation:${e.escalation_id}`) : null,
     approvedCalls(e),

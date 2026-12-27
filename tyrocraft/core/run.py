@@ -34,7 +34,7 @@ from .functions import FunctionError
 from .llm_client import request_scope
 from .mcp_tools import MCPToolManager
 from .node_executor import NodeExecutionResult, NodeExecutor, call_hook, timeout_to_seconds
-from .nodes.base import _STOP_ERRORS, _finished_members
+from .nodes.base import _STOP_ERRORS, _finished_members, asked_as_check
 from .run_checkpoints import RunCheckpoints
 from .schema_resolver import SchemaResolver
 from .status_logger import (
@@ -748,9 +748,10 @@ class Run:
         decision = await self._checkpoints.choose(path_key(current_path.get()), decide)
         if not decision["branch"]:
             return decision, None
-        return decision, await self._checkpointed(
-            decision["branch"], self._execute_single_node_by_id
-        )
+        with asked_as_check(decision):
+            return decision, await self._checkpointed(
+                decision["branch"], self._execute_single_node_by_id
+            )
 
     async def _checkpointed(
         self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]

@@ -55,6 +55,8 @@ _IGNORED = (
     "human_config.presentation",
     "human_config.timeout_seconds",
     "human_config.on_timeout",
+    "human_config.suggest_limits",
+    "conditional_config.control",
     "loop_config.max_parallel_iterations",
 )
 # When a loop ends and its output: worked out again after its finished iterations

@@ -54,14 +54,15 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 
 | Kind | When | Recommends | Action |
 |---|---|---|---|
-| `error` | The same validation error (field and rule) in ≥ 20% (`error_share`) and ≥ 10 of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
+| `error` | The same validation error (field and rule) in `error_share` of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
 | `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use | Switch | `selected_model` set |
 | `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
+| `limit` | People nearly always decide the same way on the cases that a condition's limit sends them, or decide differently on the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
 
-A comparison needs `min_executions` (default 10) on both sides and a difference of `delta` (default 10 percentage points) in first-pass or failure rate: the [trend thresholds](#workflow-analytics).
+Each rule needs enough evidence, by [thresholds](#thresholds) that you can set.
 
 - **Inbox item.** With a status logger and an escalation store (`escalations`), the engine refreshes the workflow's recommendations after each run if asked to: `WorkflowEngine(recommendations=True)`, or a mapping of options instead of `True` (default `False`; dry runs never). Runs of the Studio, its workers, the CLI and the MCP server always do. The recommendations are one item per workflow in the store's `workflow_recommendations` collection (`refresh_recommendations`, `recommendation_items`): `open` while it holds a recommendation not yet acknowledged, `acknowledged` after `acknowledge_recommendations(status, workflow_id, responder)`, `closed` when none are left; no item while there is nothing to recommend. `dismiss_recommendation(status, workflow_id, id, responder)` hides one until its value moves by `delta` from the dismissed one.
 - **Proposed.** `propose_recommendation(status, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt)` adds a recommendation the rules can't make: to change the node's system prompt (`prompt`, optionally with the whole new prompt, which the Studio opens in a copy of the workflow) or output schema (`schema`). It joins the workflow's Inbox item, stays until a person applies or dismisses it, and is not made again then. At most one of each kind waits per node. The use case, API and MCP tool also record which prompt a `prompt` recommendation replaces, and list the nodes that still have it as its `uses` ([how to change them all](improvement.md#what-is-reviewed)). Also `tyrocraft recommendations propose`, `POST /api/recommendations/{workflow_id}` and the MCP tool [`propose_recommendation`](mcp.md#mcp-server).
@@ -74,6 +75,21 @@ A comparison needs `min_executions` (default 10) on both sides and a difference 
 tyrocraft analytics feedback_pipeline --store sqlite:///data/status.sqlite > analytics.json \
   || echo "feedback_pipeline needs attention"
 ```
+
+### Thresholds
+
+Every recommendation says in `evidence["needs"]` which thresholds it met, and the Studio shows it. The options are those of `recommendations` and of `WorkflowEngine(recommendations={...})`. For the Studio, its workers, the CLI and the MCP server they are [project settings](studio.md#project-settings), together under *Recommendations*:
+
+| From | Rules | Option | Project setting | Default | Meaning |
+|---|---|---|---|---|---|
+| Comparisons | `model`, `capping`, `lessons`, `change`, `speed` | `delta` | `degradation_delta` | 10 points | Difference in first-pass or failure rate, or the share of the run time to gain; also of a [trend](#workflow-analytics) |
+| | the same, and `error` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
+| Validation errors | `error` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error |
+| People's decisions | `limit` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit |
+| | `limit` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be the same |
+| | `limit` | `check_share` | `recommendation_check_share` | 20% | Share of the exempted cases that still goes to a person: not a threshold, but what the suggested change sets |
+
+Shares are fractions as options (`0.2`) and percentages as settings (`20`).
 
 ### Speed
 
@@ -92,3 +108,18 @@ The run time is that of the critical path: the chain of nodes with the largest s
 - **Inside nodes.** Loops and groups inside groups, branches and loop bodies count too, by their share of the time of the top-level node that runs them, over all its runs. So a branch that rarely runs promises little, and so does a member of a parallel group that isn't its longest. They need `min_executions` runs as well.
 - **What is measured.** Top-level nodes, each with at least `min_executions` executions; otherwise there is no `speed` recommendation. Time spent waiting for people is left out, as are dry runs and nodes that a resumed run restored in part.
 - **Side effects.** At the same time also means in another order. Check nodes that write or send something before you apply a change.
+
+### Decision limits
+
+A [conditional node](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node) such as `reimbursement.output.results.0.value > 100` sends the cases over its limit to a [human node](human-in-the-loop.md). If people nearly always take the same action up to some higher value, the `limit` rule suggests that value as the new limit:
+
+> 38 of 38 cases (decided by 3 people from 2026-10-01 to 2026-12-20, UTC) between 100 and 150 got the answer “Approve” at approve.
+
+It counts decisions, so it needs no model, and like `speed` it needs the `definition`. The escalations must be in the status logger's store.
+
+- **Enough evidence.** At least `limit_cases` decisions between the two limits, `limit_share` of them the same ([thresholds](#thresholds)). This must also hold for any `limit_cases` neighbouring values, so that a cluster of rejections ends the range.
+- **Which conditions.** Those that compare one value with a number (`>`, `>=`, `<`, `<=`) and have exactly one human node as a branch, whose `input_mapping` shows people that value or an object it is in.
+- **Which decisions.** The last 200 at the human node (`last`). Decisions by timeout don't count. Only an answer that lets the run go on (outcome `continue`) can be spared; one with an edit or a note counts as an exception, since the run would miss it.
+- **Values.** The suggestion names the old and the new limit, which may be the value of a case, and how many people decided when. Exceptions are only links to their requests (`evidence["exceptions"]`), without values or names.
+- **Switching it off or on.** `human_config.suggest_limits: false` leaves a human node out. One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
+- **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, get another answer than usual, the rule suggests to set the limit back.

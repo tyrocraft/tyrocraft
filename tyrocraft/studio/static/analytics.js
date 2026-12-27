@@ -369,7 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", prompt: "Prompt", schema: "Output schema" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named); "scale" multiplies a number, rounded up to the next hundred
@@ -526,6 +526,10 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
+    recommendation.evidence?.needs ? el("p", { class: "muted" }, `Suggested from ${recommendation.evidence.needs} on (`, el("a", { href: "#/settings" }, "Settings"), " → Recommendations).") : null,
+    recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `Decided another way: ${recommendation.evidence.exceptions.length}`),
+      el("ul", {}, recommendation.evidence.exceptions.map((e) =>
+        el("li", {}, el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, `Request in run ${e.run_id.slice(0, 8)}`))))) : null,
     el("div", { class: "recommendation-actions" },
       action && file
         ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",

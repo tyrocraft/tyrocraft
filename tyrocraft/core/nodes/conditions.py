@@ -8,7 +8,7 @@ from jsonpath_ng.exceptions import JsonPathParserError
 
 from ..schema_utils import get_value_by_path
 from ..workflow_exceptions import ConditionEvaluationError, NodeExecutionError
-from .base import NodeBase, NodeExecutionResult, _awaited
+from .base import NodeBase, NodeExecutionResult, _awaited, asked_as_check
 
 
 class ConditionBase(NodeBase):
@@ -211,7 +211,8 @@ class ConditionBase(NodeBase):
                         original_error=ValueError("Node executor callback not configured"),
                         workflow_id=self._workflow_id,
                     )
-                result = await _awaited(callback({"node_id": decision["branch"]}))
+                with asked_as_check(decision):
+                    result = await _awaited(callback({"node_id": decision["branch"]}))
         if result is not None and result.success:
             self._data_router.store_output(decision["branch"], result.output)
         return decision, result

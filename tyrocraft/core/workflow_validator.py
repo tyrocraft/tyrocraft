@@ -375,6 +375,18 @@ class WorkflowValidator:
                     errors.append(
                         f"Conditional node '{node_id}' if_false references non-existent node '{if_false}'"
                     )
+                people = [
+                    branch
+                    for branch in (if_true, if_false)
+                    if any(
+                        n.get("node_id") == branch and n.get("node_type") == "human" for n in nodes
+                    )
+                ]
+                if conditional_config.get("control") and len(people) != 1:
+                    errors.append(
+                        f"Conditional node '{node_id}' has a control, so exactly one of if_true "
+                        "and if_false must be a human node"
+                    )
             # Check switch case branches
             if node.get("node_type") == "switch":
                 switch_config = node.get("switch_config", {})

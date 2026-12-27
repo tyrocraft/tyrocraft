@@ -252,6 +252,7 @@
         conditional.if_true = swap(conditional.if_true);
         conditional.if_false = swap(conditional.if_false);
         conditional.condition = swapPath(conditional.condition);
+        if (conditional.control) conditional.control.condition = swapPath(conditional.control.condition);
       }
       const switchConfig = node.switch_config;
       if (switchConfig) {

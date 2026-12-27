@@ -343,6 +343,18 @@ Conditions are either simple paths (`node_id.output.field`, `workflow_input.fiel
 
 The output is `{condition_result, branch_executed, branch_output}`. The branch's output can also be mapped by its own ID, e.g. `contract_analysis.output`, which keeps the last output of a branch inside a loop when a later iteration doesn't take it. The same holds for a switch's cases.
 
+If one branch is a human node, `control` still sends it some cases after its limit was changed, to check the new one ([decision limits](../../docs/guide/analytics.md#decision-limits)):
+
+```json
+"conditional_config": {
+  "condition": "cost.output.total > 150",
+  "if_true": "approve",
+  "control": { "condition": "cost.output.total > 100", "share": 0.2 }
+}
+```
+
+A random `share` (0 to 1) of the cases that only the condition in `control` sends to the human node go there too. Then `condition_result` is that of the branch taken, and the output has `control: true`. It never spares anyone a question, and a dry run ignores it.
+
 ### Switch Node
 
 Routes execution to one of multiple branches based on a string value. This is ideal for multi-way routing scenarios like selecting prompt builders based on method recommendations (as the bundled workflow builder does).
@@ -422,6 +434,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `title` (required): One line for the person's inbox
 - `message`: What to check or decide
 - `severity`: `low`, `medium` (default), `high` or `critical`
+- `suggest_limits`: whether recommendations may suggest to ask this node less often ([decision limits](../../docs/guide/analytics.md#decision-limits)); unset, yes unless an action has `approves`
 - `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `tyrocraft/workflows/clarify_task.json`.
 - `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
 - `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy

@@ -102,6 +102,24 @@ class TestReads:
         assert uc.workflow_recommendations(context, "flow", 200).recommendations == []
         assert uc.workflow_analytics(context, "flow").runs == 5
 
+    def test_thresholds_of_recommendations(self, store: Path) -> None:
+        context = AppContext.from_settings(store, settings_path=_settings(store))
+        assert context.recommendation_options() == {}  # the defaults of the rules
+        settings = {
+            "recommendation_error_share": 30,
+            "recommendation_limit_cases": 25,
+            "recommendation_limit_share": 95,
+            "recommendation_check_share": 50,
+        }
+        context = AppContext.from_settings(store, settings_path=_settings(store, **settings))
+        assert context.recommendation_options() == {
+            "error_share": 0.3,
+            "limit_cases": 25,
+            "limit_share": 0.95,
+            "check_share": 0.5,
+        }
+        assert uc.workflow_recommendations(context, "flow", 200).recommendations != []
+
 
 class TestActions:
     def test_acknowledge(self, ctx: AppContext) -> None:

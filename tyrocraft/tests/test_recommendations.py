@@ -446,6 +446,8 @@ class TestSpeed:
             rec.run([_task(node_id=n, duration_ms=3000) for n in "ab"])
         item = refresh_recommendations(rec.status, "flow", definition=definition)
         assert item is not None and [r.id for r in item.recommendations] == ["speed::dag"]
+        needs = "10 executions of each step, and 10% and 0.5 s of the run time to gain"
+        assert (item.recommendations[0].evidence or {})["needs"] == needs
         accept_recommendation(rec.status, "flow", "speed::dag", "ada")
         item = refresh_recommendations(rec.status, "flow", definition=definition)
         assert item is not None and item.recommendations == []
