@@ -16,7 +16,6 @@ resolution-markers = [
 
 [[package]]
 name = "agent-framework"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -88,7 +87,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.29.0" },
     { name = "uvicorn", marker = "extra == 'studio'", specifier = ">=0.29.0" },
 ]
-provides-extras = ["openapi", "studio", "dev"]
+provides-extras = ["dev", "openapi", "studio"]
 
 [[package]]
 name = "annotated-doc"
