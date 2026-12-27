@@ -216,7 +216,7 @@ def test_every_command_names_a_client_method() -> None:
     from agent_framework.interfaces.client import Client
 
     assert all(callable(getattr(Client, m)) for m in methods)
-    assert [c.group for c in commands.COMMANDS if c.call] == ["analytics"]
+    assert [c.group for c in commands.COMMANDS if c.call] == ["run", "analytics"]
 
 
 def test_remote_smoke(run: Cli, project: Project, monkeypatch: Any) -> None:

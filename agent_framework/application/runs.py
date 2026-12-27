@@ -851,6 +851,25 @@ def start_draft_run(
     return _queue_run(ctx, definition, workflow_input, True, ["draft", *tags], run_id=run_id)
 
 
+def start_definition(
+    ctx: "AppContext", definition: Record, workflow_input: Record, dry_run: bool = False
+) -> str:
+    """Queue a run of a definition that isn't one of the project's workflows; its run ID.
+
+    Raises:
+        Unavailable: It needs a model and there is none (and not a dry run)
+        Invalid: The definition isn't valid, or other preflight problems
+    """
+    run_engine = engine(ctx, dry_run)
+    valid, errors = run_engine.validate(definition)
+    if valid:
+        check_model(run_engine, definition)
+        errors = run_engine.preflight(definition, workflow_input)
+    if errors:
+        raise Invalid("The run can't start", errors)
+    return _queue_run(ctx, definition, workflow_input, dry_run)
+
+
 def _dry_run_tagged(definition: Record) -> Record:
     """``definition`` with the tag of a dry run."""
     tags = [tag for tag in definition.get("tags", []) if tag != DRY_RUN_TAG]

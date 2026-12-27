@@ -29,10 +29,12 @@ import argparse
 import os
 import signal
 import sys
+import textwrap
 import threading
+from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 #: Not from PyPI: agent-framework there is another project
 NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" in a checkout'
@@ -61,13 +63,26 @@ class _Version(argparse.Action):
         parser.exit(0)
 
 
+class _Parser(argparse.ArgumentParser):
+    """Names the closest commands instead of listing all of them."""
+
+    def _check_value(self, action: argparse.Action, value: Any) -> None:
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            close = get_close_matches(str(value), list(action.choices), n=3, cutoff=0.6)
+            hint = f"did you mean {' or '.join(close)}?" if close else f"see {self.prog} --help"
+            raise argparse.ArgumentError(None, f"there is no command '{value}': {hint}")
+        super()._check_value(action, value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``agent-framework`` parser with every command (the CLI reference is generated from it)."""
-    parser = argparse.ArgumentParser(prog="agent-framework")
+    parser = _Parser(prog="agent-framework", formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--version", action=_Version, nargs=0, help="Print the version and where it is installed"
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(
+        dest="command", required=True, metavar="COMMAND", help=argparse.SUPPRESS
+    )
     studio = commands.add_parser(
         "studio", help="Serve the Workflow Studio, a web view of workflows and their runs"
     )
@@ -164,11 +179,31 @@ def build_parser() -> argparse.ArgumentParser:
     from .interfaces.commands import add_commands
 
     common = argparse.ArgumentParser(add_help=False)
-    _add_studio_options(common)
-    _add_server_option(common)
-    common.add_argument("--json", action="store_true", help="Print the API's JSON body")
+    common.add_argument("--json", action="store_true", help="Print the result as JSON")
+    project = common.add_argument_group(
+        "project options", "Which project to work on, and with what (default: that of this folder)"
+    )
+    _add_studio_options(project)
+    _add_server_option(project)
     add_commands(commands, common)
+    parser.description = _overview({a.dest: a.help or "" for a in commands._choices_actions})
     return parser
+
+
+def _overview(helps: Dict[str, str]) -> str:
+    """The commands by what they are for (:data:`SECTIONS`), each with its help."""
+    from .interfaces.command_help import SECTIONS
+
+    column = max(map(len, helps)) + 4
+    lines = ["Validated LLM agent workflows."]
+    for title, names in SECTIONS:
+        lines += ["", f"{title}:"]
+        for name in names:
+            indent = " " * column
+            text = textwrap.fill(helps[name], 100, initial_indent=indent, subsequent_indent=indent)
+            lines.append(f"  {name}".ljust(column) + text[column:])
+    lines += ["", "agent-framework COMMAND --help shows a command's arguments."]
+    return "\n".join(lines)
 
 
 def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -221,7 +256,7 @@ def _add_allowed_host(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_studio_options(parser: argparse.ArgumentParser) -> None:
+def _add_studio_options(parser: argparse._ActionsContainer) -> None:
     """The studio's options, which ``studio`` and ``mcp`` share."""
     parser.add_argument(
         "--store",
@@ -311,7 +346,7 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
     _add_server_option(parser, _ON_SERVER)
 
 
-def _add_server_option(parser: argparse.ArgumentParser, helptext: Optional[str] = None) -> None:
+def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[str] = None) -> None:
     parser.add_argument(
         "--server",
         metavar="URL",
@@ -329,7 +364,9 @@ def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
         return HttpClient(args.server)
     from .application.context import AppContext
 
-    ctx = _from_studio_options(parser, args, AppContext.from_settings)
+    command = getattr(args, "client_command", None)
+    reads = command is not None and command.reads
+    ctx = _from_studio_options(parser, args, AppContext.from_settings, reads)
     ctx.own_runs = set()  # a command executes what it starts, not what others left behind
     return LocalClient(ctx)
 
@@ -414,9 +451,15 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
 
 
 def _from_studio_options(
-    parser: argparse.ArgumentParser, args: argparse.Namespace, factory: Callable[..., Any]
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    factory: Callable[..., Any],
+    reads: bool = False,
 ) -> Any:
-    """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options."""
+    """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options.
+
+    Without a project, one in the home folder is used, and created unless the command only
+    ``reads``: then it works on an empty one that isn't kept."""
     from .core.nosql_engine import store_file, store_problem
 
     if args.store is not None and (problem := store_problem(args.store, creatable=True)):
@@ -437,17 +480,27 @@ def _from_studio_options(
         parser.error(f"no model registry at {store_file(args.model_registry)}")
     from .application.project_settings import SETTINGS_FILE, SettingsError, home_settings
 
+    store = args.store
+    assets = args.assets
+    settings_path: Optional[Path]
     if args.settings:
         settings_path = args.settings
     elif args.store:
         settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE
     elif Path(SETTINGS_FILE).is_file():
         settings_path = Path(SETTINGS_FILE)
+    elif home_settings(create=False).is_file():
+        settings_path = home_settings()
+    elif reads:
+        settings_path, store = None, "sqlite:///:memory:"
+        assets = assets or ("files" if args.workflows or args.schemas or args.prompts else "store")
     else:
         settings_path = home_settings()
+        if args.command != "studio":
+            print(f"Using the project in {settings_path.parent}", file=sys.stderr)
     try:
         return factory(
-            args.store,
+            store,
             args.workflows,
             args.schemas,
             args.prompts,
@@ -456,7 +509,7 @@ def _from_studio_options(
             args.mcp,
             args.model_registry,
             base_url=args.base_url,
-            assets=args.assets,
+            assets=assets,
             settings_path=settings_path,
         )
     except SettingsError as e:

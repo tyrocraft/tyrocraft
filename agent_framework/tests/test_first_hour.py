@@ -87,6 +87,25 @@ def test_an_empty_registry_leaves_the_default_model(tmp_path: Path) -> None:
     assert not result.success and "No suitable model" in result.error and not asked
 
 
+def test_a_node_without_requirements_takes_the_default_else_the_registrys_first(
+    tmp_path: Path,
+) -> None:
+    file = _registry(tmp_path / "r.db")
+    with ModelRegistry(db_path=file) as registry:
+        for name, score in (("weak", 0.6), ("strong", 0.95)):
+            scores = dict.fromkeys(("reasoning", "json_output", "instruction_following"), score)
+            empty: Any = dict.fromkeys(
+                ("basic_info", "performance_characteristics", "constraints"), {}
+            )
+            registry.add_model(
+                {"model_id": name, "capability_scores": scores, "domain_tags": [], **empty}
+            )
+    for default, expected in (("mine", "mine"), (None, "weak")):
+        result, asked = _run_with(file, default)
+        assert result.success, result.error
+        assert asked == [expected]
+
+
 def test_a_directory_given_is_used(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run = ("runs", "start", "flow.json", "--input", "input.json", "--dry-run", "--workflows", ".")
     assert _cli(*run) == 0

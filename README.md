@@ -118,6 +118,12 @@ else:
     print(f"Failed: {result.error}")
 ```
 
+**From the command line**, a workflow file runs without any Python, and its run is recorded for the [Workflow Studio](docs/guide/studio.md):
+
+```bash
+agent-framework run ./flow.json --input input.json --base-url http://localhost:8000/v1 --model NAME
+```
+
 **Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
 
 **Choosing the model.** The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them. How a task node's model is chosen otherwise (`selected_model`, the model registry, `suggested_model`) is in the [AgentComponent Configuration](./agent_framework/docs/workflow_definition_schema.md#agentcomponent-configuration) reference.

@@ -5,7 +5,7 @@ client method. Its arguments come from the method's signature: parameters
 without a default (and those in ``Command.positional``) become positional
 arguments (``responder`` is always the ``--responder`` option), the others ``--options`` typed by their annotation
 (``bool`` a flag, ``int``/``float`` a number, ``List[str]`` repeatable). The
-help text is the method's docstring, an argument's help text its entry in :data:`PARAM_HELP`. Document parameters (:data:`JSON_PARAMS`)
+help texts are in :mod:`agent_framework.interfaces.command_help`. Document parameters (:data:`JSON_PARAMS`)
 take a file path, ``-`` for stdin, or JSON text.
 
 A command with ``call`` (``analytics``) runs that function on the client instead:
@@ -24,6 +24,7 @@ import sys
 import time
 import typing
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import (
     Any,
@@ -47,8 +48,10 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
-from agent_framework.application.models import Run, WorkflowExport, dump
-from agent_framework.interfaces.client import Client
+from agent_framework.application.models import Run, RunAccepted, WorkflowExport, dump
+from agent_framework.application.runs import start_definition
+from agent_framework.interfaces.client import Client, LocalClient
+from agent_framework.interfaces.command_help import COMMAND_HELP, GROUP_HELP, PARAM_HELP
 
 #: Exit code per error type (the first match in the error's MRO); 1 otherwise.
 EXIT_CODES: Dict[Type[ApplicationError], int] = {
@@ -69,25 +72,15 @@ CANCEL_WAIT_SECONDS = 5.0
 JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml", "calls"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
-#: Help text of each command argument, by parameter name (one table for every command).
-PARAM_HELP = {
-    "xml": "a BPMN 2.0 file, - for stdin",
-    "calls": 'JSON or a file: {"<call activity ID>": "<workflow file>"}, null to leave the call '
-    "out; default: the offered workflow whose workflow_id the file calls",
-    "clarify": "ask for what the file leaves open first (a conversation on the Studio's run page)",
-    "leave_out": "build without the elements that can't be converted",
-    "workflow_id": "the workflow's id (where optional, left out means every workflow)",
-    "node": "one node of the workflow: segments and top errors (needs workflow_id)",
-    "last": "runs for the history, node analysis and recommendations: a number or all",
-    "from_node": "an earlier node to resume from (one of the resume plan's from_nodes)",
-    "nodes": 'JSON or a file: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
-    "the same output schema",
-    "overwrite": "change the prompt if there is another one at that path",
-    "mode": "stored (the file as saved), self_contained (schema and prompt files inlined), bpmn "
-    "(a diagram with the self-contained definition in it) or bpmn_diagram (only the diagram)",
-}
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
 ACTIVE = ("queued", "running")
+
+
+#: How the names of the methods that only read start
+READS = (
+    *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
+    *("run_events", "events", "logs", "improvement_evidence", "browse"),
+)
 
 
 @dataclass(frozen=True)
@@ -102,7 +95,17 @@ class Command:
     text: Tuple[str, ...] = ()  # document parameters passed as text, verbatim
     positional: Tuple[str, ...] = ()  # optional parameters taken as positional arguments
     # instead of the method: call(client, **arguments) -> (result printed as JSON, exit code)
-    call: Optional[Callable[..., Tuple[Any, int]]] = None
+    # (of one that starts a run: -> RunAccepted)
+    call: Optional[Callable[..., Any]] = None
+
+    @property
+    def name(self) -> str:
+        return f"{self.group} {self.action}" if self.action else self.group
+
+    @property
+    def reads(self) -> bool:
+        """Whether it only reads, so that it creates no project of its own."""
+        return self.call is analytics or self.method.startswith(READS)
 
     @property
     def function(self) -> Callable[..., Any]:
@@ -160,8 +163,35 @@ def analytics(
     return result, int(bool(found) or worse(trends))
 
 
+def run_file(
+    client: Client,
+    file: str,
+    workflow_input: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
+) -> RunAccepted:
+    """Start a run of the workflow file at a path, recorded in the project as every run."""
+    if not isinstance(client, LocalClient):
+        raise BadRequest(
+            "run executes a file of this machine: leave out --server, or save the workflow there "
+            "(workflows save) and use runs start"
+        )
+    path = Path(file)
+    if not path.is_file():
+        raise NotFound(f"no such file: {file}")
+    try:
+        definition = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Invalid(f"{file} is not a JSON file: {e}") from e
+    if not isinstance(definition, dict):
+        raise Invalid(f"{file} is not a workflow definition: it has to be a JSON object")
+    return RunAccepted(
+        run_id=start_definition(client.ctx, definition, workflow_input or {}, dry_run)
+    )
+
+
 _VERB_ONLY = ("action", "response", "idempotency_key")
 COMMANDS: Tuple[Command, ...] = (
+    Command("run", None, "run_file", call=run_file),
     Command("workflows", "list", "list_workflows"),
     Command("workflows", "get", "get_workflow"),
     Command("workflows", "validate", "validate_workflow"),
@@ -173,14 +203,14 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "list", "list_runs"),
     Command("runs", "get", "get_run"),
     Command("runs", "node", "get_node_run"),
-    Command("runs", "start", "start_run"),
+    Command("runs", "start", "start_run", exclude=("started_by",)),
     Command("runs", "resume", "resume_run"),
     Command("runs", "resume-plan", "resume_plan"),
     Command("runs", "cancel", "cancel_run"),
     Command("runs", "events", "run_events"),
     Command("events", None, "events"),
     Command("logs", None, "logs"),
-    Command("build", None, "start_build"),
+    Command("build", None, "start_build", exclude=("started_by",)),
     Command("bpmn", "read", "read_bpmn", text=("xml",)),
     Command("bpmn", "build", "build_bpmn", text=("xml",)),
     Command("escalations", "list", "list_escalations"),
@@ -227,27 +257,32 @@ COMMANDS: Tuple[Command, ...] = (
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )
 #: Commands that start a run: ``--wait`` prints the finished run.
-STARTS = ("start_run", "start_build", "build_bpmn", "resume_run")
+STARTS = ("run_file", "start_run", "start_build", "build_bpmn", "resume_run")
 
 
 def add_commands(
-    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    commands: "argparse._SubParsersAction[Any]",
     common: argparse.ArgumentParser,
 ) -> None:
     """Add every command of :data:`COMMANDS` to ``commands``; ``common`` is their parent
     parser (the client options: ``--server``, ``--store``, ``--settings``, ...)."""
     groups: Dict[str, Any] = {}
     for command in COMMANDS:
-        doc = inspect.getdoc(command.function) or ""
-        summary = " ".join(doc.split("\n\n")[0].split()).replace("``", "")
+        summary = COMMAND_HELP[command.name]
         if command.action is None:
-            parser = commands.add_parser(command.group, help=summary, parents=[common])
+            parser = commands.add_parser(
+                command.group, help=summary, description=summary, parents=[common]
+            )
         else:
             if command.group not in groups:
-                group = commands.add_parser(command.group, help=f"{command.group.capitalize()}")
+                group = commands.add_parser(
+                    command.group,
+                    help=GROUP_HELP[command.group],
+                    description=GROUP_HELP[command.group],
+                )
                 groups[command.group] = group.add_subparsers(dest="action", required=True)
             parser = groups[command.group].add_parser(
-                command.action, help=summary, parents=[common]
+                command.action, help=summary, description=summary, parents=[common]
             )
         _add_arguments(parser, command)
         if command.method in STARTS:
@@ -280,16 +315,15 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
         kind = _kind(hint)
         if param.name in JSON_PARAMS:
             meta = "JSON" if param.name not in command.text else "FILE"
-            helptext = "a file, - for stdin" + (", or JSON text" if meta == "JSON" else "")
-            kwargs: Dict[str, Any] = {"metavar": meta, "help": helptext}
+            kwargs: Dict[str, Any] = {"metavar": meta}
         elif kind is bool:
             kwargs = {"action": "store_true"}
         elif kind is list:
             kwargs = {"action": "append", "metavar": name.upper()}
         else:
             kwargs = {"type": kind} if kind in (int, float) else {}
-        if param.name in PARAM_HELP:
-            kwargs["help"] = PARAM_HELP[param.name]
+        help_text = PARAM_HELP.get(f"{command.name}.{param.name}") or PARAM_HELP[param.name]
+        kwargs["help"] = help_text.replace("%", "%%")
         required = param.default is inspect.Parameter.empty
         if param.name in command.positional:
             parser.add_argument(param.name, nargs="?", default=param.default, **kwargs)
@@ -350,14 +384,15 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             )
             for p in command.params
         }
-        if command.call is not None:
+        if command.call is not None and command.method not in STARTS:
             result, code = command.call(client, **kwargs)
             print(json.dumps(result, indent=2, default=str))
             sys.exit(code)
         if getattr(args, "follow", False):
             _follow(client, kwargs["run_id"], kwargs["after"], args.json)
             return
-        result = getattr(client, command.method)(**command.fixed, **kwargs)
+        method = partial(command.call, client) if command.call else getattr(client, command.method)
+        result = method(**command.fixed, **kwargs)
         for warning in getattr(result, "warnings", []) if command.method in STARTS else []:
             print(f"warning: {warning}", file=sys.stderr)
         if command.method in STARTS and (local or args.wait or args.output_only):

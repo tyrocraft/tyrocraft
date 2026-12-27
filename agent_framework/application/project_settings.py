@@ -451,12 +451,12 @@ def save_settings(path: Path, settings: StudioSettings) -> None:
     os.replace(temporary, path)
 
 
-def home_settings() -> Path:
+def home_settings(create: bool = True) -> Path:
     """``~/.agent-framework/studio.json``, created on first use with a SQLite store
     (``workflow_status.sqlite``) that keeps the assets too (``assets: store``); an
-    existing file is kept as it is."""
+    existing file is kept as it is. ``create`` off: only its path."""
     path = Path.home() / HOME_FOLDER / SETTINGS_FILE
-    if not path.is_file():
+    if create and not path.is_file():
         save_settings(
             path, StudioSettings(store="sqlite:///workflow_status.sqlite", assets="store")
         )
