@@ -48,12 +48,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_the_quick_start_of_the_readme_runs(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     section = (ROOT / "README.md").read_text().split("## Quick Start")[1]
     code = re.search(r"```python\n(.*?)```", section, re.S)
     assert code
-    monkeypatch.chdir(ROOT)
+    monkeypatch.chdir(tmp_path)  # as after `pip install`: without the repository's files
     monkeypatch.setattr(openai, "OpenAI", lambda **options: DryRunClient())
     exec(code.group(1), {})  # noqa: S102 - the README's own code
     assert isinstance(json.loads(capsys.readouterr().out), dict)

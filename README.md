@@ -85,6 +85,8 @@ Dependencies and extras are declared in [`pyproject.toml`](./pyproject.toml).
 
 ```python
 import json
+from importlib.resources import files
+
 from openai import OpenAI
 from tyrocraft.core import WorkflowEngine
 
@@ -102,9 +104,9 @@ engine = WorkflowEngine(
     default_model="Qwen/Qwen2.5-7B-Instruct",  # the model your server serves
 )
 
-# Load and execute a workflow
-with open("./tyrocraft/workflows/templates/simple_sequential_workflow.json") as f:
-    workflow_def = json.load(f)
+# Load and execute one of the example workflows that come with the package
+templates = files("tyrocraft") / "workflows" / "templates"
+workflow_def = json.loads((templates / "simple_sequential_workflow.json").read_text())
 
 workflow_input = {
     "feedback_items": [
