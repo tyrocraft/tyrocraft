@@ -429,6 +429,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         if workflow_id is None:
             items = (await call(client.list_recommendations))["items"]
         else:
+            await check_workflow(workflow_id)
             items = [await call(client.workflow_recommendations, workflow_id)]
         return {
             "workflows": [
@@ -452,6 +453,8 @@ def build_server(client: AsyncClient) -> MCPServer:
         ones wait for a person's approval.
         """
         listing = await call(client.list_lessons, workflow_id, status)
+        if workflow_id is not None and not listing["lessons"]:
+            await check_workflow(workflow_id)
         return {"lessons": listing["lessons"]}
 
     @tool("List decisions", READS)
@@ -466,7 +469,10 @@ def build_server(client: AsyncClient) -> MCPServer:
         kind from each source were accepted. ``effect``: the node before and after an
         applied recommendation.
         """
-        return await call(client.list_decisions, workflow_id, limit)
+        listing = await call(client.list_decisions, workflow_id, limit)
+        if workflow_id is not None and not listing["decisions"]:
+            await check_workflow(workflow_id)
+        return listing
 
     @tool("Propose a lesson", ADDS)
     async def propose_lesson(

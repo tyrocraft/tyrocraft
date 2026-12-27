@@ -637,6 +637,12 @@ def start_draft_run(ctx: "AppContext", definition: Record, workflow_input: Recor
     return _queue_run(ctx, definition, workflow_input, True, ["draft"])
 
 
+def _dry_run_tagged(definition: Record) -> Record:
+    """``definition`` with the tag of a dry run."""
+    tags = [tag for tag in definition.get("tags", []) if tag != DRY_RUN_TAG]
+    return {**definition, "tags": [*tags, DRY_RUN_TAG]}
+
+
 def _queue_run(
     ctx: "AppContext",
     definition: Record,
@@ -647,9 +653,10 @@ def _queue_run(
 ) -> str:
     """Launch a checked run of ``definition`` with ``tags`` added; its run ID."""
     # Recorded with the run: dry runs' placeholder outputs are recognised, scheduled runs found
-    tags = [*tags, *([DRY_RUN_TAG] if dry_run else [])]
     if tags:
         definition = {**definition, "tags": [*definition.get("tags", []), *tags]}
+    if dry_run:
+        definition = _dry_run_tagged(definition)
 
     run_id = uuid.uuid4().hex
     spec = {
@@ -762,7 +769,8 @@ def _resume(
                 f"'{file}' is workflow '{changed['workflow_id']}', "
                 f"the run is of '{definition['workflow_id']}'"
             )
-        definition = changed
+        # The tag says what kind of run it is, not what the workflow is
+        definition = _dry_run_tagged(changed) if was_dry_run else changed
     else:
         check_model(run_engine, definition)
         if errors := run_engine.preflight(definition, workflow_input):

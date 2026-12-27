@@ -216,6 +216,7 @@ def test_an_unknown_name_in_side_effects_is_an_error() -> None:
     engine = WorkflowEngine(llm_client=ScriptedLLM().client, mcp_servers={"calc": entry})
     result = engine.execute(_workflow(_tool_node("write_note", None, text="x")), {"text": "x"})
     assert not result.success and "names tools it doesn't have: write-note" in str(result.error)
+    assert "Cannot connect" not in str(result.error)
 
 
 def test_a_dry_run_calls_no_tool() -> None:

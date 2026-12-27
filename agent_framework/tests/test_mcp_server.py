@@ -145,6 +145,9 @@ def test_every_tool_says_what_it_does_to_the_project() -> None:
             "did you mean: reply_approval.json",
         ),
         ("get_workflows", {"x": 1}, "it takes: none"),
+        ("get_recommendations", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
+        ("get_lessons", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
+        ("get_decisions", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
     ],
 )
 def test_wrong_arguments_are_refused_with_the_valid_choices(
@@ -255,7 +258,9 @@ def test_runs_analytics_and_recommendations_are_evidence(session: Session, tmp_p
         assert [r["id"] for r in one[0]["recommendations"]] == [
             r["id"] for r in every[0]["recommendations"]
         ]
-        assert await _call(client, "get_recommendations", workflow_id="none") == {"workflows": []}
+        assert await _call(client, "get_recommendations", workflow_id="reply_approval") == {
+            "workflows": []
+        }
 
     session(scenario)
 
@@ -284,7 +289,7 @@ def test_lessons_are_listed_and_proposed_but_not_used(session: Session) -> None:
         listed = await _call(client, "get_lessons", workflow_id=status["workflow_id"])
         assert [m["lesson_id"] for m in listed["lessons"]] == [proposed["lesson_id"]]
         assert await _call(client, "get_lessons", status="active") == {"lessons": []}
-        assert await _call(client, "get_lessons", workflow_id="other") == {"lessons": []}
+        assert await _call(client, "get_lessons", workflow_id="reply_approval") == {"lessons": []}
 
         suggested = await _call(
             client,
