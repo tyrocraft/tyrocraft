@@ -128,26 +128,27 @@ With `--http`, requests from web pages of other hosts are refused, as are host n
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Kind | Does |
 |---|---|---|
-| `get_workflows()` | reads | List the stored workflows, then the prebuilt ones, by file. |
-| `get_workflow_definition(file, type)` | reads | A workflow's definition (`full`), or its input or output JSON Schema. |
+| `get_workflows(search, prebuilt, offset)` | reads | List the stored workflows, then the prebuilt ones, by file. |
+| `get_workflow_definition(file, type, path)` | reads | A workflow's definition (`full`), or its input or output JSON Schema. |
 | `validate_workflow(workflow)` | reads | Validate a workflow definition without storing or running it. |
 | `save_workflow(file, workflow)` | adds | Store a valid workflow definition as `file` (a relative path ending in .json). |
 | `build_workflow(task_name, task_description, clarifications, dry_run, without_model)` | adds | Start building a workflow for a task with the prebuilt workflow builder. |
 | `execute_workflow(file, workflow_input, dry_run)` | acts | Start a run of a workflow; returns its `run_id` at once. |
-| `get_execution_status(run_id)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
-| `get_execution_events(run_id, after)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. Pass `next_after` as `after` to get only newer ones; `finished`: no more will come. |
+| `get_execution_status(run_id, output_path)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
+| `get_node_execution(run_id, node_run_id, path)` | reads | One node execution of a run, to find out why it failed or did what it did. |
+| `get_execution_events(run_id, after, wait_seconds, limit)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. |
 | `resume_execution(run_id, file, preview, from_node)` | acts | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
 | `cancel_execution(run_id)` | acts | Cancel a running or suspended run, and its open escalations. |
 | `get_runs(workflow_id, status, limit)` | reads | The newest runs, of all workflows or one, also those started elsewhere. |
 | `get_workflow_analytics(workflow_id, node_id, last)` | reads | How well a workflow and each of its nodes did in its `last` runs. |
-| `get_recommendations(workflow_id)` | reads | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
-| `get_lessons(workflow_id, status)` | reads | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
+| `get_recommendations(workflow_id, offset)` | reads | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
+| `get_lessons(workflow_id, status, offset, limit)` | reads | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
 | `get_decisions(workflow_id, limit)` | reads | What people decided on suggested lessons, changes of lessons and recommendations, newest first, of all workflows or one. |
 | `propose_lesson(run_id, node_id, lesson, proposed_by)` | adds | Propose a lesson for a task node, from what it did in the run `run_id`. |
 | `suggest_lesson_change(lesson_id, action, reason, text, duplicates, proposed_by)` | adds | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
 | `propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt, proposed_by)` | adds | Recommend to change a task node's system prompt or output schema, for a person to apply or dismiss in the Studio. |
 | `get_improvement_targets(scope, limit)` | reads | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
-| `get_improvement_evidence(target_id)` | reads | What is known about a target's nodes, without data of their runs. |
+| `get_improvement_evidence(target_id, offset, whole)` | reads | What is known about a target's nodes, without data of their runs. |
 | `record_improvement_review(target_id, summary)` | adds | Record that you reviewed a target, with a `summary` of what you found: get_improvement_targets lists it again once there is something new. |
 <!-- END GENERATED: mcp-tools -->
 

@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
+from agent_framework.core.schema_validator import SchemaValidator  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.helpers import needs_browser  # noqa: E402
@@ -2913,3 +2914,44 @@ def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Pat
     assert out["edited"] == {"expressions": expressions, "count": count}
     assert out["removed"] == {"expressions": expressions}
     assert out["shown"] == 'expressions ← ["(${load.output.sum}) * 1.19"]'
+
+
+# ------------------------------------------------------------ errors of a form
+
+
+@needs_node
+def test_validation_errors_are_told_in_plain_words_at_their_field() -> None:
+    """From the messages the validator really gives, which stay as they are."""
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["message"],
+        "properties": {
+            "message": {"type": "string", "minLength": 1},
+            "note": {"type": "string", "minLength": 5, "maxLength": 8},
+            "count": {"type": "integer", "minimum": 1, "maximum": 9},
+            "tone": {"enum": ["warm", "formal"]},
+            "code": {"pattern": "^A"},
+            "items": {"type": "array", "items": {"type": "object", "required": ["order_id"]}},
+        },
+    }
+
+    def told(value: Dict[str, Any]) -> Any:
+        [error] = SchemaValidator.validate({"message": "x", **value}, schema)[1]
+        [found] = _lib(("fieldError", [f"Input validation: {error}"]))
+        assert found["original"].endswith(error)
+        return found["field"], found["text"]
+
+    [missing] = _lib(("fieldError", [SchemaValidator.validate({}, schema)[1][0]]))
+    assert (missing["field"], missing["text"]) == ("message", "Enter a message.")
+    assert told({"message": ""}) == ("message", "This can't be empty.")
+    assert told({"note": "abc"}) == ("note", "This is too short.")
+    assert told({"note": "abcdefghijk"}) == ("note", "This is too long.")
+    assert told({"count": 0}) == ("count", "This has to be at least 1.")
+    assert told({"count": 10}) == ("count", "This can be at most 9.")
+    assert told({"count": "x"}) == ("count", "This has to be a whole number.")
+    assert told({"tone": "rude"}) == ("tone", "Choose one of: warm, formal.")
+    assert told({"items": [{}]}) == ("items.0.order_id", "Enter an order id.")
+    field, text = told({"code": "B"})
+    assert field == "code" and "does not match" in text  # without a translation: as it is
+    assert _lib(("fieldError", ["No model configured"])) == [None]

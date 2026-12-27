@@ -220,6 +220,19 @@ def test_wrong_requests_are_answered_with_a_reason(client: TestClient) -> None:
         assert client.get("/api/browse", params={"path": path}).status_code == 404
 
 
+def test_impossible_paths_are_no_crash(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "s.json", settings_path=tmp_path / "studio.json")
+    with TestClient(app, raise_server_exceptions=False) as client:
+        settings = client.get("/api/settings").json()["settings"]
+        for wrong in ("x" * 5000, "a\x00b"):
+            assert client.post("/api/store/copy", json={"target": wrong}).status_code == 422
+            for field in ("store", "workflows", "mcp", "model_registry"):
+                answer = client.put("/api/settings", json={**settings, field: wrong})
+                assert answer.status_code == 422, (field, answer.text)
+            answer = client.put("/api/settings", json={**settings, "schemas": [wrong]})
+            assert answer.status_code == 422
+
+
 def test_every_reference_of_the_api_description_resolves(client: TestClient) -> None:
     description = client.get("/openapi.json").json()
     text = json.dumps(description)
