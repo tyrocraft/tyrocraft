@@ -483,12 +483,29 @@ def _interrupted(client: Client, run_id: Optional[str], local: bool) -> NoReturn
     sys.exit(EXIT_INTERRUPTED)
 
 
+#: The options that say which project a command works on, and with what
+PROJECT_OPTIONS = (
+    "server",
+    "settings",
+    "store",
+    "workflows",
+    "schemas",
+    "prompts",
+    "assets",
+    "base_url",
+    "model",
+    "mcp",
+    "model_registry",
+)
+
+
 def _how_to_go_on(run: Dict[str, Any], args: argparse.Namespace, local: bool) -> str:
     """What a suspended run waits for, and the commands that answer it and go on."""
     options = "".join(
         f" --{name.replace('_', '-')} {shlex.quote(str(value))}"
-        for name in ("server", "settings", "store", "workflows", "assets", "base_url", "model")
-        if (value := getattr(args, name, None)) is not None
+        for name in PROJECT_OPTIONS
+        if (given := getattr(args, name, None)) is not None
+        for value in (given if isinstance(given, list) else [given])
     )
     lines = [f"Run {run['run_id']} waits for a person."]
     for escalation in run.get("escalations") or []:

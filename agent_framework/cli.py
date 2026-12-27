@@ -29,6 +29,7 @@ import argparse
 import os
 import signal
 import sys
+import threading
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
@@ -324,6 +325,8 @@ def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     """A command of :mod:`agent_framework.interfaces.commands` on the chosen client."""
     from .interfaces.commands import run
 
+    if not args.server:
+        _stop_on_sigterm()  # it executes the run it starts
     client = _client(parser, args)
     try:
         run(client, args, local=not args.server)
@@ -351,6 +354,20 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
 def _stop_on_sigterm() -> None:
     """Treat SIGTERM like Ctrl-C, so that the process cleans up."""
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
+def _exit_on_signals(close: Callable[[], None]) -> None:
+    """End the process on SIGTERM and Ctrl-C, after ``close``. A stdio server waits for its
+    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself."""
+
+    def end(*_: Any) -> None:
+        closing = threading.Thread(target=close, daemon=True)  # the signal may have come
+        closing.start()  # while this thread held a lock that closing needs
+        closing.join(10)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
 
 
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -468,12 +485,9 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             else:
                 await server.run_stdio_async()
 
-    if not args.http:  # uvicorn handles signals itself
-        _stop_on_sigterm()
-    try:
-        anyio.run(serve)
-    except KeyboardInterrupt:
-        pass
+    if not args.http and not args.server:  # uvicorn handles signals itself
+        _exit_on_signals(ctx.close)
+    anyio.run(serve)
 
 
 async def _serve_http(
