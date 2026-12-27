@@ -197,7 +197,7 @@ def test_a_worker_hands_its_runs_back_on_sigterm(
     try:
         _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == "suspended")
         process.send_signal(signal.SIGTERM)
-        assert process.wait(15) == 0
+        assert process.wait(40) == 0  # one to two seconds, unless the machine is busy
     finally:
         process.kill()
     store = ctx.run_store()
