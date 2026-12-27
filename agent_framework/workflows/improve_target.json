@@ -112,6 +112,9 @@
       "input_mapping": {
         "target_id": {
           "from": "workflow_input.target_id"
+        },
+        "whole": {
+          "value": true
         }
       },
       "output_mapping": {

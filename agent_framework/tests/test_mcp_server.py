@@ -7,6 +7,7 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, Optional
 from unittest.mock import AsyncMock, Mock
 
@@ -16,6 +17,7 @@ pytest.importorskip("mcp")
 
 import httpx  # noqa: E402
 from mcp import Client  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
 from agent_framework.application.context import AppContext  # noqa: E402
@@ -24,7 +26,14 @@ from agent_framework.core import WorkflowValidator  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.recommendations import refresh_recommendations  # noqa: E402
 from agent_framework.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
-from agent_framework.mcp_server import build_server, tool_error  # noqa: E402
+from agent_framework.mcp_server import (  # noqa: E402
+    _limited,
+    _page,
+    _question,
+    _shown_nodes,
+    build_server,
+    tool_error,
+)
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
@@ -144,7 +153,7 @@ def test_every_tool_says_what_it_does_to_the_project() -> None:
             {"file": "reply_aproval.json", "workflow_input": {}},
             "did you mean: reply_approval.json",
         ),
-        ("get_workflows", {"x": 1}, "it takes: none"),
+        ("get_workflows", {"x": 1}, "it takes: search, prebuilt, offset"),
         ("get_recommendations", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
         ("get_lessons", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
         ("get_decisions", {"workflow_id": "nope"}, "No workflow has the ID 'nope'"),
@@ -206,6 +215,7 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "build_workflow",
             "execute_workflow",
             "get_execution_status",
+            "get_node_execution",
             "get_execution_events",
             "resume_execution",
             "cancel_execution",
@@ -524,7 +534,7 @@ def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch)
     clients = []
     monkeypatch.setattr(
         "agent_framework.mcp_server.build_server",
-        lambda client: clients.append(client) or build_server(client),
+        lambda client, studio: clients.append(client) or build_server(client),
     )
 
     cli.main(["mcp", "--server", "http://127.0.0.1:8765"])
@@ -538,3 +548,164 @@ def test_tool_error_joins_the_individual_errors() -> None:
     assert str(tool_error(Invalid("Bad", ["a", "b"]))) == "Bad: a; b"
     assert str(tool_error(Invalid("Bad", {"port": "too big"}))) == "Bad: port: too big"
     assert str(tool_error(Invalid("Bad"))) == "Bad"
+
+
+# ------------------------------------------------------------ following and understanding runs
+
+
+def test_a_long_value_is_replaced_by_the_sizes_of_its_parts() -> None:
+    value = {"report": {"title": "T", "sections": ["a" * 15_000, "b" * 15_000]}, "n": 1}
+    whole = _limited("output", value, None)
+    assert whole["output"] is None and whole["output_truncated"]
+    assert whole["output_size"] > 30_000 and whole["output_preview"].startswith('{"report"')
+    assert set(whole["output_parts"]) == {"report", "n"}
+    assert set(_limited("output", value, "report")["output_parts"]) == {
+        "report.title",
+        "report.sections",
+    }
+    parts = _limited("output", value, "report.sections")["output_parts"]
+    assert _limited("output", value, list(parts)[1])["output"] == "b" * 15_000  # as named there
+    long = {"text": "0123456789" * 3_000}
+    assert _limited("output", long, "text")["output_truncated"]
+    read = "".join(
+        _limited("output", long, f"text[{start}:{start + 15_000}]")["output"]
+        for start in (0, 15_000)
+    )
+    assert read == long["text"]
+    for wrong in ("nope", "report.sections[9]", "report..x", "n.x"):
+        with pytest.raises(ToolError, match="Nothing at"):
+            _limited("output", value, wrong)
+
+
+def test_lists_come_in_pages_that_fit() -> None:
+    items = [{"n": n, "text": "x" * 5_000} for n in range(10)]
+    seen, offset = [], 0
+    while True:
+        page = _page("items", items, offset)
+        assert len(json.dumps(page)) < 21_000
+        seen += page["items"]
+        if "next_offset" not in page:
+            break
+        offset = page["next_offset"]
+    assert seen == items
+    assert _page("items", items[:2], 0, 1) == {"items": items[:1], "total": 2, "next_offset": 1}
+    assert len(_page("items", ["x" * 30_000])["items"]) == 1  # one alone may be longer
+
+
+def test_workflows_are_found_by_words(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        own = await _call(client, "get_workflows", prebuilt=False)
+        assert [w["file"] for w in own["workflows"]] == [APPROVAL, SUMMARY]
+        found = await _call(client, "get_workflows", search="reply APPROVAL", prebuilt=False)
+        assert [w["file"] for w in found["workflows"]] == [APPROVAL]
+        whole = await _call(
+            client, "get_workflow_definition", file="prebuilt:workflow_builder.json"
+        )
+        assert whole["definition_truncated"] and whole["definition"] is None
+        assert "nodes" in whole["definition_parts"]
+        node = await _call(
+            client,
+            "get_workflow_definition",
+            file="prebuilt:workflow_builder.json",
+            path="nodes[0].node_id",
+        )
+        assert isinstance(node["definition"], str)
+
+    session(scenario)
+
+
+def test_a_waiting_run_says_what_it_asks(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        started = await _call(
+            client, "execute_workflow", file=APPROVAL, workflow_input=_example(APPROVAL)
+        )
+        status = await _status(client, started["run_id"], lambda s: bool(s["escalations"]))
+        [asked] = status["escalations"]
+        assert asked["kind"] == "human_task" and asked["title"]
+        assert asked["context"] and asked["context_truncated"] is False
+        assert {"approve", "reject"} <= {action["id"] for action in asked["actions"]}
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert not any("escalation" in n or "resolve" in n or "claim" in n for n in names)
+
+    session(scenario, llm_client=SchemaClient(), default_model="m")
+
+
+def test_where_to_answer_is_said_if_a_studio_is_known() -> None:
+    question = _question({"escalation_id": "e1", "actions": []}, "http://127.0.0.1:8765")
+    assert question["answer_at"] == "http://127.0.0.1:8765/#/escalations/e1"
+    assert _question({"escalation_id": "e1"}, None)["answer_at"] is None
+
+
+def test_a_failed_node_can_be_looked_into(session: Session) -> None:
+    class Wrong:
+        """A model that never answers with JSON."""
+
+        def __init__(self) -> None:
+            message = SimpleNamespace(content="sorry", tool_calls=None)
+            answer = SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+            create = SimpleNamespace(create=lambda **request: answer)
+            self.chat = SimpleNamespace(completions=create)
+
+    async def scenario(client: Client) -> None:
+        started = await _call(
+            client, "execute_workflow", file=SUMMARY, workflow_input=_example(SUMMARY)
+        )
+        status = await _status(client, started["run_id"], _done)
+        assert status["status"] == "failed"
+        [node] = status["nodes"]
+        about = {"run_id": started["run_id"], "node_run_id": node["node_run_id"]}
+        found = await _call(client, "get_node_execution", **about)
+        assert found["status"] == "failed" and found["data"]["input"]
+        assert found["llm"]["llm_attempts"] > 1 and found["llm"]["correction_errors"]
+        field = next(iter(found["data"]["input"]))
+        part = await _call(client, "get_node_execution", path=f"input.{field}", **about)
+        assert part["data"] == found["data"]["input"][field]
+        wrong = await _error(client, "get_node_execution", run_id="x", node_run_id="y")
+        assert "No node execution" in wrong
+
+    session(scenario, llm_client=Wrong(), default_model="m")
+
+
+def test_executions_of_a_loop_can_be_told_apart_and_are_cut_to_a_number() -> None:
+    nodes = [
+        {"node_id": "step", "node_run_id": str(n), "status": "succeeded", "loop_iteration": n}
+        for n in range(400)
+    ]
+    nodes[7]["status"] = "failed"
+    shown = _shown_nodes(nodes)
+    assert (shown[0]["loop_iteration"], len(shown)) == (7, 51)
+    assert shown[-1]["loop_iteration"] == 399
+
+
+def test_one_call_waits_for_the_next_change(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        started = await _call(
+            client, "execute_workflow", file=APPROVAL, workflow_input=_example(APPROVAL)
+        )
+        run_id, after, seen = started["run_id"], 0, []
+        while "suspended" not in seen:  # comes back when a person is asked, not after the time
+            page = await _call(
+                client, "get_execution_events", run_id=run_id, after=after, wait_seconds=20
+            )
+            assert page["events"], "it came back without anything new"
+            after = page["next_after"]
+            seen.append(page.get("status"))
+        began = asyncio.get_running_loop().time()
+        idle = await _call(
+            client, "get_execution_events", run_id=run_id, after=after, wait_seconds=0.6
+        )
+        assert idle["next_after"] >= after and not idle["finished"]
+        assert idle["events"] or asyncio.get_running_loop().time() - began >= 0.5
+        await _call(client, "cancel_execution", run_id=run_id)
+        while not page["finished"]:
+            page = await _call(
+                client, "get_execution_events", run_id=run_id, after=after, wait_seconds=20
+            )
+            after = page["next_after"]
+        few = await _call(client, "get_execution_events", run_id=run_id, limit=2)
+        assert len(few["events"]) == 2 and not few["finished"]
+        assert "less than or equal to 25" in await _error(
+            client, "get_execution_events", run_id=run_id, wait_seconds=60
+        )
+
+    session(scenario, llm_client=SchemaClient(), default_model="m")
