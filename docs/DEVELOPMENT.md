@@ -81,8 +81,11 @@ def test_component_execution():
 - **Several processes** need a SQLite store; TinyDB works in one process only. A finished run doesn't mean that its job is finished: wait for the job (`_finished_job` in `test_worker.py`).
 - **Agent memory.** The control group withholds lessons from some executions: set `control_share: 0` where a test expects a lesson in a prompt.
 - **A new [operation](ARCHITECTURE.md#layers)** needs a call in `client_contract.py`, its module in `MODULES` of `test_client_local.py` and its route in the count of `test_api.py`.
+- **Shared helpers.** What several test files need is in `helpers.py` (the browser) and `studio_helpers.py` (a Studio with runs, waiting for them); records, the client contract and an MCP server have modules of their own (`records.py`, `client_contract.py`, `mcp_test_server.py`). Don't import from another `test_*.py` in new tests: splitting that file would break yours.
 - **Any order, side by side.** The tests run in random order (`pytest-randomly`), and with `-n auto --dist loadgroup` spread over all cores (`pytest-xdist`), so a test can't rely on another one. Repeat an order with the seed that pytest prints: `--randomly-seed=N`. Tests that need each other belong in one class with `@pytest.mark.xdist_group("name")`.
 - **Time limit.** A test that takes more than 180 seconds fails with the stack of every thread (`pytest-timeout`).
+
+**Do the tests notice a mistake?** Coverage doesn't say so. Before a release, try it for the modules where a mistake is expensive (resume, approvals, tools, schedules): change one comparison or condition at a time (`<` to `<=`, `and` to `or`), by hand or with a tool such as [mutmut](https://mutmut.readthedocs.io) run through `uvx`, and run the module's tests. A change that no test notices needs a test, or is one that doesn't matter. There is no percentage to reach: it would lead to tests written for the number.
 
 ## Adding a bundled component
 
@@ -108,6 +111,14 @@ python -m agent_framework.scripts.rebuild_workflow_builder --check   # exit 1 if
 ```
 
 Both validate the definition and ignore the timestamp in its `metadata`. `test_rebuild_workflow_builder.py` runs the check, so a change by hand or a forgotten regeneration fails in CI.
+
+**After changing a prompt** in `agent_framework/prompts/`, check it with a real model, which no test does: before and after the change run
+
+```bash
+python -m agent_framework.scripts.check_prompts --base-url http://localhost:8000/v1 --model NAME
+```
+
+It has five typical workflows built, judges them with code (valid, dry run, the steps the task needs) and prints a table with the number of answers and tokens they took. Models vary, so run it twice before you conclude something from a small difference. It isn't part of CI.
 
 ## Documentation
 

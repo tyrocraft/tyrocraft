@@ -16,7 +16,7 @@ pytest.importorskip("fastapi")
 
 from agent_framework.scripts.generate_docs import anchors, headings  # noqa: E402
 from agent_framework.tests.helpers import needs_browser  # noqa: E402
-from agent_framework.tests.test_studio import _inbox_app  # noqa: E402
+from agent_framework.tests.studio_helpers import _inbox_app  # noqa: E402
 from agent_framework.tests.test_studio_ui import _serving  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"

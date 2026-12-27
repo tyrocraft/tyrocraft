@@ -20,12 +20,12 @@ from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.helpers import in_browser, needs_browser  # noqa: E402
-from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
-from agent_framework.tests.test_studio import (  # noqa: E402
+from agent_framework.tests.studio_helpers import (  # noqa: E402
     _SchemaClient,
     _start_approval,
     _wait_for,
 )
+from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 from agent_framework.tests.test_studio_ui import _serving  # noqa: E402
 
 NAME = 'await page.evaluate(() => localStorage.setItem("workflow-studio.responder", "Ann"));'

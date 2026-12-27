@@ -550,6 +550,8 @@ class TestLLMComponent:
         prompt = component._build_correction_prompt(invalid_output, validation_errors, attempt)
 
         assert "Custom correction instructions" in prompt
+        earlier = component._build_correction_prompt(invalid_output, validation_errors, 2)
+        assert "Custom correction instructions" not in earlier  # from the third attempt on
 
     def test_call_llm_with_strict_schema(self, component, mock_llm_client):
         """Test LLM call with strict schema enforcement."""

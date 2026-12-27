@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -38,6 +38,18 @@ from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests import test_bpmn
 from agent_framework.tests.helpers import needs_browser  # noqa: E402
+from agent_framework.tests.studio_helpers import (  # noqa: E402
+    _built,
+    _finished,
+    _inbox_app,
+    _load,
+    _open_escalation,
+    _say,
+    _start,
+    _start_approval,
+    _triage_input,
+    _wait_for,
+)
 from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
     HEADER,
     LESSON,
@@ -64,11 +76,6 @@ def _graph_status(graph: Dict[str, Any]) -> Dict[str, Any]:
 
     assert list(Draft7Validator(GRAPH_SCHEMA).iter_errors(graph)) == []
     return {element["id"]: element["status"] for element in graph["nodes"]}
-
-
-def _load(name: str) -> Dict[str, Any]:
-    with open(EXAMPLES_DIR / f"{name}.json", encoding="utf-8") as f:
-        return json.load(f)  # type: ignore[no-any-return]
 
 
 def _record(store_path: Path, name: str, llm_client: Any = None, capture: bool = False) -> str:
@@ -1038,27 +1045,6 @@ def test_cli_passes_prompt_directories(
 # ------------------------------------------------------------ starting runs (#169)
 
 
-def _start(client: TestClient, file: str, **body: Any) -> Any:
-    return client.post("/api/runs", json={"file": file, **body})
-
-
-def _finished(client: TestClient, run_id: str, timeout: float = 150) -> Dict[str, Any]:
-    """The run once it is no longer queued, running or suspended; every read on the way must succeed.
-
-    A suspended run resumes in its own thread a moment after an escalation is
-    resolved, so it is waited for too.
-    """
-    deadline = time.monotonic() + timeout
-    while True:
-        response = client.get(f"/api/runs/{run_id}")
-        assert response.status_code == 200, response.text
-        run: Dict[str, Any] = response.json()
-        if run["status"] not in ("queued", "running", "suspended"):
-            return run
-        assert time.monotonic() < deadline, "the run did not finish"
-        time.sleep(0.01)
-
-
 @pytest.fixture
 def run_store_path(tmp_path: Path) -> Path:
     path = tmp_path / "runs.json"
@@ -1615,40 +1601,6 @@ def test_graph_shape_changes_when_the_structure_does() -> None:
 # ------------------------------------------------------------ inbox and cancel (#173)
 
 
-class _SchemaClient:
-    """Answers task nodes with minimal valid outputs, as a real (not dry-run) client."""
-
-    def __init__(self) -> None:
-        from agent_framework.dry_run import DryRunClient
-
-        self.chat = DryRunClient().chat
-
-
-def _inbox_app(run_store_path: Path, **kwargs: Any) -> TestClient:
-    return TestClient(
-        create_app(
-            run_store_path, EXAMPLES_DIR, llm_client=_SchemaClient(), default_model="m", **kwargs
-        )
-    )
-
-
-def _start_approval(client: TestClient) -> str:
-    workflow = _load("reply_approval")
-    response = _start(
-        client, "reply_approval.json", input=workflow["workflow_input"]["examples"][0]
-    )
-    assert response.status_code == 202, response.text
-    return str(response.json()["run_id"])
-
-
-def _wait_for(check: Any, timeout: float = 150) -> Any:
-    deadline = time.monotonic() + timeout
-    while not (value := check()):
-        assert time.monotonic() < deadline, "timed out"
-        time.sleep(0.02)
-    return value
-
-
 def test_a_run_waits_in_the_inbox_until_someone_resolves_it(run_store_path: Path) -> None:
     with _inbox_app(run_store_path) as client:
         run_id = _start_approval(client)
@@ -1832,61 +1784,6 @@ def _clarify_task_llm(questions: List[str]) -> Any:
 
     client.chat.completions.create.side_effect = recording
     return client
-
-
-def _open_escalation(client: TestClient, run_id: str) -> Dict[str, Any]:
-    """The open question the run page shows: the run's own or a child run's."""
-    return _wait_for(
-        lambda: next(
-            (
-                e
-                for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
-                if e["status"] == "open"
-            ),
-            None,
-        )
-    )
-
-
-def _say(
-    client: TestClient, run_id: str, action: str, answer: Optional[str] = None
-) -> Dict[str, Any]:
-    """Answer the run's open escalation as the run page does (no claim); returns it as
-    the run page saw it."""
-    escalation = _open_escalation(client, run_id)
-    seen = next(
-        e
-        for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
-        if e["escalation_id"] == escalation["escalation_id"]
-    )
-    response = client.post(
-        f"/api/escalations/{escalation['escalation_id']}/resolve",
-        json={
-            "responder": "alex",
-            "action": action,
-            "response": {"answer": answer} if answer is not None else None,
-        },
-    )
-    assert response.status_code == 200, response.text
-    _wait_for(
-        lambda: (
-            client.get(f"/api/escalations/{escalation['escalation_id']}").json()["status"]
-            == "resolved"
-        )
-    )
-    return seen
-
-
-def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
-    """The run once it has finished (its build, if any, with it)."""
-    return _wait_for(
-        lambda: (
-            (run := client.get(f"/api/runs/{run_id}").json())["status"]
-            not in ("queued", "running", "suspended")
-            and run
-        ),
-        timeout=60,  # a dry build takes some 20 s, more on a busy machine
-    )
 
 
 @pytest.mark.parametrize("file", [BUILD, CLARIFY])
@@ -3083,10 +2980,6 @@ LATER = datetime(2100, 1, 1, tzinfo=UTC)
 
 def _schedule_app(store: Path, **kwargs: Any) -> Any:
     return create_app(store, EXAMPLES_DIR, schedule_interval_seconds=None, **kwargs)
-
-
-def _triage_input() -> Dict[str, Any]:
-    return _load("support_ticket_triage")["workflow_input"]["examples"][0]  # type: ignore[no-any-return]
 
 
 def test_schedules_are_created_listed_changed_and_deleted(run_store_path: Path) -> None:

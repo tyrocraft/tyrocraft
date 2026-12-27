@@ -13,8 +13,8 @@ from agent_framework.application.models import dump
 from agent_framework.core.records import Schedule
 from agent_framework.dry_run import DryRunClient
 from agent_framework.runtime.scheduler import ScheduleWaits
+from agent_framework.tests.studio_helpers import EXAMPLES_DIR, _triage_input
 from agent_framework.tests.test_application_runs import MODEL_FREE, _finished
-from agent_framework.tests.test_studio import EXAMPLES_DIR, _triage_input
 
 FILE = "support_ticket_triage.json"
 
