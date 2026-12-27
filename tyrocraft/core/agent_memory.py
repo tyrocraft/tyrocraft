@@ -67,6 +67,8 @@ MAX_LESSON_LENGTH = 300
 EDITED_RUNS = 3
 #: The fields of a response at a human node that hold a person's reason
 REASON_FIELDS = ("reason", "note")
+#: The choice in a list of reasons that says nothing: the reason is what was typed with it
+OTHER_REASON = "Other"
 #: The same for what people write or provide
 MAX_NOTE_LENGTH = 1000
 #: A lesson in use; one from a person that waits for approval; one that did not get it
@@ -138,6 +140,16 @@ def lesson_for_upstream(
     return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
 
 
+def given_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[str]:
+    """The reason a person gave at a human node: chosen from a list, else (also after
+    :data:`OTHER_REASON`) typed. None without one."""
+    if not isinstance(response, dict):
+        return None
+    given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
+    texts = [text.strip() for text in given if isinstance(text, str)]
+    return next((text for text in texts if text and text != OTHER_REASON), None)
+
+
 def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[Tuple[str, str]]:
     """The reason a person gave at a human node, for the node whose output they were shown:
     its ID and the lesson.
@@ -145,10 +157,7 @@ def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional
     None without a text in one of the :data:`REASON_FIELDS` (one that is part of what was
     shown is no reason), or if the data shown comes from several nodes or none.
     """
-    if not isinstance(response, dict):
-        return None
-    given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
-    reason = next((text for text in given if isinstance(text, str) and text.strip()), None)
+    reason = given_reason(input_mapping, response)
     read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
     sources = set(read) - {"workflow_input", "available"}
     return (sources.pop(), reason) if reason and len(sources) == 1 else None

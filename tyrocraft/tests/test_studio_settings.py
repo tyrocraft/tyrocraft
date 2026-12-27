@@ -414,6 +414,8 @@ def test_analytics_settings_are_positive_integers() -> None:
         ("recommendation_limit_cases", 0),
         ("recommendation_limit_share", 101),  # percent
         ("recommendation_check_share", 101),  # percent
+        ("recommendation_reason_cases", 0),
+        ("recommendation_reason_share", 101),  # percent
         ("recommendation_error_share", 101),  # percent
     ]:
         with pytest.raises(SettingsError) as error:

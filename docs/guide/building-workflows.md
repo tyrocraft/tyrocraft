@@ -138,7 +138,7 @@ The task clarifier collects what the user says about conditions, people's decisi
 |---|---|---|
 | "if the amount is over 1,000, ..." | [`conditional`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node) | one comparison, or a boolean field |
 | "depending on the category, ..." | [`switch`](../../tyrocraft/docs/workflow_definition_schema.md#switch-node) | one branch per value, optionally a default |
-| "ask a manager", "after sign-off" | [`human`](../../tyrocraft/docs/workflow_definition_schema.md#human-node) | *Approve* or *Reject*; shows the outputs of the steps it depends on, else the workflow input. Running it needs an [escalation store](human-in-the-loop.md) |
+| "ask a manager", "after sign-off" | [`human`](../../tyrocraft/docs/workflow_definition_schema.md#human-node) | *Approve* or *Reject* with a reason from a list; shows the outputs of the steps it depends on, else the workflow input. Running it needs an [escalation store](human-in-the-loop.md) |
 | "the clerk enters the address", "someone calls the customer" | [`human`](../../tyrocraft/docs/workflow_definition_schema.md#human-node) | a form with the fields that later steps need, else only *Done*; shows the same as an approval, and needs the same store |
 | "for every invoice, ..." | [`loop`](../../tyrocraft/docs/workflow_definition_schema.md#loop-node) | `for_each`; at most 100 items, three at a time |
 | "put the results together" | [`aggregator`](../../tyrocraft/docs/workflow_definition_schema.md#aggregator-node) | strategy `merge`; the steps' outputs must not share a field, except lists or in branches that exclude each other |

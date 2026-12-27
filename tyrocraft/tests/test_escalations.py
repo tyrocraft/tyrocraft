@@ -257,6 +257,21 @@ class TestWait:
         assert (resolution.action, resolution.responder) == ("approve", "alex")
         assert time.monotonic() - start < 5
 
+    def test_a_timeout_needs_no_response(self, escalations: EscalationStore) -> None:
+        """Nobody filled in the form: without this, the run would wait forever."""
+        form = {"type": "object", "required": ["reason"]}
+        actions = [{"id": "reject", "outcome": "fail", "response_schema": form}]
+        asked = escalations.create(
+            "human_task", "Ask", actions, run_id="r", timeout_seconds=0.05, on_timeout="reject"
+        )
+        found: List[Any] = []
+        waiting = threading.Thread(
+            target=lambda: found.append(escalations.wait(asked.escalation_id)), daemon=True
+        )
+        waiting.start()
+        waiting.join(5)
+        assert [(r.action, r.response) for r in found] == [("reject", None)]
+
     def test_wait_async_takes_timeouts_and_cancels(
         self, store: TinyDBEngine, escalations: EscalationStore
     ) -> None:

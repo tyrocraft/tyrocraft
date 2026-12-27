@@ -55,7 +55,7 @@ _IGNORED = (
     "human_config.presentation",
     "human_config.timeout_seconds",
     "human_config.on_timeout",
-    "human_config.suggest_limits",
+    "human_config.suggest_changes",
     "conditional_config.control",
     "loop_config.max_parallel_iterations",
 )

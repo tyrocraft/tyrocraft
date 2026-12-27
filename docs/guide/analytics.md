@@ -61,6 +61,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 | `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
+| `reason` | People often reject at a human node for the same reason, or often reject without a list of reasons, see [below](#reasons-for-rejection) | Check it before a person is asked, or offer a list | – ; for a list, the human node's `actions` set |
 
 Each rule needs enough evidence, by [thresholds](#thresholds) that you can set.
 
@@ -86,8 +87,10 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | | the same, and `error` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
 | Validation errors | `error` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error |
 | People's decisions | `limit` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit |
-| | `limit` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals |
+| | `limit`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
 | | `limit` | `check_share` | `recommendation_check_share` | 20% | Share of the exempted cases that still goes to a person: not a threshold, but what the suggested change sets |
+| | `reason` | `reason_cases` | `recommendation_reason_cases` | 10 | Rejections for the same reason; for a list of reasons, all rejections |
+| | `reason` | `reason_share` | `recommendation_reason_share` | 20% | Share of all decisions at the node that these must be |
 
 Shares are fractions as options (`0.2`) and percentages as settings (`20`).
 
@@ -121,5 +124,18 @@ It counts decisions, so it needs no model, and like `speed` it needs the `defini
 - **Which conditions.** Those that compare one value with a number (`>`, `>=`, `<`, `<=`) and have exactly one human node as a branch, whose `input_mapping` shows people that value or an object it is in.
 - **Which decisions.** Of the last 200 at the human node (`last`), those that this condition asked for: if other nodes ask at the same human node, they share the 200. Several approvals of the same value in one run, as in a loop, count once, but every exception counts. Decisions by timeout don't count. An approval is the node's **first** action, if its outcome is `continue`: the one a dry run takes too. So put the approval first. Every other action is an exception, and so is an approval with an edit or a note, since the run would miss it. Decisions under earlier versions of the workflow count too.
 - **Values.** The suggestion names the old and the new limit, which may be the value of a case, and how many people decided when. Exceptions are only links to their requests (`evidence["exceptions"]`), without values or names.
-- **Switching it off or on.** `human_config.suggest_limits: false` leaves a human node out. One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
+- **Switching it off or on.** `human_config.suggest_changes: false` leaves a human node out, here and for [reasons](#reasons-for-rejection). One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
 - **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, aren't approved, the rule suggests to set the limit back, and suggests none again that exempts too many of these checks while they are among the last decisions.
+
+### Reasons for rejection
+
+If people often reject at a [human node](human-in-the-loop.md) for the same reason, the `reason` rule suggests to check it before a person is asked:
+
+> 12 of 40 decisions at approve (30%) were rejections for “Receipt is missing” (by 3 people from 2026-10-01 to 2026-12-20, UTC). In all of them the field request.receipt was empty, and in none of the other 28.
+
+It needs no model, and like `limit` the `definition` and the last 200 decisions at the node (`last`). The check itself is yours to add, for example as a [conditional node](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node).
+
+- **What is a rejection.** An action with the outcome `fail` or the ID `reject`. Decisions by timeout don't count.
+- **What is its reason.** The `reason` in the response, else its `note`: the [list of reasons](human-in-the-loop.md#reasons-for-a-rejection) or a text field of the action's `response_schema`. Typed reasons are the same whatever their case and spaces, but nothing else is compared, so a list finds far more. The suggestion quotes the reason (up to 100 characters), also a typed one. *Other* counts as the note typed with it.
+- **Empty fields.** Of what people were shown, the field that was empty or missing in at least `reason_cases` of these cases and hardly ever in others (`limit_share`). The suggestion has its name (`evidence["empty_field"]`), never a value.
+- **A list of reasons.** If people often reject and the action has no list, the rule suggests one, and its button adds it: the frequent typed reasons, then general ones to replace with your own.

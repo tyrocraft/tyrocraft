@@ -36,7 +36,22 @@ for escalation in escalations.query(status="open"):
 
 ## Asking less often
 
-When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a wrong limit is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_limits` switches the suggestions off for a node, or on for one that approves tool calls.
+When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a wrong limit is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_changes` switches the suggestions off for a node, or on for one that approves tool calls.
+
+### Reasons for a rejection
+
+Let people choose the reason for a rejection from a list. If the same one is frequent, the recommendations [suggest to check it](analytics.md#reasons-for-rejection) before anyone is asked:
+
+```json
+{"id": "reject", "label": "Reject", "outcome": "fail",
+ "response_schema": {"source_type": "inline", "inline": {
+   "type": "object", "required": ["reason"],
+   "properties": {
+     "reason": {"type": "string", "enum": ["Receipt is missing", "Too expensive", "Other"]},
+     "note": {"type": "string"}}}}}
+```
+
+The [workflow builder](building-workflows.md) gives every approval such a list, with reasons from the task. In your own code, `reasons_schema(["Receipt is missing"])` of `tyrocraft.core.rejection_reasons` returns the inner schema.
 
 ## When a node fails
 

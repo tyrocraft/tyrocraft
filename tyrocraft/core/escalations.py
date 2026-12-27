@@ -435,7 +435,7 @@ class EscalationStore:
                 ids = [a.get("id") for a in escalation["actions"]]
                 raise EscalationValidationError(f"Unknown action '{action}' (actions: {ids})")
             schema = chosen.get("response_schema")
-            if schema is None:
+            if schema is None or status == EXPIRED:  # nobody filled in the form
                 response = None
             else:
                 valid, errors = SchemaValidator.validate(response, schema)

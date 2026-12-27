@@ -22,6 +22,7 @@ from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
 from ..core.nosql_engine import resolve_store, store_problem
 from ..core.recommendations import DEFAULT_ERROR_SHARE
+from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -47,6 +48,8 @@ INT_SETTINGS = {
     "recommendation_limit_cases": None,
     "recommendation_limit_share": 100,  # percent
     "recommendation_check_share": 100,  # percent
+    "recommendation_reason_cases": None,
+    "recommendation_reason_share": 100,  # percent
     "hold_back_decisions": None,
     "hold_back_below": 100,  # percent
     "event_retention_days": None,
@@ -236,6 +239,20 @@ class StudioSettings:
         metadata={
             "help": "Recommendations from people's decisions: the percentage of the cases a new limit exempts that still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
             "default_text": f"{DEFAULT_CHECK_SHARE * 100:.0f}",
+        },
+    )
+    recommendation_reason_cases: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions ([reasons for rejection](analytics.md#reasons-for-rejection)): how many rejections must have the same reason",
+            "default_text": f"{DEFAULT_REASON_CASES}",
+        },
+    )
+    recommendation_reason_share: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions: the percentage of all decisions at the step that these rejections must be",
+            "default_text": f"{DEFAULT_REASON_SHARE * 100:.0f}",
         },
     )
     hold_back_decisions: Optional[int] = field(

@@ -21,6 +21,7 @@ from tyrocraft.core.control_flow import CONTROL_FLOW_TYPES
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.nosql_engine import TinyDBEngine
 from tyrocraft.core.prompt_loader import PromptLoader
+from tyrocraft.core.rejection_reasons import DEFAULT_REASONS
 from tyrocraft.core.workflow_assembly import WorkflowAssemblyError, assemble_workflow
 from tyrocraft.core.workflow_validator import WorkflowValidator
 from tyrocraft.tests.records import plain
@@ -198,9 +199,9 @@ def approval_workflow() -> Dict[str, Any]:
     return assemble([EXTRACT, BOOK], APPROVAL_PLAN, OVER_1000)
 
 
-def run_approval(amount: int, decision: Optional[str] = None) -> Run:
+def run_approval(amount: int, decision: Optional[str] = None, response: Any = None) -> Run:
     answers = {"extract": {"amount": amount}, "book": {"id": "B1"}}
-    return Run(approval_workflow(), {"text": "x"}, answers, decision)
+    return Run(approval_workflow(), {"text": "x"}, answers, decision, response)
 
 
 def test_condition_with_an_approval_builds_the_nodes() -> None:
@@ -234,10 +235,28 @@ def test_an_approval_pauses_the_run_and_shows_the_context() -> None:
 
 
 def test_a_rejection_stops_the_run() -> None:
-    run = run_approval(5000, "reject")
+    run = run_approval(5000, "reject", {"reason": "Not allowed"})
     assert not run.result.success
     assert run.ran == ["extract"]
     assert len(run.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "planned, offered",
+    [
+        ({}, [*DEFAULT_REASONS, "Other"]),
+        ({"reasons": []}, [*DEFAULT_REASONS, "Other"]),
+        ({"reasons": ["Too late", "Other", "Too late"]}, ["Too late", "Other"]),
+    ],
+)
+def test_a_rejection_takes_a_reason_from_a_list(planned: Any, offered: List[str]) -> None:
+    plan = [APPROVAL_PLAN[0], {**APPROVAL_PLAN[1], **planned}]
+    nodes = by_id(assemble([EXTRACT, BOOK], plan, OVER_1000))
+    approve, reject = nodes["approve"]["human_config"]["actions"]
+    assert "response_schema" not in approve
+    form = reject["response_schema"]["inline"]
+    assert form["properties"]["reason"]["enum"] == offered
+    assert form["required"] == ["reason"]
 
 
 def test_a_rejection_that_a_condition_reads_is_handled() -> None:
@@ -256,7 +275,7 @@ def test_a_rejection_that_a_condition_reads_is_handled() -> None:
         {"decide": "approve.output.action"},
     )
     answers = {"extract": {"amount": 1}, "pay": {"id": "P"}, "refuse": {"why": "no"}}
-    run = Run(definition, {"text": "x"}, answers, "reject")
+    run = Run(definition, {"text": "x"}, answers, "reject", {"reason": "Not allowed"})
     assert run.result.success, run.result.error
     # Only the branch that ran is in the output, under its node ID
     assert run.result.output == {"refuse": {"why": "no"}}
