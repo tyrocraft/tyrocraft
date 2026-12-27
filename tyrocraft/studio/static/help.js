@@ -64,7 +64,7 @@ function parseInline(text) {
 }
 
 // The guide's Markdown as blocks: headings, paragraphs, flat lists and tables, one line each
-// (what the guide uses); comments (the screenshots' places) are left out
+// (what the guide uses); comments (the screenshots' places), a line each, are left out
 function parseGuide(text) {
   const blocks = [];
   const add = (type, item) => { // a line of a list or table joins the one above it
@@ -72,9 +72,9 @@ function parseGuide(text) {
     if (last?.type === type && !last.closed) last.items.push(item);
     else blocks.push({ type, items: [item] });
   };
-  for (const line of text.replace(/<!--.*?-->/gs, "").split("\n")) {
+  for (const line of text.split("\n")) {
     let match;
-    if (!line.trim()) {
+    if (!line.trim() || (line.startsWith("<!--") && line.endsWith("-->"))) {
       if (blocks.length) blocks[blocks.length - 1].closed = true;
     } else if ((match = /^(#{1,6}) (.+)$/.exec(line))) {
       blocks.push({ type: "heading", level: match[1].length, id: headingId(match[2]), children: parseInline(match[2]) });

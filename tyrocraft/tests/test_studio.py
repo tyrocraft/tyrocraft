@@ -271,7 +271,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/help.js").status_code == 200
     assert client.get("/guide/getting-started.md").status_code == 200
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
-    assert re.findall(r"<script\b[^>]*>", index.text) == [
+    assert re.findall(r"<script\b[^>]*>", index.text, re.IGNORECASE) == [
         '<script src="theme.js">',
         '<script src="icons.js" defer>',
         '<script src="lib.js" defer>',

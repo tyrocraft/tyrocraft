@@ -4,6 +4,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+## 0.1.1 (2026-12-27)
+
 - **Verifiable packages.** The files on PyPI have attestations: they show that this repository's release workflow built them.
 - **Vulnerabilities** can be reported in private: see the [security policy](https://github.com/tyrocraft/tyrocraft/blob/main/SECURITY.md).
 

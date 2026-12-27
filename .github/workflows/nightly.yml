@@ -71,9 +71,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.11"
-      - run: |
-          uv export --locked --extra dev --no-emit-project --format requirements-txt > requirements.txt
-          uvx pip-audit --require-hashes --disable-pip -r requirements.txt
+      - run: scripts/check_vulnerabilities.sh
 
   api:
     name: Generated API requests, another seed each night

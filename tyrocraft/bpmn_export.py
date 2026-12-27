@@ -41,7 +41,8 @@ _TASKS = {"human": "userTask", "workflow": "callActivity"}
 _SIZES = {"task": (120, 80), "gateway": (50, 50), "event": (36, 36)}
 #: Space between columns, between rows, and around a subprocess's content
 _COLUMN, _ROW, _PADDING = 100, 40, 40
-_INVALID_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+#: What XML 1.0 can't hold: control characters, surrogates and two non-characters
+_INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class ChangedDiagram(ValueError):
