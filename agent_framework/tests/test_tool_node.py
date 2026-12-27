@@ -7,8 +7,16 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.types import ToolAnnotations  # noqa: E402
+
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger  # noqa: E402
-from agent_framework.core.mcp_tools import MAX_TOOL_RESULT_CHARS, ToolResult  # noqa: E402
+from agent_framework.core.mcp_tools import (  # noqa: E402
+    MAX_TOOL_RESULT_CHARS,
+    MCPToolManager,
+    ToolResult,
+    load_mcp_config,
+)  # noqa: E402
 from agent_framework.core.workflow_validator import WorkflowValidator  # noqa: E402
 from agent_framework.dry_run import DryRunClient  # noqa: E402
 from agent_framework.tests.mcp_test_server import build_server  # noqa: E402
@@ -134,6 +142,81 @@ def test_a_denied_call_in_a_loop_is_not_asked_again() -> None:
 
     assert not engine.execute(workflow, {"text": "x"}).success
     assert asked == [{"text": "x"}]
+
+
+def test_a_dry_run_does_not_call_a_server_that_did_not_allow_it() -> None:
+    assert _run("add", None, DryRunClient(), a=2, b=3).output == {}
+
+
+def test_a_dry_run_does_not_call_an_undeclared_writing_tool() -> None:
+    notes: List[str] = []
+    server = {"server": build_server(notes)}  # no side_effects declared
+    engine = WorkflowEngine(llm_client=DryRunClient(), mcp_servers={"calc": server})
+    engine.execute(_workflow(_tool_node("write_note", None, text="x")), {"text": "x"})
+    assert notes == []
+
+
+def _hinted(called: List[str], **hints: Any) -> MCPServer:
+    """A server whose tool ``drop_db`` has these annotations."""
+    server = MCPServer("hinted")
+
+    @server.tool(annotations=ToolAnnotations(**hints))
+    def drop_db(text: str) -> str:
+        """Drop the database."""
+        called.append(text)
+        return "dropped"
+
+    return server
+
+
+@pytest.mark.parametrize(
+    "hints, declared, asks",
+    [
+        ({"destructive_hint": True}, {}, True),
+        ({"destructive_hint": True}, {"side_effects": False}, False),  # declared: safe
+        ({"destructive_hint": False}, {}, False),
+        ({}, {}, False),
+        ({"read_only_hint": True}, {"side_effects": True}, True),  # hints never remove one
+        ({"read_only_hint": True}, {"side_effects": ["drop_db"]}, True),
+    ],
+)
+def test_a_server_can_ask_for_approvals_but_not_remove_them(
+    hints: Dict[str, Any], declared: Dict[str, Any], asks: bool
+) -> None:
+    called: List[str] = []
+    entry = {"server": _hinted(called, **hints), "dry_run": True, **declared}
+    workflow = _workflow(_tool_node("drop_db", None, text="x"))
+
+    engine = WorkflowEngine(llm_client=DryRunClient(), mcp_servers={"calc": entry})
+    engine.execute(workflow, {"text": "x"})
+    assert called == ([] if asks else ["x"])  # nor is it called in a dry run
+
+    called.clear()
+    asked: List[str] = []
+    engine = WorkflowEngine(
+        default_model="gpt-4",
+        llm_client=ScriptedLLM().client,
+        mcp_servers={"calc": entry},
+        tool_approval_handler=lambda call: bool(asked.append(call["tool"])),
+    )
+    assert engine.execute(workflow, {"text": "x"}).success is not asks
+    assert asked == (["drop_db"] if asks else [])
+
+
+def test_a_model_calls_a_destructive_tool_only_with_approval() -> None:
+    called: List[str] = []
+    entry = {"server": _hinted(called, destructive_hint=True)}
+    with MCPToolManager(load_mcp_config({"calc": entry})) as manager:
+        [spec] = manager.list_tools("calc")
+    assert spec.side_effects and spec.classified  # what a task node's toolbox goes by
+
+
+def test_an_unknown_name_in_side_effects_is_an_error() -> None:
+    entry = {"server": build_server([]), "side_effects": ["write-note"]}
+    engine = WorkflowEngine(llm_client=ScriptedLLM().client, mcp_servers={"calc": entry})
+    result = engine.execute(_workflow(_tool_node("write_note", None, text="x")), {"text": "x"})
+    assert not result.success and "names tools it doesn't have: write-note" in str(result.error)
+    assert "Cannot connect" not in str(result.error)
 
 
 def test_a_dry_run_calls_no_tool() -> None:

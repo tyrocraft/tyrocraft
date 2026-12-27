@@ -129,6 +129,7 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
                             tool=spec.name,
                             description=spec.description,
                             side_effects=spec.side_effects,
+                            classified=spec.classified,
                             enabled=spec.name not in config.disabled_tools,
                         )
                         for spec in manager.list_tools(config.name)

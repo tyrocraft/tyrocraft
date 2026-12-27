@@ -57,21 +57,40 @@ schema: no LLM, placeholder results.
 """
 
 import re
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
+from difflib import get_close_matches
+from typing import (
+    Annotated,
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    TypeVar,
+)
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel
+from mcp.server.mcpserver.tools import Tool
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
 
-from agent_framework.application.errors import ApplicationError
+from agent_framework.application.errors import ApplicationError, NotFound
 from agent_framework.application.models import dump
-from agent_framework.application.runs import given_task
+from agent_framework.application.runs import DRY_RUN_TAG, given_task
 from agent_framework.interfaces.client.protocol import AsyncClient
 
 #: Who cancels a run or proposes a lesson through the MCP server, as the records say
 RESPONDER = "mcp"
 
 Run = Dict[str, Any]
+F = TypeVar("F", bound=Callable[..., Any])
+
+RunStatus = Literal[
+    "queued", "running", "suspended", "succeeded", "failed", "cancelled", "abandoned"
+]
 
 
 #: What get_runs returns of a run
@@ -91,6 +110,10 @@ _RUN_KEYS = (
 )
 
 
+def _is_dry_run(run: Run) -> bool:
+    return DRY_RUN_TAG in (run.get("tags") or [])
+
+
 def _status(run: Run) -> Run:
     """The parts of a Studio run (``/api/runs/{run_id}``) an MCP client acts on."""
     build = run["build"]
@@ -108,11 +131,13 @@ def _status(run: Run) -> Run:
                 "workflow_file",
                 "status",
                 "error",
+                "tags",
                 "started_at",
                 "finished_at",
                 "duration_ms",
             )
         },
+        "dry_run": _is_dry_run(run),
         "output": output["data"] if output else None,
         "output_truncated": bool(output and output["truncated"]),
         "nodes": [
@@ -149,6 +174,36 @@ def tool_error(error: ApplicationError) -> ToolError:
     return ToolError(error.message + (f": {'; '.join(errors)}" if errors else ""))
 
 
+#: What a tool does to the project, for clients that ask before a call. Explicit, as a tool
+#: without hints counts as destructive. ``open_world_hint``: runs call models and other tools
+READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+ADDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+ADDS_OUTSIDE = ADDS.model_copy(update={"open_world_hint": True})
+ACTS = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
+ACTS_HERE = ACTS.model_copy(update={"open_world_hint": False})
+
+
+class _StrictTool(Tool):
+    """A tool that refuses arguments it doesn't have: the SDK ignores them, so that a
+    misspelled ``dry_run`` would start a real run."""
+
+    async def run(self, arguments: Dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        takes = list(self.parameters.get("properties", {}))
+        if unknown := [name for name in arguments if name not in takes]:
+            raise ToolError(
+                f"{self.name} has no argument {', '.join(map(repr, unknown))}; "
+                f"it takes: {', '.join(takes) or 'none'}"
+            )
+        return await super().run(arguments, *args, **kwargs)
+
+
+def _similar(name: str, known: Iterable[str]) -> str:
+    """The end of an error about an unknown ``name``: the closest known ones, else some."""
+    known = sorted(set(known))
+    choices = get_close_matches(name, known, n=3, cutoff=0.5) or known[:10]
+    return f"; did you mean: {', '.join(choices)}" if choices else ""
+
+
 def build_server(client: AsyncClient) -> MCPServer:
     """An MCP server whose tools call ``client``; the caller closes the client.
 
@@ -162,11 +217,41 @@ def build_server(client: AsyncClient) -> MCPServer:
         except ApplicationError as e:
             raise tool_error(e) from e
 
-    # MCPServer configures the root logger, unless it has handlers (as in the Studio); at INFO
-    # it would log every engine event
-    server = MCPServer("agent-framework", log_level="WARNING")
+    tools: List[Tool] = []
 
-    @server.tool()
+    def tool(title: str, annotations: ToolAnnotations) -> Callable[[F], F]:
+        def add(function: F) -> F:
+            added = _StrictTool.from_function(function, title=title, annotations=annotations)
+            added.parameters["additionalProperties"] = False
+            tools.append(added)
+            return function
+
+        return add
+
+    async def known_file(
+        operation: Callable[..., Awaitable[BaseModel]], *args: Any
+    ) -> Dict[str, Any]:
+        """:func:`call` with a workflow file first; an unknown one names similar ones."""
+        try:
+            return dump(await operation(*args))
+        except NotFound as e:
+            files = [w["file"] for w in (await call(client.list_workflows))["workflows"]]
+            if args[0] in files:
+                raise tool_error(e) from e
+            raise ToolError(e.message + _similar(args[0], files)) from e
+        except ApplicationError as e:
+            raise tool_error(e) from e
+
+    async def check_workflow(workflow_id: str) -> None:
+        """Refuse a ``workflow_id`` that no workflow and no run has."""
+        if (await call(client.list_runs, workflow_id, None, 1))["runs"]:
+            return
+        listed = (await call(client.list_workflows))["workflows"]
+        ids = [w["workflow_id"] for w in listed if w.get("workflow_id")]
+        if workflow_id not in ids:
+            raise ToolError(f"No workflow has the ID '{workflow_id}'{_similar(workflow_id, ids)}")
+
+    @tool("List workflows", READS)
     async def get_workflows() -> Dict[str, Any]:
         """List the stored workflows, then the prebuilt ones, by file.
 
@@ -175,7 +260,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         listing = await call(client.list_workflows)
         return {"workflows": listing["workflows"]}
 
-    @server.tool()
+    @tool("Get a workflow's definition", READS)
     async def get_workflow_definition(
         file: str, type: Literal["full", "input", "output"] = "full"
     ) -> Dict[str, Any]:
@@ -184,7 +269,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         ``input`` also gives an ``example`` input to start from: the first
         example, else every property with placeholder values.
         """
-        detail = await call(client.get_workflow, file)
+        detail = await known_file(client.get_workflow, file)
         if type == "input":
             return {
                 "file": file,
@@ -196,7 +281,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         keys = ("file", "prebuilt", "revision", "definition", "valid", "errors", "plan")
         return {key: detail[key] for key in keys}
 
-    @server.tool()
+    @tool("Validate a workflow", READS)
     async def validate_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
         """Validate a workflow definition without storing or running it.
 
@@ -207,7 +292,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         keys = ("valid", "errors", "unchecked_references", "plan")
         return {key: detail[key] for key in keys}
 
-    @server.tool()
+    @tool("Save a workflow", ADDS)
     async def save_workflow(file: str, workflow: Dict[str, Any]) -> Dict[str, Any]:
         """Store a valid workflow definition as ``file`` (a relative path ending in .json).
 
@@ -217,7 +302,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         saved = await call(client.save_workflow, file, workflow)
         return {key: saved.get(key) for key in ("file", "revision", "valid", "errors")}
 
-    @server.tool()
+    @tool("Build a workflow", ADDS_OUTSIDE)
     async def build_workflow(
         task_name: str,
         task_description: str,
@@ -236,7 +321,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         task = given_task(task_name, task_description, clarifications or [])
         return await call(client.start_build, task, dry_run, without_model)
 
-    @server.tool()
+    @tool("Run a workflow", ACTS)
     async def execute_workflow(
         file: str, workflow_input: Dict[str, Any], dry_run: bool = False
     ) -> Dict[str, Any]:
@@ -246,27 +331,30 @@ def build_server(client: AsyncClient) -> MCPServer:
         (get_workflow_definition with ``type="input"``). Follow the run with
         get_execution_status.
         """
-        return await call(client.start_run, file, workflow_input, dry_run)
+        return await known_file(client.start_run, file, workflow_input, dry_run)
 
-    @server.tool()
+    @tool("Get a run's status", READS)
     async def get_execution_status(run_id: str) -> Dict[str, Any]:
         """A run's ``status`` (running, suspended, succeeded, failed or cancelled) and outcome.
 
         Also its ``output``, ``nodes``, open ``escalations`` (a suspended run
         waits for a person in the Studio's Inbox) and, for build_workflow, the
-        ``build``.
+        ``build``. ``dry_run``: no model and no person was asked, the output is a
+        placeholder, not a result.
         """
         return _status(await call(client.get_run, run_id))
 
-    @server.tool()
-    async def get_execution_events(run_id: str, after: int = 0) -> Dict[str, Any]:
+    @tool("Get a run's events", READS)
+    async def get_execution_events(
+        run_id: str, after: Annotated[int, Field(ge=0)] = 0
+    ) -> Dict[str, Any]:
         """The run's events after ``after`` (an event's ``seq``), oldest first:
         status changes of the run, its nodes, escalations and build. Pass
         ``next_after`` as ``after`` to get only newer ones; ``finished``: no more
         will come."""
         return await call(client.run_events, run_id, after)
 
-    @server.tool()
+    @tool("Resume a run", ACTS)
     async def resume_execution(
         run_id: str,
         file: Optional[str] = None,
@@ -286,28 +374,35 @@ def build_server(client: AsyncClient) -> MCPServer:
         resume = client.resume_plan if preview else client.resume_run
         return await call(resume, run_id, file, from_node)
 
-    @server.tool()
+    @tool("Cancel a run", ACTS_HERE)
     async def cancel_execution(run_id: str) -> Dict[str, Any]:
         """Cancel a running or suspended run, and its open escalations."""
         return await call(client.cancel_run, run_id, RESPONDER)
 
-    @server.tool()
+    @tool("List runs", READS)
     async def get_runs(
-        workflow_id: Optional[str] = None, status: Optional[str] = None, limit: int = 20
+        workflow_id: Optional[str] = None,
+        status: Optional[RunStatus] = None,
+        limit: Annotated[int, Field(ge=1)] = 20,
     ) -> Dict[str, Any]:
         """The newest runs, of all workflows or one, also those started elsewhere.
 
-        ``status``: running, suspended, succeeded, failed, cancelled, ... Pass a
-        ``run_id`` to get_execution_status for its nodes and errors.
+        ``dry_run``: its output is a placeholder. Pass a ``run_id`` to
+        get_execution_status for its nodes and errors.
         """
+        if workflow_id is not None:
+            await check_workflow(workflow_id)
         listing = await call(client.list_runs, workflow_id, status, limit)
         return {
-            "runs": [{key: run[key] for key in _RUN_KEYS if key in run} for run in listing["runs"]]
+            "runs": [
+                {**{key: run[key] for key in _RUN_KEYS if key in run}, "dry_run": _is_dry_run(run)}
+                for run in listing["runs"]
+            ]
         }
 
-    @server.tool()
+    @tool("Get a workflow's analytics", READS)
     async def get_workflow_analytics(
-        workflow_id: str, node_id: Optional[str] = None, last: int = 200
+        workflow_id: str, node_id: Optional[str] = None, last: Annotated[int, Field(ge=1)] = 200
     ) -> Dict[str, Any]:
         """How well a workflow and each of its nodes did in its ``last`` runs.
 
@@ -316,11 +411,12 @@ def build_server(client: AsyncClient) -> MCPServer:
         prompt and lessons (``segments``: with its lessons, or without them at random as
         the control group) and its most frequent ``errors``.
         """
+        await check_workflow(workflow_id)
         if node_id is not None:
             return await call(client.node_analysis, workflow_id, node_id, last)
         return await call(client.workflow_analytics, workflow_id, None, last)
 
-    @server.tool()
+    @tool("List recommendations", READS)
     async def get_recommendations(workflow_id: Optional[str] = None) -> Dict[str, Any]:
         """Changes to nodes that the statistics of the runs speak for, with their evidence,
         for each workflow that has any or for one.
@@ -333,6 +429,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         if workflow_id is None:
             items = (await call(client.list_recommendations))["items"]
         else:
+            await check_workflow(workflow_id)
             items = [await call(client.workflow_recommendations, workflow_id)]
         return {
             "workflows": [
@@ -342,7 +439,7 @@ def build_server(client: AsyncClient) -> MCPServer:
             ]
         }
 
-    @server.tool()
+    @tool("List lessons", READS)
     async def get_lessons(
         workflow_id: Optional[str] = None,
         status: Optional[Literal["active", "proposed", "rejected"]] = None,
@@ -356,10 +453,14 @@ def build_server(client: AsyncClient) -> MCPServer:
         ones wait for a person's approval.
         """
         listing = await call(client.list_lessons, workflow_id, status)
+        if workflow_id is not None and not listing["lessons"]:
+            await check_workflow(workflow_id)
         return {"lessons": listing["lessons"]}
 
-    @server.tool()
-    async def get_decisions(workflow_id: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+    @tool("List decisions", READS)
+    async def get_decisions(
+        workflow_id: Optional[str] = None, limit: Annotated[int, Field(ge=1)] = 50
+    ) -> Dict[str, Any]:
         """What people decided on suggested lessons, changes of lessons and recommendations,
         newest first, of all workflows or one.
 
@@ -368,9 +469,12 @@ def build_server(client: AsyncClient) -> MCPServer:
         kind from each source were accepted. ``effect``: the node before and after an
         applied recommendation.
         """
-        return await call(client.list_decisions, workflow_id, limit)
+        listing = await call(client.list_decisions, workflow_id, limit)
+        if workflow_id is not None and not listing["decisions"]:
+            await check_workflow(workflow_id)
+        return listing
 
-    @server.tool()
+    @tool("Propose a lesson", ADDS)
     async def propose_lesson(
         run_id: str, node_id: str, lesson: str, proposed_by: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -384,7 +488,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         """
         return await call(client.propose_lesson, run_id, node_id, lesson, _proposer(proposed_by))
 
-    @server.tool()
+    @tool("Suggest to change a lesson", ADDS)
     async def suggest_lesson_change(
         lesson_id: str,
         action: Literal["reword", "merge", "delete", "approve", "reject"],
@@ -408,7 +512,7 @@ def build_server(client: AsyncClient) -> MCPServer:
             client.suggest_lesson_change, lesson_id, action, reason, proposer, text, duplicates
         )
 
-    @server.tool()
+    @tool("Propose a recommendation", ADDS)
     async def propose_recommendation(
         workflow_id: str,
         node_id: str,
@@ -439,9 +543,10 @@ def build_server(client: AsyncClient) -> MCPServer:
             system_prompt,
         )
 
-    @server.tool()
+    @tool("List what to improve", READS)
     async def get_improvement_targets(
-        scope: Literal["workflows", "nodes"] = "workflows", limit: int = 20
+        scope: Literal["workflows", "nodes"] = "workflows",
+        limit: Annotated[int, Field(ge=1)] = 20,
     ) -> Dict[str, Any]:
         """The workflows with something to improve since their last review, the weakest first:
         new errors, proposed lessons, or lessons that may say the same.
@@ -454,7 +559,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         """
         return await call(client.list_improvement_targets, scope, limit)
 
-    @server.tool()
+    @tool("Get evidence for an improvement", READS)
     async def get_improvement_evidence(target_id: str) -> Dict[str, Any]:
         """What is known about a target's nodes, without data of their runs.
 
@@ -466,10 +571,12 @@ def build_server(client: AsyncClient) -> MCPServer:
         """
         return await call(client.improvement_evidence, target_id)
 
-    @server.tool()
+    @tool("Record a review", ADDS)
     async def record_improvement_review(target_id: str, summary: str) -> Dict[str, Any]:
         """Record that you reviewed a target, with a ``summary`` of what you found:
         get_improvement_targets lists it again once there is something new."""
         return await call(client.record_improvement_review, target_id, summary)
 
-    return server
+    # MCPServer configures the root logger, unless it has handlers (as in the Studio); at INFO
+    # it would log every engine event
+    return MCPServer("agent-framework", log_level="WARNING", tools=tools)
