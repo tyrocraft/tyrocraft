@@ -243,11 +243,12 @@ class TestSuggestion:
     def test_a_broken_node_does_not_hide_the_rest(self, desk: Desk) -> None:
         desk.decide(range(110, 150))
         definition = _workflow()
+        definition["nodes"].append({**definition["nodes"][1], "node_id": "ask_too"})
         for i, broken in enumerate(
             [
-                {"control": "x"},
+                {"if_true": "ask_too", "control": "x"},
                 {"if_true": ["ask"]},
-                {"control": {"condition": 1}},
+                {"if_true": "ask_too", "control": {"condition": 1}},
             ]
         ):
             node = copy.deepcopy(definition["nodes"][0])
