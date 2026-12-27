@@ -65,7 +65,7 @@ def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> 
             ctx = app.state.ctx
             transport = httpx.ASGITransport(app=app)
             client = AsyncHttpClient(
-                http=httpx.AsyncClient(transport=transport, base_url="http://t")
+                http=httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1")
             )
 
         async def main() -> None:
@@ -395,13 +395,13 @@ def test_a_build_without_a_model_is_refused(session: Session) -> None:
 
 
 @pytest.mark.parametrize(
-    "flags, method, options",
+    "flags, target, options",
     [
-        ([], "run_stdio_async", {}),
+        ([], "mcp.server.mcpserver.MCPServer.run_stdio_async", ()),
         (
             ["--http", "--port", "9000"],
-            "run_streamable_http_async",
-            {"host": "127.0.0.1", "port": 9000},
+            "agent_framework.cli._serve_http",
+            ("127.0.0.1", 9000, [], None),
         ),
     ],
 )
@@ -410,20 +410,21 @@ def test_cli_serves_the_studio_settings_over_a_transport(
     workflows: Path,
     monkeypatch: pytest.MonkeyPatch,
     flags: list,
-    method: str,
-    options: Dict[str, Any],
+    target: str,
+    options: tuple,
 ) -> None:
     from_settings = Mock(wraps=AppContext.from_settings)
     run = AsyncMock()
     monkeypatch.setattr(AppContext, "from_settings", from_settings)
-    monkeypatch.setattr(f"mcp.server.mcpserver.MCPServer.{method}", run)
+    monkeypatch.setattr(target, run)
     store = tmp_path / "runs.json"
 
     cli.main(["mcp", "--store", str(store), "--workflows", str(workflows), *flags])
 
     # In-process: a LocalClient on the studio options, no app (and so no scheduler)
     assert from_settings.call_args.args[:2] == (str(store), workflows)
-    run.assert_awaited_once_with(**options)
+    run.assert_awaited_once()
+    assert run.await_args.args[1:] == options
 
 
 def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch) -> None:

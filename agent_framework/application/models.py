@@ -1239,6 +1239,12 @@ class SettingsView(Model):
     overridden: List[str]
     problems: Dict[str, str] = Field(description="Why a setting can't be used, by setting")
     api_key_set: bool
+    api_key_withheld: bool = Field(
+        False, description="The base URL's server gets no key until the Studio is restarted"
+    )
+    locked: List[str] = Field(
+        default_factory=list, description="Settings this caller can't change through the API"
+    )
 
 
 class ListedModel(Model):
