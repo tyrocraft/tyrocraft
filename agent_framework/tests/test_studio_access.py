@@ -195,7 +195,7 @@ def test_the_focus_stays_on_every_page_that_updates_itself(
             const here = () => page.evaluate(() => {{
                 const e = document.activeElement;
                 const row = e.closest("tr");
-                return e === document.body ? "lost" : row ? row.dataset.id : e.textContent;
+                return e === document.body ? "lost" : row ? `${{row.dataset.id}} ${{e.getAttribute("href")}}` : e.textContent;
             }});
             const stays = async (hash, control, kind, changed) => {{
                 await open(hash);
@@ -214,7 +214,7 @@ def test_the_focus_stays_on_every_page_that_updates_itself(
             const rows = page.locator("main tbody tr");
             return [
                 await stays("#/inbox", () => rows.first(), "request", async () => await rows.count() === 3),
-                await stays("#/workflows", () => rows.first().getByRole("link").first(), "file",
+                await stays("#/workflows", () => rows.locator('a[href^="#/runs/"]').first(), "file",
                     async () => await page.getByText("another.json").count() > 0),
                 await stays("#/runs/{second["run_id"]}", () => page.getByRole("tab", {{ name: "Timeline" }}), "answer",
                     async () => await page.locator(".run-hero.succeeded").count() === 1),
