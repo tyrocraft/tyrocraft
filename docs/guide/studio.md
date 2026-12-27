@@ -290,7 +290,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `recommendation_error_share` | Recommendations from validation errors: the percentage of a node's executions that must get the same error | 20 | none |
 | `recommendation_limit_cases` | Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs | 10 | none |
 | `recommendation_limit_share` | Recommendations from people's decisions: the percentage of these decisions that must be approvals | 90 | none |
-| `recommendation_check_share` | Recommendations from people's decisions: the percentage of the cases a new limit exempts that still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs | 20 | none |
+| `recommendation_check_share` | Recommendations from people's decisions: the percentage of the cases that a suggested change spares people (beyond a new limit, or rejected without asking) which still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs | 20 | none |
 | `recommendation_reason_cases` | Recommendations from people's decisions ([reasons for rejection](analytics.md#reasons-for-rejection)): how many rejections must have the same reason | 10 | none |
 | `recommendation_reason_share` | Recommendations from people's decisions: the percentage of all decisions at the step that these rejections must be | 20 | none |
 | `hold_back_decisions` | The Inbox [holds back](analytics.md#recommendations) suggestions that people keep declining: it looks at the last N decisions on a source's suggestions of one kind in the workflow | 10 | none |

@@ -2,17 +2,25 @@
 
 import asyncio
 import contextlib
-from typing import Any, Dict, List, Optional
+import uuid
+from typing import Any, Dict, List, Optional, cast
 
 from ...dry_run import DryRunClient, full_instance
-from ..agent_memory import EDITED_RUNS, lesson_from_reason, lessons_from_edits
+from ..agent_memory import (
+    EDITED_RUNS,
+    in_control_group,
+    lesson_from_reason,
+    lessons_from_edits,
+)
+from ..auto_reject import AUTO_REJECT, answer_errors, matching_entry
 from ..dependency_graph import finished_before
+from ..escalations import EscalationStore
 from ..mappings import mapping_paths
 from ..mcp_tools import tool_arguments
 from ..records import Resolution
 from ..status_logger import current_node_run_id
 from ..workflow_exceptions import DataRoutingError, RejectedError
-from .base import NodeBase, NodeExecutionResult, logger
+from .base import NodeBase, NodeExecutionResult, checkpoint_path, is_limit_check, logger
 
 
 class HumanNodes(NodeBase):
@@ -24,7 +32,8 @@ class HumanNodes(NodeBase):
         The node's mapped input is the escalation's context. The chosen action's
         outcome decides: ``continue`` outputs ``{action, response, responder}``,
         ``skip`` skips the node, ``fail`` fails it (then its error handling
-        applies; neither it nor a node around it is retried). In a dry run (``DryRunClient``) the first
+        applies; neither it nor a node around it is retried). An ``auto_reject`` entry whose
+        field is empty takes its action without asking, but for a random share. In a dry run (``DryRunClient``) the first
         action is taken with a placeholder response, and nobody is asked.
         """
         node_id = node.get("node_id", "unknown")
@@ -43,6 +52,8 @@ class HumanNodes(NodeBase):
             for action in config.get("actions", [])
         ]
         escalation_id = None
+        entry = matching_entry(config, context)
+        rejected = None  # the empty field for which nobody was asked
         if isinstance(self._llm_client, DryRunClient):
             first = actions[0]
             schema = first["response_schema"]
@@ -57,6 +68,18 @@ class HumanNodes(NodeBase):
                 f"Human node '{node_id}' needs an escalation store "
                 "(WorkflowEngine(..., escalations=EscalationStore(store)))"
             )
+        elif entry and await self._answers_itself(entry, actions, node_id):
+            rejected = entry["if_empty"]
+            resolution = next(
+                Resolution(
+                    action=a["id"],
+                    outcome=a.get("outcome"),
+                    response=entry.get("response") if a["response_schema"] is not None else None,
+                    responder=AUTO_REJECT,
+                )
+                for a in actions
+                if a["id"] == entry["action"]
+            )
         else:
             resolution, escalation_id = await self._ask_person(
                 "human_task",
@@ -69,6 +92,7 @@ class HumanNodes(NodeBase):
                 timeout_seconds=config.get("timeout_seconds"),
                 on_timeout=config.get("on_timeout"),
                 calls=self._approved_calls(node_id, actions),
+                checked_field=entry["if_empty"] if entry else None,
             )
             await asyncio.to_thread(
                 self._learn_from_answer,
@@ -80,6 +104,13 @@ class HumanNodes(NodeBase):
             )
         action, outcome, responder = resolution.action, resolution.outcome, resolution.responder
         metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
+        if rejected:
+            metadata["auto_rejected"] = rejected
+        if outcome == "fail" and rejected:
+            raise RejectedError(
+                f"'{action}' was taken without asking a person, which fails the node: "
+                f"{rejected} is empty"
+            )
         if outcome == "fail":
             raise RejectedError(f"{responder} chose '{action}', which fails the node")
         if outcome == "skip":
@@ -101,6 +132,24 @@ class HumanNodes(NodeBase):
             },
             metadata=metadata,
         )
+
+    async def _answers_itself(
+        self, entry: Dict[str, Any], actions: List[Dict[str, Any]], node_id: str
+    ) -> bool:
+        """Whether an ``auto_reject`` entry answers instead of a person. Not in the random
+        check of a condition's limit, nor for its own checks: at random, but the same for the
+        node's own retries. And not if a person was already asked, before the run was resumed."""
+        schema = next(a["response_schema"] for a in actions if a["id"] == entry["action"])
+        if errors := answer_errors(entry, schema):
+            logger.warning(f"Node {node_id}: auto_reject asks a person, its {'; '.join(errors)}")
+            return False
+        if is_limit_check():
+            return False
+        if in_control_group(current_node_run_id.get() or uuid.uuid4().hex, entry["check_share"]):
+            return False
+        store = cast(EscalationStore, self._escalations)
+        path = checkpoint_path(node_id)
+        return not await asyncio.to_thread(store.is_kept, self._run_id, path, "human_task")
 
     def _approved_calls(self, node_id: str, actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The calls of the tool nodes that the actions approve, as those nodes will make

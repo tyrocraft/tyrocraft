@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from jsonschema.exceptions import SchemaError
 
+from .auto_reject import declared_names, entry_errors
 from .availability import AVAILABLE_KINDS
 from .data_router import DataRouter
 from .dependency_graph import (
@@ -743,9 +744,12 @@ class WorkflowValidator:
         ``on_timeout`` come together and ``on_timeout`` names an action, and
         that inline response schemas are valid JSON Schemas. An action that
         ``approves`` calls must continue, and name tool nodes that run after the
-        human node, in the same iteration of the loops around it.
+        human node, in the same iteration of the loops around it. An ``auto_reject``
+        entry must reject, with a response that a person could give, and name a field
+        that the workflow has.
         """
         errors: List[str] = []
+        names = declared_names(workflow_definition)
         nodes = {node["node_id"]: node for node in workflow_definition.get("nodes", [])}
         for node in workflow_definition.get("nodes", []):
             node_id = node.get("node_id", "unknown")
@@ -771,6 +775,7 @@ class WorkflowValidator:
                     f"Human node '{node_id}' on_timeout '{on_timeout}' is not one of its "
                     f"actions {ids}"
                 )
+            broken = set()  # the actions with an invalid schema
             for action in config.get("actions", []):
                 where = f"Human node '{node_id}' action '{action.get('id')}'"
                 if action.get("approves") and action.get("outcome") != "continue":
@@ -795,6 +800,19 @@ class WorkflowValidator:
                         f"Human node '{node_id}' action '{action.get('id')}' response_schema "
                         f"is not a valid JSON Schema: {e.message}"
                     )
+                    broken.add(action.get("id"))
+            entries = config.get("auto_reject") or []
+            fields = [entry.get("if_empty") for entry in entries]
+            for field in sorted({f for f in fields if fields.count(f) > 1}):
+                errors.append(f"Human node '{node_id}' has several auto_reject for '{field}'")
+            for entry in entries:
+                if entry.get("action") in broken:
+                    continue
+                inputs = set(node.get("input_mapping") or {})
+                errors += [
+                    f"Human node '{node_id}' auto_reject for '{entry.get('if_empty')}' {error}"
+                    for error in entry_errors(entry, config.get("actions", []), inputs, names)
+                ]
         return not errors, errors
 
     def validate_wait_for_human(

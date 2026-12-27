@@ -70,6 +70,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `agent_memory.py`: Agent memory: lessons from earlier node runs, injected into the next run.
   - `analytics.py`: Workflow analytics: KPIs per workflow and node, their trends, and how a run compares.
   - `assets.py`: User assets: workflows, schemas, prompts and MCP configurations, by path.
+  - `auto_reject.py`: Rejections without asking: what a human node answers itself (`human_config.auto_reject`).
   - `availability.py`: The models, tools and workflows a run may choose from, and the schemas and data that name them.
   - `bpmn.py`: BPMN 2.0 processes as plans of the workflow builder.
   - `builder_workflows.py`: The workflows that the workflow builder may use as steps (#499).

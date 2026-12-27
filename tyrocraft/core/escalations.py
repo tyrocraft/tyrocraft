@@ -212,6 +212,7 @@ class EscalationStore:
         on_timeout: Optional[str] = None,
         calls: Iterable[Dict[str, Any]] = (),
         control: bool = False,
+        checked_field: Optional[str] = None,
     ) -> Escalation:
         """Open an escalation.
 
@@ -230,6 +231,8 @@ class EscalationStore:
                 the person: ``{node_id, server, tool, arguments}`` each, redacted like
                 ``context``; ``arguments`` None: not known yet (see :meth:`use_approval`)
             control: Asked only as a random check of a condition's limit
+            checked_field: The empty field for which the node rejects without asking
+                (``auto_reject``): asked as a random check of that
         Raises:
             ValueError: If the actions are empty or not unique, ``on_timeout``
                 names no action, or a timeout has no ``on_timeout``
@@ -276,6 +279,7 @@ class EscalationStore:
             "claimed_at": None,
             "resolution": None,
             **({"control": True} if control else {}),
+            **({"checked_field": checked_field} if checked_field else {}),
         }
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
@@ -596,6 +600,11 @@ class EscalationStore:
                 escalation["escalation_id"], "resumed", None, None, run_id, escalation["status"]
             )
         return Escalation.model_validate(_public({**escalation, **update}))
+
+    def is_kept(self, run_id: str, path: str, kind: str) -> bool:
+        """Whether :meth:`resume` would take over an escalation."""
+        query = {"run_id": run_id, PATH: path, "kind": kind, RESUMABLE: True}
+        return self.store.find_one(self.escalations_collection, query) is not None
 
     def drop_resumable(self, run_id: str) -> int:
         """Cancel the active escalations still kept for a finished run (its resumed

@@ -237,7 +237,7 @@ class StudioSettings:
     recommendation_check_share: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from people's decisions: the percentage of the cases a new limit exempts that still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
+            "help": "Recommendations from people's decisions: the percentage of the cases that a suggested change spares people (beyond a new limit, or rejected without asking) which still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
             "default_text": f"{DEFAULT_CHECK_SHARE * 100:.0f}",
         },
     )
