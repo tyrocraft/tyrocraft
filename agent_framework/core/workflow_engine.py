@@ -1598,6 +1598,8 @@ class WorkflowEngine:
         except asyncio.CancelledError:
             for task in tasks:
                 task.cancel()
+            # They still use the run's state, which the caller clears
+            await asyncio.gather(*tasks, return_exceptions=True)
             raise
         except BaseException:
             # In-flight nodes finish before the error propagates

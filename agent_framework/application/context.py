@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
 #: The variable in it with the server's URL (default: a Studio at its default address)
 MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
+#: How long closing a context waits for its worker to end
+CLOSE_SECONDS = 5.0
 
 
 def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompletionsClient:
@@ -103,6 +105,9 @@ class AppContext:
         #: Whether queued runs start this process's own worker (:meth:`worker`);
         #: off, runs wait for another process's (``agent-framework worker``)
         self.run_worker = True
+        #: The runs this process's worker executes; None: every queued one, also those a
+        #: process that has ended left behind (long-running processes)
+        self.own_runs: Optional[Set[str]] = None
         self._worker: Optional[Worker] = None
         #: Whether the terminal shows the log from the level stored up (else warnings)
         self.terminal_logs = False
@@ -273,17 +278,19 @@ class AppContext:
                 options.setdefault("maintenance", partial(prune_events_due, self))
                 options.setdefault("max_jobs", self.settings.max_jobs)
                 options.setdefault("waiting", partial(count_waiting, store))
+                options.setdefault("run_ids", self.own_runs)
                 self._worker = Worker(store, partial(execute_job, self), **options)
                 self._worker.start()
             return self._worker
 
     def close(self) -> None:
-        """Stop the worker claiming jobs and the logs, and close the run store; they start again on
-        next use. Runs in progress go on in the worker's thread."""
+        """Stop the worker and the logs, and close the run store; they start again on next use.
+        Runs in progress go back to the queue: the next worker goes on with them."""
         with self._run_stores_guard:
             worker, self._worker = self._worker, None
         if worker is not None:
-            worker.stop()
+            worker.stop(release=True)
+            worker.join(CLOSE_SECONDS)  # it uses the store
         with self._run_stores_guard:
             logs, self._logs = self._logs, None
         if logs is not None:

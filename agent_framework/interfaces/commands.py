@@ -19,6 +19,7 @@ print the error on stderr and exit with :data:`EXIT_CODES` of the error type.
 import argparse
 import inspect
 import json
+import shlex
 import sys
 import time
 import typing
@@ -58,6 +59,11 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
     Forbidden: 5,
     Invalid: 6,
 }
+
+#: Exit codes of a started run that waits for a person, and after Ctrl-C
+EXIT_SUSPENDED, EXIT_INTERRUPTED = 7, 130
+#: How long Ctrl-C waits for the run to stop
+CANCEL_WAIT_SECONDS = 5.0
 
 #: Parameters that hold a JSON document (a file path, ``-`` for stdin, or JSON text).
 JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml", "calls"})
@@ -324,9 +330,11 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     """Run ``args.client_command`` on ``client``; print the result and exit.
 
     ``local``: the client runs in this process, so a started run is waited for.
-    Exit code 0, :data:`EXIT_CODES` for an error, 1 for a waited run that failed.
+    Exit code 0, :data:`EXIT_CODES` for an error, 1 for a waited run that failed,
+    :data:`EXIT_SUSPENDED` for one that waits for a person, 130 after Ctrl-C.
     """
     command: Command = args.client_command
+    started: Optional[str] = None
     try:
         kwargs = {
             p.name: (
@@ -347,7 +355,10 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
         for warning in getattr(result, "warnings", []) if command.method in STARTS else []:
             print(f"warning: {warning}", file=sys.stderr)
         if command.method in STARTS and (local or args.wait):
-            result = _wait(client, result.run_id)
+            started = result.run_id
+            result = _wait(client, started)
+    except KeyboardInterrupt:
+        _interrupted(client, started, local)
     except ApplicationError as e:
         fail(e)
     if isinstance(result, WorkflowExport) and not args.json:
@@ -357,6 +368,52 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     print(json.dumps(data, indent=2, default=str) if args.json else render(data))
     if command.method in STARTS and data.get("status") == "failed":
         sys.exit(1)
+    if command.method in STARTS and data.get("status") == "suspended":
+        print(_how_to_go_on(data, args, local), file=sys.stderr)
+        sys.exit(EXIT_SUSPENDED)
+
+
+def _interrupted(client: Client, run_id: Optional[str], local: bool) -> NoReturn:
+    """After Ctrl-C: cancel the run this process executes; one of a server goes on."""
+    message = "interrupted"
+    if run_id is not None and not local:
+        message = f"interrupted: run {run_id} goes on at the server (cancel it with runs cancel)"
+    elif run_id is not None:
+        try:
+            client.cancel_run(run_id, "Ctrl-C")
+            deadline = time.monotonic() + CANCEL_WAIT_SECONDS
+            while (
+                client.get_run(run_id).status in (*ACTIVE, "suspended")
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            message = f"interrupted: run {run_id} is {client.get_run(run_id).status}"
+        except (ApplicationError, KeyboardInterrupt) as e:  # it had ended, or Ctrl-C again
+            message = f"interrupted: {e}" if str(e) else message
+    print(message, file=sys.stderr)
+    sys.exit(EXIT_INTERRUPTED)
+
+
+def _how_to_go_on(run: Dict[str, Any], args: argparse.Namespace, local: bool) -> str:
+    """What a suspended run waits for, and the commands that answer it and go on."""
+    options = "".join(
+        f" --{name.replace('_', '-')} {shlex.quote(str(value))}"
+        for name in ("server", "settings", "store", "workflows", "assets", "base_url", "model")
+        if (value := getattr(args, name, None)) is not None
+    )
+    lines = [f"Run {run['run_id']} waits for a person."]
+    for escalation in run.get("escalations") or []:
+        if escalation.get("status") not in ("open", "claimed"):
+            continue
+        actions = [str(action["id"]) for action in escalation.get("actions") or []]
+        lines += [
+            f"{escalation.get('title') or escalation.get('node_id')} ({' or '.join(actions)}):",
+            f"  agent-framework escalations resolve {escalation['escalation_id']} "
+            f"--responder YOU --action {actions[0] if actions else 'ACTION'}{options}",
+        ]
+    if local:
+        lines += ["Then go on:", f"  agent-framework runs resume {run['run_id']}{options}"]
+    return "\n".join(lines)
 
 
 def fail(error: ApplicationError) -> NoReturn:
