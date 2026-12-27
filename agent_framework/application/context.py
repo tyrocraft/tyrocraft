@@ -159,9 +159,14 @@ class AppContext:
         # flag sets again at the restart a new store needs
         overridden = sorted(k for k, v in overrides.items() if v not in (None, []) and k != "store")
         root = settings_path.resolve().parent if settings_path else Path.cwd()
-        initial = (load_settings(settings_path) if settings_path else StudioSettings()).merged(
-            overrides
-        )
+        initial = load_settings(settings_path) if settings_path else StudioSettings()
+        directories = [k for k in ("workflows", "schemas", "prompts") if overrides[k]]
+        if directories and assets == "store":
+            names = " and ".join(directories)
+            raise SettingsError({"assets": f"'store' doesn't use the {names} given: leave out one"})
+        if directories and initial.assets == "store":
+            overrides["assets"] = "files"  # what was given wins over the project's store
+        initial = initial.merged(overrides)
         if settings_path and (problems := initial.problems(root)):
             raise SettingsError(problems)
         store = initial.resolve_store(root, initial.store)
