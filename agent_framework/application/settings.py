@@ -101,7 +101,7 @@ def list_tools(ctx: "AppContext") -> ToolList:
     (see :func:`agent_framework.core.availability.available_tools`); none without
     servers, and why when the servers can't be asked."""
     try:
-        tools = available_tools(ctx.mcp_config())
+        tools = available_tools(ctx.mcp_config(), schemas=True)
     except Exception as e:  # unreachable or misconfigured servers, too many tools
         return ToolList(tools=[], error=str(e))
     return ToolList(tools=[ListedTool.model_validate(tool) for tool in tools], error=None)

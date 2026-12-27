@@ -273,6 +273,7 @@ def test_trigger_names_how_a_run_started() -> None:
     runs = [
         {"tags": []},
         {"tags": ["scheduled"]},
+        {"tags": ["mcp"]},
         {"tags": ["dry-run"]},
         {"tags": ["dry-run", "draft"]},
         {},
@@ -280,6 +281,7 @@ def test_trigger_names_how_a_run_started() -> None:
     assert _lib(*[("trigger", [run]) for run in runs]) == [
         "manual",
         "scheduled",
+        "MCP client",
         "dry run",
         "dry run · draft",
         "manual",

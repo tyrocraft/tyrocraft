@@ -1,0 +1,88 @@
+{
+  "workflow_id": "refund_request",
+  "workflow_name": "Refund request",
+  "description": "Reads a customer's message, adds up the refund, and has a person approve it.",
+  "version": "1.0.0",
+  "execution_strategy": "sequential",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message", "price"],
+        "properties": {
+          "message": { "type": "string", "minLength": 1, "description": "What the customer wrote" },
+          "price": { "type": "number", "minimum": 0, "description": "The price of one item" }
+        }
+      }
+    },
+    "examples": [{ "message": "Two of the cups arrived broken.", "price": 12.5 }]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": { "type": "object", "required": ["action"], "properties": { "action": { "type": "string" } } }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "read_message",
+      "node_type": "task",
+      "name": "Read the message",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": { "type": "object", "required": ["message"], "properties": { "message": { "type": "string" } } }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["count", "reason"],
+            "properties": {
+              "count": { "type": "integer", "minimum": 1, "description": "How many items are affected" },
+              "reason": { "type": "string", "description": "Why the customer wants a refund, in one sentence" }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You read messages of customers who want a refund. Say how many items are affected and why."
+        },
+        "model_requirements": { "required_capabilities": ["reasoning"], "reasoning_depth": "basic" }
+      },
+      "input_mapping": { "message": { "from": "workflow_input.message" } }
+    },
+    {
+      "node_id": "refund",
+      "node_type": "tool",
+      "name": "Calculate the refund",
+      "dependencies": ["read_message"],
+      "tool_config": { "server": "basic-tools", "tool": "calculate" },
+      "input_mapping": {
+        "expressions": { "value": ["${read_message.output.count} * ${workflow_input.price}"] }
+      }
+    },
+    {
+      "node_id": "approve",
+      "node_type": "human",
+      "name": "Approve the refund",
+      "dependencies": ["read_message", "refund"],
+      "human_config": {
+        "title": "Approve the refund",
+        "actions": [
+          { "id": "approve", "label": "Approve", "outcome": "continue" },
+          { "id": "reject", "label": "Reject", "outcome": "fail" }
+        ]
+      },
+      "input_mapping": {
+        "reason": { "from": "read_message.output.reason" },
+        "amount": { "from": "refund.output.results.0.value" }
+      },
+      "output_mapping": { "is_workflow_output": true, "consumed_by": [] }
+    }
+  ]
+}

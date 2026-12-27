@@ -5,6 +5,7 @@ Every tool test runs against both clients: ``AsyncLocalClient`` and ``AsyncHttpC
 
 import asyncio
 import json
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,10 @@ import httpx  # noqa: E402
 from mcp import Client  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
-from agent_framework import cli  # noqa: E402
+from agent_framework import (
+    __version__,  # noqa: E402
+    cli,  # noqa: E402
+)
 from agent_framework.application.context import AppContext  # noqa: E402
 from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.core import WorkflowValidator  # noqa: E402
@@ -38,6 +42,9 @@ from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 from agent_framework.tests.test_human_in_the_loop import SchemaClient  # noqa: E402
+from agent_framework.workflow_guide import TOPICS, guide  # noqa: E402
+
+PACKAGE = Path(__file__).parents[1]
 
 SUMMARY = "single_task_summary.json"
 APPROVAL = "reply_approval.json"
@@ -66,11 +73,12 @@ def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> 
 
     def run(scenario: Callable[[Client], Awaitable[None]], **options: Any) -> None:
         store = tmp_path / "runs.json"
+        directory = None if options.pop("no_directory", False) else workflows
         if request.param == "local":
-            ctx = AppContext.from_settings(store, workflows, **options)
+            ctx = AppContext.from_settings(store, directory, **options)
             client: Any = AsyncLocalClient(ctx)
         else:
-            app = create_app(store, workflows, schedule_interval_seconds=None, **options)
+            app = create_app(store, directory, schedule_interval_seconds=None, **options)
             ctx = app.state.ctx
             transport = httpx.ASGITransport(app=app)
             client = AsyncHttpClient(
@@ -212,6 +220,10 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "get_workflow_definition",
             "validate_workflow",
             "save_workflow",
+            "dry_run_workflow",
+            "get_workflow_guide",
+            "get_available_tools",
+            "get_available_models",
             "build_workflow",
             "execute_workflow",
             "get_execution_status",
@@ -383,7 +395,7 @@ def test_saves_only_valid_new_workflows(session: Session, workflows: Path) -> No
         files = [w["file"] for w in (await _call(client, "get_workflows"))["workflows"]]
         assert "mine/summary.json" in files
 
-        assert "already exists" in await _error(
+        assert "exists. To replace it" in await _error(
             client, "save_workflow", file="mine/summary.json", workflow=definition
         )
         assert "Only a valid workflow" in await _error(
@@ -707,5 +719,132 @@ def test_one_call_waits_for_the_next_change(session: Session) -> None:
         assert "less than or equal to 25" in await _error(
             client, "get_execution_events", run_id=run_id, wait_seconds=60
         )
+
+    session(scenario, llm_client=SchemaClient(), default_model="m")
+
+
+# ------------------------------------------------------------ writing workflows
+
+
+def test_the_server_introduces_itself(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        assert "get_workflow_guide" in (client.instructions or "")
+        assert client.server_info.version == __version__
+        for tool in (await client.list_tools()).tools:
+            for name, parameter in tool.input_schema.get("properties", {}).items():
+                assert parameter.get("description"), f"{tool.name}.{name}"
+        resources = {str(r.uri) for r in (await client.list_resources()).resources}
+        assert {f"workflow-guide://{topic}" for topic in ("overview", *TOPICS)} == resources
+        [page] = (await client.read_resource("workflow-guide://loop")).contents
+        assert "Loop Node" in page.text and "max_iterations" in page.text
+
+    session(scenario)
+
+
+def test_the_guide_has_a_topic_for_every_node_type_and_fits_an_answer(session: Session) -> None:
+    enums = json.loads((PACKAGE / "schemas" / "common" / "enums.json").read_text())
+    text = json.dumps(enums)
+
+    async def scenario(client: Client) -> None:
+        overview = await _call(client, "get_workflow_guide")
+        assert set(overview["topics"]) == set(TOPICS)
+        for topic in ("overview", *TOPICS):
+            found = await _call(client, "get_workflow_guide", topic=topic)
+            assert found["text"] and len(json.dumps(found)) < 20_000
+        assert "there are: overview, structure" in await _error(
+            client, "get_workflow_guide", topic="nope"
+        )
+
+    session(scenario)
+    types = re.search(r'"node_type":.*?"enum": \[(.*?)\]', text)
+    assert types and {t.strip(' "') for t in types.group(1).split(",")} <= set(TOPICS)
+
+
+def test_the_guides_example_is_checked_tried_and_saved_without_a_template(
+    session: Session,
+) -> None:
+    async def scenario(client: Client) -> None:
+        workflow = (await _call(client, "get_workflow_guide"))["example"]
+        assert {n["node_type"] for n in workflow["nodes"]} == {"task", "tool", "human"}
+        checked = await _call(client, "validate_workflow", workflow=workflow)
+        assert (checked["valid"], checked["errors"], checked["warnings"]) == (True, [], [])
+        tools = await _call(client, "get_available_tools", search="calculate")
+        [tool] = [t for t in tools["tools"] if t["tool_id"] == "basic-tools/calculate"]
+        assert "expressions" in tool["input_schema"]["properties"]
+        assert "models" in await _call(client, "get_available_models")
+
+        given = workflow["workflow_input"]["examples"][0]
+        started = await _call(client, "dry_run_workflow", workflow=workflow, workflow_input=given)
+        status = await _status(client, started["run_id"], _done)
+        assert status["status"] == "succeeded", status["error"]
+        assert status["dry_run"] and {"draft", "mcp"} <= set(status["tags"])
+        listed = await _call(client, "get_workflows", prebuilt=False)
+        assert len(listed["workflows"]) == 2  # nothing was saved
+
+        saved = await _call(client, "save_workflow", file="refund.json", workflow=workflow)
+        assert saved["valid"] and saved["content_version"]
+
+    session(scenario)
+
+
+@pytest.mark.parametrize("assets", ["files", "store"])
+def test_a_saved_workflow_is_corrected_but_no_change_is_lost(session: Session, assets: str) -> None:
+    async def scenario(client: Client) -> None:
+        workflow = guide()["example"]
+        first = await _call(client, "save_workflow", file="r.json", workflow=workflow)
+        again = {"file": "r.json", "workflow": {**workflow, "workflow_name": "Second"}}
+        assert "'r.json' exists" in await _error(client, "save_workflow", **again)
+        second = await _call(client, "save_workflow", replaces=first["content_version"], **again)
+        assert second["content_version"] != first["content_version"]
+        refused = await _error(client, "save_workflow", replaces=first["content_version"], **again)
+        assert "was changed meanwhile" in refused
+        kept = await _call(client, "get_workflow_definition", file="r.json", path="workflow_name")
+        assert kept["definition"] == "Second"
+        missing = {"file": "new.json", "workflow": workflow, "replaces": "r1"}
+        assert "no 'new.json' to replace" in await _error(client, "save_workflow", **missing)
+
+    if assets == "store":
+        session(scenario, assets="store", no_directory=True)
+    else:
+        session(scenario)
+
+
+def test_a_request_with_a_key_starts_one_run(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        request = {
+            "file": SUMMARY,
+            "workflow_input": _example(SUMMARY),
+            "dry_run": True,
+            "idempotency_key": "k1",
+        }
+        answers = await asyncio.gather(
+            *(_call(client, "execute_workflow", **request) for _ in range(5))
+        )
+        assert len({a["run_id"] for a in answers}) == 1
+        assert sum(not a.get("repeated") for a in answers) == 1
+        other = {**request, "workflow_input": {**_example(SUMMARY), "text": "Another one"}}
+        assert "used for another request" in await _error(client, "execute_workflow", **other)
+        runs = (await _call(client, "get_runs"))["runs"]
+        assert len(runs) == 1 and "mcp" in runs[0]["tags"]
+        for _ in range(2):  # without a key: as before
+            await _call(client, "execute_workflow", **{**request, "idempotency_key": None})
+        assert len((await _call(client, "get_runs"))["runs"]) == 3
+
+        wrong = {**request, "idempotency_key": "k2", "workflow_input": {"nope": 1}}
+        assert "can't start" in await _error(client, "execute_workflow", **wrong)
+        fixed = await _call(client, "execute_workflow", **{**request, "idempotency_key": "k2"})
+        assert not fixed.get("repeated")  # a refused request doesn't use up its key
+
+        await _status(client, runs[0]["run_id"], _done)
+        waiting = await _call(
+            client, "execute_workflow", file=APPROVAL, workflow_input=_example(APPROVAL)
+        )
+        await _status(client, waiting["run_id"], lambda s: bool(s["escalations"]))
+        await _call(client, "cancel_execution", run_id=waiting["run_id"])
+        await _status(client, waiting["run_id"], _done)
+        resume = {"run_id": waiting["run_id"], "idempotency_key": "k3"}
+        first = await _call(client, "resume_execution", **resume)
+        second = await _call(client, "resume_execution", **resume)
+        assert first["run_id"] == second["run_id"] and second["repeated"]
 
     session(scenario, llm_client=SchemaClient(), default_model="m")
