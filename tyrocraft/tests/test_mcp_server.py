@@ -1,4 +1,4 @@
-"""Tests for the agent framework's MCP server (tyrocraft.mcp_server, #211, #232).
+"""Tests for Tyrocraft's MCP server (tyrocraft.mcp_server, #211, #232).
 
 Every tool test runs against both clients: ``AsyncLocalClient`` and ``AsyncHttpClient``.
 """

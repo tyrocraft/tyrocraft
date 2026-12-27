@@ -1,1 +1,1 @@
-"""Scripts for agent framework utilities and maintenance."""
+"""Scripts for Tyrocraft utilities and maintenance."""

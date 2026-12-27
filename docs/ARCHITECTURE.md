@@ -116,9 +116,9 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `workflow_validator.py`: WorkflowValidator: every check of a workflow definition before it runs.
 - `dry_run.py`: Run a workflow without a model, to check its control flow.
 - `interfaces/`: Interfaces: the ways in to the application layer (the client, the REST API and the CLI commands).
-- `mcp_server.py`: The agent framework as an MCP server: build, store, run and follow workflows.
+- `mcp_server.py`: Tyrocraft as an MCP server: build, store, run and follow workflows.
 - `runtime/`: Runtime: what executes work in the background: workers, the scheduler and their leases.
-- `scripts/`: Scripts for agent framework utilities and maintenance.
+- `scripts/`: Scripts for Tyrocraft utilities and maintenance.
 - `studio/`: Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 - `visualization.py`: Describe workflow definitions as BPMN-style graphs and Mermaid flowcharts.
 - `workflow_guide.py`: How to write a workflow definition, topic by topic, for agents that write one over MCP.

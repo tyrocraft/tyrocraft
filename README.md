@@ -200,7 +200,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [LLM Components Guide](tyrocraft/docs/README_LLM_COMPONENTS.md) | Guide to `AgentComponent` and `PrebuiltAgentComponent`, the classes that make validated LLM calls, to the `PromptLoader` they read prompts with, and to the bundled components built on them. |
 | [Schema Management Components](tyrocraft/docs/SCHEMA_MANAGEMENT.md) | The schema management classes in `tyrocraft/core` load, validate, compare and describe JSON schemas. |
 | [Workflow Definition Schema](tyrocraft/docs/workflow_definition_schema.md) | The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the tyrocraft. |
-| [Common Schema Architecture](tyrocraft/schemas/common/README.md) | This directory contains reusable schema building blocks that eliminate duplication across the agent framework schemas. |
+| [Common Schema Architecture](tyrocraft/schemas/common/README.md) | This directory contains reusable schema building blocks that eliminate duplication across Tyrocraft's schemas. |
 
 **Project**
 
@@ -217,7 +217,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Tyrocraft Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
 | [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for the Tyrocraft. |
 | [ADR 0001: One application core behind CLI, API and MCP](docs/adr/0001-layered-architecture.md) | The framework has four entry points: the Workflow Studio UI, its JSON API, the MCP server and the CLI. |
-| [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in the agent framework. |
+| [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in Tyrocraft. |
 <!-- END GENERATED: docs-index -->
 
 ## License

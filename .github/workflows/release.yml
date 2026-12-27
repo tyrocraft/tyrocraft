@@ -45,8 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Off until the project has a name of its own on PyPI: then set the repository variable
-  # PUBLISH_TO_PYPI to true, and add this workflow and environment as a trusted publisher there
+  # Only if the repository variable PUBLISH_TO_PYPI is true (docs/DEVELOPMENT.md#releases)
   pypi:
     name: PyPI
     if: vars.PUBLISH_TO_PYPI == 'true'

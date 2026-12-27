@@ -2,7 +2,7 @@
 
 ## Overview
 
-This guide explains how to integrate model recommender nodes with task execution nodes in the agent framework. Two approaches are supported:
+This guide explains how to integrate model recommender nodes with task execution nodes in Tyrocraft. Two approaches are supported:
 
 1. **Template String Syntax** - Explicit parameter mapping using `${...}` syntax
 2. **Automatic Parameter Injection** - Implicit parameter injection from upstream model recommender nodes

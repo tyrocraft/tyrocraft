@@ -1,6 +1,6 @@
 # Common Schema Architecture
 
-This directory contains reusable schema building blocks that eliminate duplication across the agent framework schemas.
+This directory contains reusable schema building blocks that eliminate duplication across Tyrocraft's schemas.
 
 ## Architecture Overview
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The agent framework's MCP server (``tyrocraft mcp``) on the bundled example workflows.
+"""Tyrocraft's MCP server (``tyrocraft mcp``) on the bundled example workflows.
 
 The server's tools list, describe, validate, save, build and run workflows and
 follow the runs (see ``tyrocraft/mcp_server.py``). This script serves the
@@ -94,7 +94,7 @@ async def demo(store: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="The agent framework's MCP server, on examples")
+    parser = argparse.ArgumentParser(description="Tyrocraft's MCP server, on examples")
     parser.add_argument("--demo", action="store_true", help="call the tools in-process and exit")
     demo_only = parser.parse_args().demo
     with tempfile.TemporaryDirectory() as directory:

@@ -152,6 +152,6 @@ What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](..
 
 A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub release as a pre-release with a note, and release a fixed patch version.
 
-**The name.** `tyrocraft` on PyPI is another project, so this one needs a name of its own before it is published there: `python scripts/rename_project.py new-name` changes it everywhere, except in people's data (the home project's folder, the MCP server's name in saved workflows).
+**PyPI, set up once.** On PyPI, under *Your account → Publishing*, add a pending publisher for GitHub: project `tyrocraft`, owner `mn567250`, repository `tyrocraft`, workflow `release.yml`, environment `pypi`. On GitHub, create the environment `pypi` and set the repository variable `PUBLISH_TO_PYPI` to `true`. The first upload creates the project; until then the name is not reserved.
 
 **The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.

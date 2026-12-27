@@ -1,4 +1,4 @@
-"""The agent framework as an MCP server: build, store, run and follow workflows.
+"""Tyrocraft as an MCP server: build, store, run and follow workflows.
 
 The Workflow Studio serves it at ``/mcp`` (:mod:`tyrocraft.studio.mcp`), and
 ``tyrocraft mcp`` without a Studio, over stdio (or ``--http``: streamable HTTP on

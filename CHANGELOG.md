@@ -6,6 +6,12 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ### Changed: may need action
 
+- **The project is called `tyrocraft`** (before: `agent-framework`): the package, `import tyrocraft`, the command, the environment variables `TYROCRAFT_…` and the MCP server. Old names don't work any more. To move over:
+  - Finish or cancel waiting runs, stop the Studio, workers and MCP servers, and uninstall the package `agent-framework`.
+  - `cp -r ~/.agent-framework ~/.tyrocraft`, and replace the old name in your `studio.json`, `mcp.json`, scripts and imports.
+  - Workflows with tools of the framework's own MCP server name it `agent-framework` and don't start: export them with `tyrocraft assets export`, replace the name and import them again.
+  - In BPMN files exported with their configuration, replace `urn:agent-framework:workflow` with `urn:tyrocraft:workflow`. Otherwise they are read as a plain drawing, without an error.
+  - Register the MCP server in its clients again.
 - **Tools that their MCP server marks as destructive ask for approval**, also when `mcp.json` doesn't list them in `side_effects`. Set `"side_effects": false` for a server to go without. A name in `side_effects` that the server doesn't have is an error.
 - **The Studio answers only to `localhost`, IP addresses and names given with `--allowed-host`.** A reverse proxy has to set `X-Forwarded-For`, or the Studio needs `--allowed-host`.
 - **Settings page:** `api_key_env` can only be changed in `studio.json`; `mcp`, `unattended_tools` and `model_registry` only on the machine the Studio runs on. A new server in `base_url` gets the API key once somebody confirms it there.

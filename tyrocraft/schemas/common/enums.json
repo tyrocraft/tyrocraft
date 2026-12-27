@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Common Enums",
-  "description": "Reusable enumeration definitions used across the agent framework",
+  "description": "Reusable enumeration definitions used across Tyrocraft",
   "$defs": {
     "complexity_level": {
       "type": "string",
