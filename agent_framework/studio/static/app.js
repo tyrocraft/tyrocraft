@@ -1715,7 +1715,7 @@ function inputEditor({ schema, key, text, set, filename }) {
   const draw = () => {
     const view = formable ? (inputViews.get(key) || "form") : "json";
     const choose = (value, label) => segment(view === value, label, () => { inputViews.set(key, value); draw(); });
-    const [note, say] = fieldNote();
+    const [note] = fieldNote();
     let editor;
     let box; // the JSON's textarea
     let replace;
