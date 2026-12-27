@@ -19,7 +19,7 @@ from typing import Any, Dict, List
 from fake_llm import answer, completion, request_input, schema_llm
 from run_workflow_offline import load_workflow, print_trace
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger
 
 TICKETS: List[Dict[str, Any]] = [
     {"ticket": "I was charged twice for my subscription this month.", "history": []},

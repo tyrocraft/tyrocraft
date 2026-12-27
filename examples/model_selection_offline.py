@@ -14,7 +14,7 @@ The script fills a temporary registry with three models, shows the registry's
 ranking for each node's requirements, then runs a workflow and reports the model
 each node was actually called with. The models are stand-ins; nothing is served.
 In practice the registry is filled from model cards with
-``agent_framework/scripts/populate_model_registry.py``.
+``tyrocraft/scripts/populate_model_registry.py``.
 
     python examples/model_selection_offline.py
 """
@@ -27,7 +27,7 @@ from typing import Any, Dict, List
 from fake_llm import answer, completion, schema_llm, tool_call, tool_results
 from shop_server import build_server
 
-from agent_framework.core import ModelRegistry, WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import ModelRegistry, WorkflowEngine, WorkflowStatusLogger
 
 
 def model(model_id: str, context: int, domains: List[str], **scores: float) -> Dict[str, Any]:

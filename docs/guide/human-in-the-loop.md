@@ -1,13 +1,13 @@
 # Human-in-the-Loop
 
-A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](../../agent_framework/workflows/templates/reply_approval.json) workflow).
+A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](../../tyrocraft/workflows/templates/reply_approval.json) workflow).
 
-The node's fields (`human_config`: title, message, severity, timeout, actions and their outcomes) are in the [Human Node](../../agent_framework/docs/workflow_definition_schema.md#human-node) reference.
+The node's fields (`human_config`: title, message, severity, timeout, actions and their outcomes) are in the [Human Node](../../tyrocraft/docs/workflow_definition_schema.md#human-node) reference.
 
 The engine needs an **escalation store**, where the question waits and anyone sharing the store can answer it:
 
 ```python
-from agent_framework.core import EscalationStore, TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import EscalationStore, TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
 
 store = TinyDBEngine("./data/workflow_status.json")
 escalations = EscalationStore(store)
@@ -24,13 +24,13 @@ for escalation in escalations.query(status="open"):
 [`examples/approval_offline.py`](../../examples/approval_offline.py) runs this end to end without a model.
 
 - **What the person sees.** An escalation has a `title`, `message`, `severity`, the `context` (the node's mapped input, redacted like captured payloads), the workflow, run and node, and the `actions`.
-- **Actions and outcomes.** `resolve` checks the response against the action's `response_schema`, then the action's outcome applies (see [Human Node](../../agent_framework/docs/workflow_definition_schema.md#human-node)). A decision that fails the node is [never retried](../../agent_framework/docs/workflow_definition_schema.md#error-handling), also inside branches, groups, loops and child runs. With agent memory, reasons and edits can [teach the node that wrote the draft](running-workflows.md#agent-memory).
+- **Actions and outcomes.** `resolve` checks the response against the action's `response_schema`, then the action's outcome applies (see [Human Node](../../tyrocraft/docs/workflow_definition_schema.md#human-node)). A decision that fails the node is [never retried](../../tyrocraft/docs/workflow_definition_schema.md#error-handling), also inside branches, groups, loops and child runs. With agent memory, reasons and edits can [teach the node that wrote the draft](running-workflows.md#agent-memory).
 - **Lifecycle.** An escalation is `open`, then optionally `claimed` (by one responder; `release` gives it back), then `resolved`, `expired` (its `timeout_seconds` passed and `on_timeout` was taken, with responder `"timeout"`) or `cancelled`. Every change is appended to an event history (`escalations.events(id)`) that is never modified. Resolving is idempotent with an `idempotency_key`; any other second resolution raises `EscalationConflict`.
 - **Statuses.** While a node waits, the run is `suspended` and the node `waiting`; both go back to `running` once it is answered.
 - **From the command line.** `runs start` ends with exit code 7 when a person is asked, and prints the commands that answer and go on ([CLI](cli.md)).
 - **Timeouts.** Waiting doesn't count against the workflow's or a node's timeout: the run's clock stops while it waits for a person. Without `timeout_seconds`, the node waits until it is answered or the run is cancelled.
 - **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts. Within about a second (`workflow_engine.CANCEL_POLL_SECONDS`) a running engine also cancels the tasks running its nodes: in-flight LLM requests (async clients such as `openai.AsyncOpenAI`), MCP tool calls, hooks, waits and retry backoffs end, so a running node stops too (requests of synchronous LLM clients and synchronous hooks run in threads that can't be aborted: they finish on their own, and their result is discarded). The run ends `cancelled`, with `result.metadata["cancelled"]`.
-- **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations, unless a worker will resume them (`resumable`; the Studio passes "the run's job is not done"). A run a worker resumes from its checkpoints takes over the escalations its lost attempt asked, so an answer given meanwhile is used. A [workflow node's](../../agent_framework/docs/workflow_definition_schema.md#workflow-node) child run waits, heartbeats and is abandoned or resumed with the run at the top of its parent runs.
+- **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations, unless a worker will resume them (`resumable`; the Studio passes "the run's job is not done"). A run a worker resumes from its checkpoints takes over the escalations its lost attempt asked, so an answer given meanwhile is used. A [workflow node's](../../tyrocraft/docs/workflow_definition_schema.md#workflow-node) child run waits, heartbeats and is abandoned or resumed with the run at the top of its parent runs.
 - **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
 - **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](stores.md)). Processes sharing a TinyDB file check separately, so with TinyDB let one process answer if two people might answer at the same instant.
 
@@ -65,7 +65,7 @@ The run's record of a tool call (`tool_calls`, and *Tool calls* on the run page)
 
 ### Approving a decision and its calls at once
 
-A [human node](../../agent_framework/docs/workflow_definition_schema.md#human-node)'s action can also approve the calls of the [tool nodes](../../agent_framework/docs/workflow_definition_schema.md#tool-node) after it, so that nobody is asked twice for the same thing:
+A [human node](../../tyrocraft/docs/workflow_definition_schema.md#human-node)'s action can also approve the calls of the [tool nodes](../../tyrocraft/docs/workflow_definition_schema.md#tool-node) after it, so that nobody is asked twice for the same thing:
 
 ```json
 {"id": "approve", "label": "Approve", "outcome": "continue", "approves": ["book"]}

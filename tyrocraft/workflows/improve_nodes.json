@@ -1,0 +1,208 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "improve_nodes",
+  "workflow_name": "Improve shared nodes",
+  "description": "Reviews the LLM steps that several workflows use, with the same system prompt and output schema, and have something to improve since their last review, the weakest first. Suggests a better prompt or output schema for all of them, or lessons that help one use for the others, and people decide on each in the Inbox. Workflows without agent memory, or with memory.improve off, are left out. It works through the framework's own MCP server.",
+  "version": "1.0.0",
+  "execution_strategy": "sequential",
+  "tags": [
+    "prebuilt"
+  ],
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "properties": {
+          "max_targets": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20,
+            "description": "The most shared nodes to review in one run"
+          },
+          "max_suggestions": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3,
+            "description": "The most suggestions per shared node"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "examples": [
+      {
+        "max_targets": 20,
+        "max_suggestions": 3
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "What each review found"
+          }
+        }
+      }
+    },
+    "source_nodes": [
+      "check"
+    ],
+    "description": "What was found; the suggestions are in the Inbox"
+  },
+  "global_config": {
+    "memory": {
+      "improve": false
+    },
+    "workflow_timeout": {
+      "value": 12,
+      "unit": "hours"
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "list_targets",
+      "node_type": "tool",
+      "name": "List what to review",
+      "description": "The nodes several workflows use with something to improve, the weakest first",
+      "dependencies": [],
+      "tool_config": {
+        "server": "tyrocraft",
+        "tool": "get_improvement_targets",
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "targets",
+              "total"
+            ],
+            "properties": {
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "target_id"
+                  ],
+                  "properties": {
+                    "target_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "total": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "input_mapping": {
+        "scope": {
+          "from": "workflow_input.scope",
+          "default": "nodes"
+        },
+        "limit": {
+          "from": "workflow_input.max_targets",
+          "default": 20
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "each_target"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "each_target",
+      "node_type": "loop",
+      "name": "Review each shared node",
+      "description": "One run per node; one that fails doesn't stop the others",
+      "dependencies": [
+        "list_targets"
+      ],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "list_targets.output.targets",
+        "loop_body": [
+          "review"
+        ],
+        "max_iterations": 100
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "check"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "review",
+      "node_type": "workflow",
+      "name": "Review a shared node",
+      "description": "Suggests improvements for all uses of one node",
+      "dependencies": [],
+      "workflow_config": {
+        "workflow": "prebuilt:improve_target.json",
+        "version": "1.0.0"
+      },
+      "input_mapping": {
+        "target_id": {
+          "from": "each_target_current_item.output.target_id"
+        },
+        "max_suggestions": {
+          "from": "workflow_input.max_suggestions",
+          "default": 3
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      },
+      "error_handling": {
+        "strategy": "skip",
+        "max_retries": 0
+      }
+    },
+    {
+      "node_id": "check",
+      "node_type": "function",
+      "name": "Check the reviews",
+      "description": "Fails the run if a review failed, once all are done",
+      "dependencies": [
+        "each_target"
+      ],
+      "input_mapping": {
+        "results": {
+          "from": "each_target.output.results"
+        }
+      },
+      "function_config": {
+        "function": "check_items"
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": true
+      },
+      "error_handling": {
+        "strategy": "fail"
+      }
+    }
+  ]
+}

@@ -8,10 +8,10 @@ How to set up a development environment, run the checks, add a component and kee
 uv pip install -e ".[dev]"
 
 pytest                                   # tests (with coverage; pyproject.toml adds -v)
-pytest -q --no-cov agent_framework/tests/test_schema_loader.py   # one file, quieter
+pytest -q --no-cov tyrocraft/tests/test_schema_loader.py   # one file, quieter
 ruff check . && ruff format --check .    # lint and formatting (line length 100)
-mypy agent_framework                     # strict type checking (targets Python 3.11)
-python -m agent_framework.scripts.generate_docs --check   # generated docs current, links valid
+mypy tyrocraft                     # strict type checking (targets Python 3.11)
+python -m tyrocraft.scripts.generate_docs --check   # generated docs current, links valid
 ```
 
 CI runs in two parts:
@@ -19,7 +19,7 @@ CI runs in two parts:
 - **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that branch protection requires.
 - **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
 
-A test in a browser takes `@needs_browser` from `agent_framework/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
+A test in a browser takes `@needs_browser` from `tyrocraft/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
 
 `scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
 
@@ -29,12 +29,12 @@ Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config 
 
 ## Writing code
 
-- **Blocking and async versions side by side.** The engine is async; the blocking API (`execute`, `wait`, `call`) stays for library users. Write logic that both need once, as a step function of [`core/effects.py`](../agent_framework/core/effects.py). It must not catch `BaseException`, or a cancellation gets lost.
+- **Blocking and async versions side by side.** The engine is async; the blocking API (`execute`, `wait`, `call`) stays for library users. Write logic that both need once, as a step function of [`core/effects.py`](../tyrocraft/core/effects.py). It must not catch `BaseException`, or a cancellation gets lost.
 - **No blocking calls in `async def`.** Ruff's `ASYNC` rules don't see store or file access inside our own functions: run those with `asyncio.to_thread`, and code that users provide with `effects.in_thread`.
 - **Stores.** Users have their own `NoSQLEngine`s: give it no new abstract methods or arguments. Add a method with a default built on `find`, and override it in `SQLiteEngine` where SQL is faster. After a change to queries or indexes, measure all frequent queries, not only the one to fix.
 - **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
 - **Dependencies.** Declare every package the code imports in `pyproject.toml`, also one that another dependency brings along (`test_packaging.py`).
-- **Public API.** `agent_framework.core` exports only what users need, listed on [its page](guide/public-api.md). Import anything else from its module, and change the export and the page together (`test_public_api.py`).
+- **Public API.** `tyrocraft.core` exports only what users need, listed on [its page](guide/public-api.md). Import anything else from its module, and change the export and the page together (`test_public_api.py`).
 - **Node settings.** A new one also needs a look at `core/resume.py`: unless `_IGNORED` or `_LOOP_END` lists it, a change of it makes a resumed run execute the node again, and an unfinished loop start over.
 - **Dropped settings.** Add one that saved workflows may contain to `_REMOVED_SETTINGS` in `core/workflow_validator.py`, so that the error says what to do.
 - **Data by node ID.** What a run keeps for each node belongs in `DataLayer` (`core/data_router.py`), not in a dictionary of the executor: parallel iterations of a loop run the same nodes at the same time.
@@ -45,14 +45,14 @@ Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config 
 
 ## Writing tests
 
-Add tests for new behavior in `agent_framework/tests/test_<module>.py`. `AgentComponent` accepts any object with a callable `chat.completions.create`, so a test double only needs that method:
+Add tests for new behavior in `tyrocraft/tests/test_<module>.py`. `AgentComponent` accepts any object with a callable `chat.completions.create`, so a test double only needs that method:
 
 ```python
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent_framework.core import AgentComponent
+from tyrocraft.core import AgentComponent
 
 
 def make_client(reply: dict) -> MagicMock:
@@ -97,25 +97,25 @@ A new bundled component needs:
 4. A `BundledComponent` subclass in `components/{name}.py` that sets `component_name`, exported from `components/__init__.py`
 5. Tests in `tests/`
 
-For a component that only your application uses, `PrebuiltAgentComponent` with your own `SchemaLoader` and `PromptLoader` (or `AgentComponent` with your own schemas and prompt) is enough; see the [LLM Components Guide](../agent_framework/docs/README_LLM_COMPONENTS.md).
+For a component that only your application uses, `PrebuiltAgentComponent` with your own `SchemaLoader` and `PromptLoader` (or `AgentComponent` with your own schemas and prompt) is enough; see the [LLM Components Guide](../tyrocraft/docs/README_LLM_COMPONENTS.md).
 
 Write docstrings (Google style) for public classes and functions.
 
 ## Changing the workflow builder
 
-`agent_framework/workflows/workflow_builder.json` is generated. Change it in [`agent_framework/scripts/rebuild_workflow_builder.py`](../agent_framework/scripts/rebuild_workflow_builder.py), never by hand, then regenerate:
+`tyrocraft/workflows/workflow_builder.json` is generated. Change it in [`tyrocraft/scripts/rebuild_workflow_builder.py`](../tyrocraft/scripts/rebuild_workflow_builder.py), never by hand, then regenerate:
 
 ```bash
-python -m agent_framework.scripts.rebuild_workflow_builder           # rewrite the file if it is stale
-python -m agent_framework.scripts.rebuild_workflow_builder --check   # exit 1 if it is stale
+python -m tyrocraft.scripts.rebuild_workflow_builder           # rewrite the file if it is stale
+python -m tyrocraft.scripts.rebuild_workflow_builder --check   # exit 1 if it is stale
 ```
 
 Both validate the definition and ignore the timestamp in its `metadata`. `test_rebuild_workflow_builder.py` runs the check, so a change by hand or a forgotten regeneration fails in CI.
 
-**After changing a prompt** in `agent_framework/prompts/`, check it with a real model, which no test does: before and after the change run
+**After changing a prompt** in `tyrocraft/prompts/`, check it with a real model, which no test does: before and after the change run
 
 ```bash
-python -m agent_framework.scripts.check_prompts --base-url http://localhost:8000/v1 --model NAME
+python -m tyrocraft.scripts.check_prompts --base-url http://localhost:8000/v1 --model NAME
 ```
 
 It has five typical workflows built, judges them with code (valid, dry run, the steps the task needs) and prints a table with the number of answers and tokens they took. Models vary, so run it twice before you conclude something from a small difference. It isn't part of CI.
@@ -124,20 +124,20 @@ It has five typical workflows built, judges them with code (valid, dry run, the 
 
 The documentation describes what the code does today, and changes in the same pull request as the code.
 
-- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), the guide for people who use the Studio in [`agent_framework/studio/static/guide/`](../agent_framework/studio/static/guide/), which the Studio shows as its [Help](guide/studio.md#help) (tasks in plain words: no API, flags or files; those are in the [Studio's developer page](guide/studio.md)), field references next to the code in [`agent_framework/docs/`](../agent_framework/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
-- **Generated sections.** What the code can say itself is generated into the pages: the CLI reference from the `agent-framework` parser, the MCP server's tools from their signatures and docstrings, the execution strategies and node types from `schemas/common/enums.json`, the control flow the workflow builder can build from `CONTROL_FLOW_TYPES` in `core/control_flow.py` (also into the prompts of the task clarifier and the task decomposer), each page's table of contents and the README's documentation index (each page's title and first sentence, so start a page with a sentence that says what it covers). A generated section sits between `<!-- BEGIN GENERATED: name -->` and `<!-- END GENERATED: name -->`; change the code, then regenerate:
+- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), the guide for people who use the Studio in [`tyrocraft/studio/static/guide/`](../tyrocraft/studio/static/guide/), which the Studio shows as its [Help](guide/studio.md#help) (tasks in plain words: no API, flags or files; those are in the [Studio's developer page](guide/studio.md)), field references next to the code in [`tyrocraft/docs/`](../tyrocraft/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
+- **Generated sections.** What the code can say itself is generated into the pages: the CLI reference from the `tyrocraft` parser, the MCP server's tools from their signatures and docstrings, the execution strategies and node types from `schemas/common/enums.json`, the control flow the workflow builder can build from `CONTROL_FLOW_TYPES` in `core/control_flow.py` (also into the prompts of the task clarifier and the task decomposer), each page's table of contents and the README's documentation index (each page's title and first sentence, so start a page with a sentence that says what it covers). A generated section sits between `<!-- BEGIN GENERATED: name -->` and `<!-- END GENERATED: name -->`; change the code, then regenerate:
 
   ```bash
-  python -m agent_framework.scripts.generate_docs           # rewrite stale sections
-  python -m agent_framework.scripts.generate_docs --check   # CI: fail if one is stale
+  python -m tyrocraft.scripts.generate_docs           # rewrite stale sections
+  python -m tyrocraft.scripts.generate_docs --check   # CI: fail if one is stale
   ```
 
-  Both fail on a relative link whose file or heading anchor doesn't exist, so a renamed heading or moved page shows up in CI. To generate a new kind of section, add a function to `GENERATORS` in [`agent_framework/scripts/generate_docs.py`](../agent_framework/scripts/generate_docs.py) and a test to `agent_framework/tests/test_generate_docs.py`.
+  Both fail on a relative link whose file or heading anchor doesn't exist, so a renamed heading or moved page shows up in CI. To generate a new kind of section, add a function to `GENERATORS` in [`tyrocraft/scripts/generate_docs.py`](../tyrocraft/scripts/generate_docs.py) and a test to `tyrocraft/tests/test_generate_docs.py`.
 - **New page.** Add it under `docs/guide/` (or another documented folder in `DOC_GLOBS`); the index picks it up when you regenerate.
-- **Screenshots, at a release only.** A page of the Studio's user guide asks for a screenshot with a comment on a line of its own, `<!-- screenshot: inbox | The Inbox with one open request -->`: a name in `SHOTS` of [`agent_framework/scripts/studio_screenshots.py`](../agent_framework/scripts/studio_screenshots.py) and the alternative text. Don't take or commit images in other pull requests, and write the text so that it works without them. For a release, run
+- **Screenshots, at a release only.** A page of the Studio's user guide asks for a screenshot with a comment on a line of its own, `<!-- screenshot: inbox | The Inbox with one open request -->`: a name in `SHOTS` of [`tyrocraft/scripts/studio_screenshots.py`](../tyrocraft/scripts/studio_screenshots.py) and the alternative text. Don't take or commit images in other pull requests, and write the text so that it works without them. For a release, run
 
   ```bash
-  python -m agent_framework.scripts.studio_screenshots   # needs the studio extra, Node.js and Playwright
+  python -m tyrocraft.scripts.studio_screenshots   # needs the studio extra, Node.js and Playwright
   ```
 
   and commit what it changes: the images in its `images/` folder that look different from the last release's, and the links to new ones below their comments.
@@ -147,11 +147,11 @@ The documentation describes what the code does today, and changes in the same pu
 What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](../CHANGELOG.md), in the pull request that changes it. Before 1.0, a minor version may break something, a patch version doesn't.
 
 1. Take the [screenshots](#documentation), and repeat the sample of deliberate mistakes if resuming, approvals, tools or schedules changed much.
-2. Set `__version__` in `agent_framework/__init__.py` (its only place) and rename *Unreleased* to `## X.Y.Z (date)`, with a new empty *Unreleased* above it. Merge that.
+2. Set `__version__` in `tyrocraft/__init__.py` (its only place) and rename *Unreleased* to `## X.Y.Z (date)`, with a new empty *Unreleased* above it. Merge that.
 3. Push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. [`release.yml`](../.github/workflows/release.yml) checks that tag, version and changelog agree, runs the tests, builds, tries the wheel in a clean environment (`scripts/check_package.sh`) and creates the GitHub release. With the repository variable `PUBLISH_TO_PYPI` set to `true` it also publishes to PyPI, as a trusted publisher without a stored token.
 
 A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub release as a pre-release with a note, and release a fixed patch version.
 
-**The name.** `agent-framework` on PyPI is another project, so this one needs a name of its own before it is published there: `python scripts/rename_project.py new-name` changes it everywhere, except in people's data (the home project's folder, the MCP server's name in saved workflows).
+**The name.** `tyrocraft` on PyPI is another project, so this one needs a name of its own before it is published there: `python scripts/rename_project.py new-name` changes it everywhere, except in people's data (the home project's folder, the MCP server's name in saved workflows).
 
 **The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.

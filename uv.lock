@@ -15,81 +15,6 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "agent-framework"
-source = { editable = "." }
-dependencies = [
-    { name = "anyio" },
-    { name = "httpx" },
-    { name = "jsonpath-ng" },
-    { name = "jsonschema" },
-    { name = "mcp" },
-    { name = "openai" },
-    { name = "pydantic" },
-    { name = "referencing" },
-    { name = "tinydb" },
-    { name = "tzdata", marker = "sys_platform == 'win32'" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "mcp-openapi-proxy" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "pytest-randomly" },
-    { name = "pytest-timeout" },
-    { name = "pytest-xdist" },
-    { name = "ruff" },
-    { name = "starlette" },
-    { name = "types-jsonschema" },
-    { name = "typing-extensions" },
-    { name = "uvicorn" },
-]
-openapi = [
-    { name = "mcp-openapi-proxy" },
-]
-studio = [
-    { name = "fastapi" },
-    { name = "starlette" },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anyio", specifier = ">=3.5.0,<5.0.0" },
-    { name = "fastapi", marker = "extra == 'dev'", specifier = ">=0.115.7" },
-    { name = "fastapi", marker = "extra == 'studio'", specifier = ">=0.115.7" },
-    { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
-    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27.0" },
-    { name = "jsonpath-ng", specifier = ">=1.6.1,<2.0.0" },
-    { name = "jsonschema", specifier = ">=4.18.0,<5.0.0" },
-    { name = "mcp", specifier = ">=2.4.0,<3.0.0" },
-    { name = "mcp-openapi-proxy", marker = "extra == 'dev'", specifier = ">=0.4.0,<0.5.0" },
-    { name = "mcp-openapi-proxy", marker = "extra == 'openapi'", specifier = ">=0.4.0,<0.5.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0,<3.0.0" },
-    { name = "openai", specifier = ">=1.90.0,<4.0.0" },
-    { name = "pydantic", specifier = ">=2.1,<3.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3,<10.0.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0.0,<8.0.0" },
-    { name = "pytest-randomly", marker = "extra == 'dev'", specifier = ">=3.15.0" },
-    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.2.0" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5.0" },
-    { name = "referencing", specifier = ">=0.33.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
-    { name = "starlette", marker = "extra == 'dev'", specifier = ">=0.44.0,<2.0.0" },
-    { name = "starlette", marker = "extra == 'studio'", specifier = ">=0.44.0,<2.0.0" },
-    { name = "tinydb", specifier = ">=4.8.0,<5.0.0" },
-    { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.17.0" },
-    { name = "typing-extensions", marker = "extra == 'dev'", specifier = ">=4.5.0,<5.0.0" },
-    { name = "tzdata", marker = "sys_platform == 'win32'" },
-    { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.29.0" },
-    { name = "uvicorn", marker = "extra == 'studio'", specifier = ">=0.29.0" },
-]
-provides-extras = ["dev", "openapi", "studio"]
-
-[[package]]
 name = "annotated-doc"
 version = "0.0.7"
 source = { registry = "https://pypi.org/simple" }
@@ -2314,6 +2239,81 @@ sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab7
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", size = 14874, upload-time = "2026-11-04T14:13:22.616Z" },
 ]
+
+[[package]]
+name = "tyrocraft"
+source = { editable = "." }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx" },
+    { name = "jsonpath-ng" },
+    { name = "jsonschema" },
+    { name = "mcp" },
+    { name = "openai" },
+    { name = "pydantic" },
+    { name = "referencing" },
+    { name = "tinydb" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "mcp-openapi-proxy" },
+    { name = "mypy" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-randomly" },
+    { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
+    { name = "ruff" },
+    { name = "starlette" },
+    { name = "types-jsonschema" },
+    { name = "typing-extensions" },
+    { name = "uvicorn" },
+]
+openapi = [
+    { name = "mcp-openapi-proxy" },
+]
+studio = [
+    { name = "fastapi" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", specifier = ">=3.5.0,<5.0.0" },
+    { name = "fastapi", marker = "extra == 'dev'", specifier = ">=0.115.7" },
+    { name = "fastapi", marker = "extra == 'studio'", specifier = ">=0.115.7" },
+    { name = "httpx", specifier = ">=0.27.0,<1.0.0" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27.0" },
+    { name = "jsonpath-ng", specifier = ">=1.6.1,<2.0.0" },
+    { name = "jsonschema", specifier = ">=4.18.0,<5.0.0" },
+    { name = "mcp", specifier = ">=2.4.0,<3.0.0" },
+    { name = "mcp-openapi-proxy", marker = "extra == 'dev'", specifier = ">=0.4.0,<0.5.0" },
+    { name = "mcp-openapi-proxy", marker = "extra == 'openapi'", specifier = ">=0.4.0,<0.5.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0,<3.0.0" },
+    { name = "openai", specifier = ">=1.90.0,<4.0.0" },
+    { name = "pydantic", specifier = ">=2.1,<3.0.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3,<10.0.0" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0.0,<8.0.0" },
+    { name = "pytest-randomly", marker = "extra == 'dev'", specifier = ">=3.15.0" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.2.0" },
+    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5.0" },
+    { name = "referencing", specifier = ">=0.33.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
+    { name = "starlette", marker = "extra == 'dev'", specifier = ">=0.44.0,<2.0.0" },
+    { name = "starlette", marker = "extra == 'studio'", specifier = ">=0.44.0,<2.0.0" },
+    { name = "tinydb", specifier = ">=4.8.0,<5.0.0" },
+    { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.17.0" },
+    { name = "typing-extensions", marker = "extra == 'dev'", specifier = ">=4.5.0,<5.0.0" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
+    { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.29.0" },
+    { name = "uvicorn", marker = "extra == 'studio'", specifier = ">=0.29.0" },
+]
+provides-extras = ["dev", "openapi", "studio"]
 
 [[package]]
 name = "tzdata"

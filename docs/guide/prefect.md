@@ -5,7 +5,7 @@ Prefect adds scheduling, monitoring and distributed execution around workflow ru
 ```python
 from prefect import flow, task
 from prefect.task_runners import ConcurrentTaskRunner
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
 # Initialize engine once: it can execute several runs at the same time (bundled schemas and prompts are used by default)
 engine = WorkflowEngine(

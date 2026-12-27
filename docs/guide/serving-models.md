@@ -72,7 +72,7 @@ print(response.choices[0].message.content)
 Name the loaded model and limit the response length through `llm_parameters`, for example for a 20k context window:
 
 ```python
-from agent_framework.core import PrebuiltAgentComponent
+from tyrocraft.core import PrebuiltAgentComponent
 
 component = PrebuiltAgentComponent(
     "task_decomposer",
@@ -121,7 +121,7 @@ The endpoint's host (`host:port`, without credentials or path) is recorded as `e
 
 ## Discovering the served models
 
-The models a server at a base URL serves are discovered with `discover_models(base_url, api_key)` of `agent_framework.core`. It lists them with `GET {base_url}/models`, which every OpenAI-compatible server answers, and adds what the server says about each model where it says it:
+The models a server at a base URL serves are discovered with `discover_models(base_url, api_key)` of `tyrocraft.core`. It lists them with `GET {base_url}/models`, which every OpenAI-compatible server answers, and adds what the server says about each model where it says it:
 
 | Server | Asked | Details |
 |---|---|---|

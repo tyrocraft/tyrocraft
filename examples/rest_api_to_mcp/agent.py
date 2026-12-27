@@ -29,7 +29,7 @@ from typing import Any, Dict, List
 from api_server import build_server
 from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger
 
 sys.path.insert(0, str(Path(__file__).parents[1]))  # the shared examples/fake_llm.py
 from fake_llm import answer, scripted_llm, tool_call  # noqa: E402

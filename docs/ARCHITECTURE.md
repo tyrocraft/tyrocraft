@@ -1,6 +1,6 @@
 # Architecture
 
-This page shows how the core classes in `agent_framework/core` fit together and what happens when a workflow runs. For the workflow JSON format see the [Workflow Definition Schema](../agent_framework/docs/workflow_definition_schema.md); for model recommender wiring see the [Model Recommender Integration Guide](./model_recommender_integration_guide.md).
+This page shows how the core classes in `tyrocraft/core` fit together and what happens when a workflow runs. For the workflow JSON format see the [Workflow Definition Schema](../tyrocraft/docs/workflow_definition_schema.md); for model recommender wiring see the [Model Recommender Integration Guide](./model_recommender_integration_guide.md).
 
 How the entry points (CLI, Studio API, MCP server) are layered over the core is decided in [ADR 0001](./adr/0001-layered-architecture.md).
 
@@ -42,7 +42,7 @@ flowchart TB
   plus a `commands.COMMANDS` row to put it on the CLI. The client contract test
   `test_a_new_operation_is_declared_once` shows it.
 - **`runtime/worker.py`**: runs are durable jobs in the store; workers (in the
-  Studio process or `agent-framework worker`) claim them under a lease
+  Studio process or `tyrocraft worker`) claim them under a lease
   (`runtime/leases.py`, the one lease implementation).
 - **`runtime/scheduler.py`**: schedules and the scheduler (one leader per store
   via `runtime/leases.py`; each launch is fenced by the lease's token in the
@@ -57,13 +57,13 @@ flowchart TB
 
 ## Package layout
 
-The packages and modules of `agent_framework/`, by the first line of their docstrings (the `core` modules indented). Data directories: `schemas/` (JSON schemas, [common ones](../agent_framework/schemas/common/README.md)), `prompts/{component}/` (prompts of the bundled components), `workflows/` (prebuilt workflows, the builder's `workflow_builder.json` included; the Studio's templates in `templates/`), `examples/workflows/` and `tests/`.
+The packages and modules of `tyrocraft/`, by the first line of their docstrings (the `core` modules indented). Data directories: `schemas/` (JSON schemas, [common ones](../tyrocraft/schemas/common/README.md)), `prompts/{component}/` (prompts of the bundled components), `workflows/` (prebuilt workflows, the builder's `workflow_builder.json` included; the Studio's templates in `templates/`), `examples/workflows/` and `tests/`.
 
 <!-- BEGIN GENERATED: package-layout -->
 - `application/`: Use cases shared by the Studio API, the MCP server and the CLI.
 - `basic_tools_server.py`: Exact tools for what LLMs are commonly bad at, as an MCP server: arithmetic, dates, units, counting.
 - `bpmn_export.py`: Write workflow definitions as BPMN 2.0 files, and read them back (#506).
-- `cli.py`: The `agent-framework` command.
+- `cli.py`: The `tyrocraft` command.
 - `components/`: The bundled components: PrebuiltAgentComponent subclasses the workflow builder chains.
 - `core/`: Core: the workflow engine, LLM components, schema and prompt loaders, stores and run records.
   - `agent_component.py`: AgentComponent: one validated LLM call, with correction retries and optional tool calls.
@@ -160,8 +160,8 @@ flowchart TB
     agent -.->|"tool calls"| mcp
     mcp -.-> servers[[MCP servers<br/>stdio / HTTP]]
 
-    schemaLoader -.-> schemas[/"agent_framework/schemas"/]
-    promptLoader -.-> prompts[/"agent_framework/prompts"/]
+    schemaLoader -.-> schemas[/"tyrocraft/schemas"/]
+    promptLoader -.-> prompts[/"tyrocraft/prompts"/]
 ```
 
 | Class | Responsibility |
@@ -177,12 +177,12 @@ flowchart TB
 | `MCPToolManager` / `NodeToolbox` | The run's MCP server connections (opened lazily, closed when the run ends, on a background event loop); a task node's allowlisted tools, call budget and approval of side-effecting tools. |
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
-| `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
+| `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `tyrocraft.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
 | `NodeMemory` | Optional agent memory. The executor records lessons from each task node's LLM run (the rules of the output schema that outputs broke) per `workflow_id` and node, and appends the most relevant ones to the node's next system prompt. |
 
 ## Studio UI
 
-What the [Workflow Studio](guide/studio.md)'s pages are made of, in `agent_framework/studio/static/`.
+What the [Workflow Studio](guide/studio.md)'s pages are made of, in `tyrocraft/studio/static/`.
 
 - **Look.** Every size, space, line width, corner, font weight, column and colour is a token in the block at the top of `static/style.css` (the colours once per theme); the rules below it only use tokens, which the tests check.
   Every icon is defined once in `static/icons.js` in the same way: scripts draw it with `icon("name")`, `index.html` with `<svg data-icon="name">`. The logo is the Workflows icon.
@@ -262,4 +262,4 @@ Parameter precedence per key: explicit node value (including templates) > inject
 
 ## Node types
 
-What each node type does, and how containers run their children, is in the [Node Types](../agent_framework/docs/workflow_definition_schema.md#node-types) reference.
+What each node type does, and how containers run their children, is in the [Node Types](../tyrocraft/docs/workflow_definition_schema.md#node-types) reference.

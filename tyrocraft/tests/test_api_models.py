@@ -1,0 +1,150 @@
+"""The response models: every JSON route validates its response against a model,
+which OpenAPI describes, and the client contract over HTTP reaches every JSON
+route with bodies that match their models."""
+
+import json
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Type
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.routing import APIRoute  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+
+from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
+from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
+from tyrocraft.interfaces.client import Client, HttpClient  # noqa: E402
+from tyrocraft.studio import create_app  # noqa: E402
+from tyrocraft.tests.client_contract import ClientContract, Project  # noqa: E402
+
+#: Routes that answer with something else than a JSON model: event streams and a download
+STREAMS = {"/api/events", "/api/runs/{run_id}/events", "/api/workflows/{file:path}/export"}
+
+
+#: The JSON routes the client contract reached over HTTP
+REACHED: Set[str] = set()
+
+
+def json_routes() -> List[APIRoute]:
+    """Every route with a JSON response (not the event streams)."""
+    return [
+        route
+        for router in ROUTERS
+        for route in router.routes
+        if isinstance(route, APIRoute) and route.path not in STREAMS
+    ]
+
+
+def response_model(route: APIRoute) -> Optional[Type[BaseModel]]:
+    """The model the route validates its response against, if any."""
+    model = route.response_model
+    return model if isinstance(model, type) and issubclass(model, BaseModel) else None
+
+
+def test_every_json_route_validates_its_response() -> None:
+    for route in json_routes():
+        assert response_model(route) is not None, route.path
+        assert route.response_model_exclude_unset, route.path  # bodies keep their keys
+
+
+def test_openapi_describes_every_json_response(tmp_path):
+    app = create_app(tmp_path / "status.json", schedule_interval_seconds=None)
+    spec = TestClient(app).get("/openapi.json").json()
+    schemas = spec["components"]["schemas"]
+    for router in ROUTERS:
+        for route in router.routes:
+            if not isinstance(route, APIRoute) or route.path in STREAMS:
+                continue
+            path = route.path_format.replace(":path", "")
+            for method in route.methods:
+                responses = spec["paths"][path][method.lower()]["responses"]
+                status = str(route.status_code or 200)
+                schema = responses[status]["content"]["application/json"]["schema"]
+                name = schema["$ref"].rsplit("/", 1)[-1]
+                assert schemas[name]["properties"], (method, path)
+
+
+def test_openapi_describes_every_request_body_with_a_model(tmp_path):
+    """#304: every operation that takes a body names its request model in OpenAPI."""
+    app = create_app(tmp_path / "status.json", schedule_interval_seconds=None)
+    spec = TestClient(app).get("/openapi.json").json()
+    for route in json_routes():
+        path = route.path_format.replace(":path", "")
+        for method in route.methods - {"GET", "DELETE"}:
+            body = spec["paths"][path][method.lower()]["requestBody"]
+            schema = body["content"]["application/json"]["schema"]
+            for each in schema.get("anyOf", [schema]):
+                assert each["title"].endswith(("Request", "Document")), (method, path)
+
+
+@pytest.mark.parametrize(
+    "path, document, status, error",
+    [
+        ("/api/runs/r1/cancel", {"responder": 5}, 422, "A responder name is required"),
+        ("/api/runs/r1/cancel", [], 422, "A responder name is required"),
+        ("/api/runs/r1/resume", [], 400, "The request is not valid"),
+        ("/api/schedules", {"cron": "* * * * *", "x": 1}, 400, "Send a JSON object with some"),
+        ("/api/schedules", [], 400, "Send a JSON object with some"),
+        ("/api/escalations/e1/claim", [], 400, "The request is not valid"),
+        ("/api/recommendations/w/dismiss", {"responder": "a"}, 400, "The request is not valid"),
+        ("/api/recommendations/w/acknowledge", {"responder": 1}, 422, "A responder name"),
+        ("/api/recommendations/w/other", {}, 404, "Unknown action 'other'"),
+        ("/api/runs", {"file": 1}, 400, 'Send {"file"'),
+    ],
+)
+def test_a_refused_body_keeps_its_error(tmp_path, path, document, status, error):
+    app = create_app(tmp_path / "status.json", schedule_interval_seconds=None)
+    response = TestClient(app).post(path, json=document)
+    assert (response.status_code, response.json()["error"][: len(error)]) == (status, error)
+
+
+def checking(app: Callable[..., Any]) -> Callable[..., Any]:
+    """``app`` validating each successful JSON body against its route's response model."""
+
+    async def wrapper(scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        status, body = 0, bytearray()
+
+        async def recording(message: Dict[str, Any]) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+            await send(message)
+
+        await app(scope, receive, recording)
+        route = scope.get("route")
+        if scope["type"] != "http" or not isinstance(route, APIRoute) or route.path in STREAMS:
+            return
+        if 200 <= status < 300 and route.path.startswith("/api"):
+            model = response_model(route)
+            assert model is not None, f"no response model for {route.path} {status}"
+            model.model_validate(json.loads(body))
+            REACHED.add(f"{scope['method']} {route.path}")
+
+    return wrapper
+
+
+@pytest.mark.xdist_group("api_models")  # the fixture below needs the whole class
+class TestResponsesMatchTheirModels(ClientContract):
+    """The client contract over HTTP, every response body checked against its model."""
+
+    equivalent_errors = {Unavailable: Conflict}
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def every_json_route_is_reached(cls, request: pytest.FixtureRequest) -> Iterator[None]:
+        """After the last test, if all of the class ran: they called every JSON route."""
+        yield
+        ran = {i.originalname for i in request.session.items if i.cls is cls}
+        if ran == {name for name in dir(cls) if name.startswith("test_")}:
+            routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
+            assert routes - REACHED == set()
+
+    @pytest.fixture
+    def client(self, project: Project) -> Iterator[Client]:
+        app = create_app(**project.options, schedule_interval_seconds=None)
+        with TestClient(checking(app)) as http, HttpClient(http=http) as client:
+            yield client

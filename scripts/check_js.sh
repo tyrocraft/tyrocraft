@@ -9,4 +9,4 @@ if [ "$(cat .eslint/installed 2>/dev/null)" != "${packages[*]}" ]; then
   npm install --silent --no-audit --no-fund --prefix .eslint "${packages[@]}"
   echo "${packages[*]}" > .eslint/installed
 fi
-.eslint/node_modules/.bin/eslint --max-warnings 0 agent_framework/studio/static
+.eslint/node_modules/.bin/eslint --max-warnings 0 tyrocraft/studio/static

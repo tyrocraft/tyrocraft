@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 from fake_llm import answer, scripted_llm, tool_call
 from shop_server import build_server
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger
 
 
 def inline(schema: Dict[str, Any]) -> Dict[str, Any]:

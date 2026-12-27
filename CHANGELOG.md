@@ -9,7 +9,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Tools that their MCP server marks as destructive ask for approval**, also when `mcp.json` doesn't list them in `side_effects`. Set `"side_effects": false` for a server to go without. A name in `side_effects` that the server doesn't have is an error.
 - **The Studio answers only to `localhost`, IP addresses and names given with `--allowed-host`.** A reverse proxy has to set `X-Forwarded-For`, or the Studio needs `--allowed-host`.
 - **Settings page:** `api_key_env` can only be changed in `studio.json`; `mcp`, `unattended_tools` and `model_registry` only on the machine the Studio runs on. A new server in `base_url` gets the API key once somebody confirms it there.
-- **`agent-framework mcp --http`** needs `AGENT_FRAMEWORK_MCP_TOKEN` (or `--no-token`) on an address that other machines reach.
+- **`tyrocraft mcp --http`** needs `TYROCRAFT_MCP_TOKEN` (or `--no-token`) on an address that other machines reach.
 - **Commands** execute only the runs they start or are told to resume. Exit codes: 7 for a run that waits for a person, 6 for an invalid workflow in `workflows validate`, 4 for `tools` that can't be reached and for a Studio that doesn't answer. `runs start` and `runs get` print the run and its output instead of every field; `--json` is unchanged.
 - **`--workflows`, `--schemas` and `--prompts`** imply `--assets files`; together with `--assets store` they are an error.
 - **Rejections by a person** aren't failures any more: `success_rate` leaves them out, `failure_rate` doesn't count them, and `rejection_rate` is new. The stored status stays `failed`, with `rejected: true`.
@@ -19,7 +19,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 ### Added
 
 - Several runs at the same time on one `WorkflowEngine`.
-- `agent-framework run FILE` runs a workflow file at any path. The commands' help is written for their users, and a mistyped command names the closest.
+- `tyrocraft run FILE` runs a workflow file at any path. The commands' help is written for their users, and a mistyped command names the closest.
 - A task node needs no `model_requirements`, and its prompt can be short.
 - `--output-only` for runs, `--version`, `--no-worker` for `mcp`, `--allowed-host`.
 - `runs resume` goes on with a run whose question was answered, or whose process has ended.
@@ -29,7 +29,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - MCP server, for agents that write workflows: a guide by topic, the available tools and models, dry runs of a definition that isn't saved, and replacing a saved workflow if nobody changed it meanwhile.
 - `idempotency_key` for starting and resuming runs and builds: a repeated request starts nothing new.
 - Before a run: fields that an `input_mapping` reads and its source can't have are errors, undeclared ones warnings. Schema errors and wrong references are reported together.
-- `agent-framework init` starts a project with a workflow, an example input and settings.
+- `tyrocraft init` starts a project with a workflow, an example input and settings.
 - MCP server: tool sets (`--tools`, `--read-only`, settings `mcp_tools`) and chosen workflows as tools of their own (`--workflow-tool`, `mcp_workflows`).
 - `settings set --send-key` lets the API key go to a new server from the command line.
 - Studio: the editor suggests the fields of schemas in files too, and a stored workflow says who saved it and when. The guide has pictures.
@@ -40,7 +40,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ### Fixed
 
-- Commands that only read no longer create `~/.agent-framework`.
+- Commands that only read no longer create `~/.tyrocraft`.
 - A missing schema file of a workflow is explained instead of answering 500, as are a schedule without `cron` and paths that can't exist.
 - Runs left behind by a process that ended go on at once in the next Studio, worker or MCP server, and can be cancelled. SIGTERM is handled like Ctrl-C.
 - `max_parallel_nodes` of a workflow no longer applies to later runs and to child workflows.

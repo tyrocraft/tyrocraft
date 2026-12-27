@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterator
 from fake_llm import scripted_llm
 from mcp_offline_agent import SCRIPT, WORKFLOW, approve
 
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
 SERVER_TOKEN = "demo-token"
 

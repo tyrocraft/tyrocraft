@@ -8,7 +8,7 @@ Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, pa
 `AssetCatalog` reads the project's assets first, then the read-only ones bundled with the package (`bundled_assets()`), so a file of yours hides a bundled one at the same path. Saving checks the path, the suffix (`.json`; prompts `.md` or `.txt`) and JSON content, and refuses an asset that references what doesn't exist: a workflow's schema and prompt sources (`file`, `reference`, `component`), and a schema's relative `$ref`s, resolved as the loaders resolve them. Nothing is ever deleted, so a reference stays valid.
 
 ```python
-from agent_framework.core import AssetCatalog, StoreAssets, bundled_assets, open_store
+from tyrocraft.core import AssetCatalog, StoreAssets, bundled_assets, open_store
 
 catalog = AssetCatalog(StoreAssets(open_store("./data/project.sqlite")), [bundled_assets()])
 catalog.save("schema", "ticket.json", '{"type": "object"}', author="ana")
@@ -31,17 +31,17 @@ Each run records the asset versions it used (see [Workflow Status Logging](statu
 
 **In the studio**, choose where the project's assets live with the *Project assets* setting (Settings → Storage) or `--assets`:
 
-- `files` (default): the `--workflows`, `--schemas` and `--prompts` directories. A save on the Create page writes a new file and never overwrites one. Switching from `store` to `files` on the Settings page fills those left empty with `workflows`, `schemas` and `prompts` beside `studio.json` (created if missing), the layout `agent-framework assets export STORE DIR` writes, so exporting into the settings file's folder brings the stored assets along; you can choose other folders there.
+- `files` (default): the `--workflows`, `--schemas` and `--prompts` directories. A save on the Create page writes a new file and never overwrites one. Switching from `store` to `files` on the Settings page fills those left empty with `workflows`, `schemas` and `prompts` beside `studio.json` (created if missing), the layout `tyrocraft assets export STORE DIR` writes, so exporting into the settings file's folder brings the stored assets along; you can choose other folders there.
 - `store`: the status store, through `StoreAssets`, with the bundled assets as a fallback. The Workflows and Schemas pages list the stored assets, runs read them, and a save adds a revision (shown on the Workflows page). Every version stays readable at `GET /api/assets/<kind>/history/<path>`. The setting applies from the next request. The Settings page follows the choice: in `store` mode it greys out the workflow, schema and prompt directories (not used, kept for switching back); switching between the two offers a button that copies the assets across (store to folders: the latest version of each, after a confirmation that lists the files it would overwrite; folders to store: a revision only where the content changed), `POST /api/assets/copy` in the API; and a changed status store offers to copy all data to it.
 
 Move files into a store, or back out, with the command line. Import adds a revision only where the content changed. Export writes the latest version of each asset and replaces files at the same path.
 
 ```bash
-agent-framework assets import sqlite:///data/project.sqlite --workflows ./workflows --schemas ./schemas --prompts ./prompts
-agent-framework studio --store sqlite:///data/project.sqlite --assets store
-agent-framework assets export sqlite:///data/project.sqlite ./exported   # ./exported/workflows, schemas, prompts
+tyrocraft assets import sqlite:///data/project.sqlite --workflows ./workflows --schemas ./schemas --prompts ./prompts
+tyrocraft studio --store sqlite:///data/project.sqlite --assets store
+tyrocraft assets export sqlite:///data/project.sqlite ./exported   # ./exported/workflows, schemas, prompts
 ```
 
-`--dry-run` only counts (an export also lists the files it would replace); `--author` records who imported. With `--server URL` instead of the store, a running Studio copies with its own store, and the directories are paths on the server (relative to its project): `agent-framework assets export ./exported --server http://127.0.0.1:8765`. Without a store either, they work on the store of the project selected by `--settings`/`--store` (as the other commands; the directories stay relative to the working directory): `agent-framework assets import --workflows ./workflows --settings ./studio.json`.
+`--dry-run` only counts (an export also lists the files it would replace); `--author` records who imported. With `--server URL` instead of the store, a running Studio copies with its own store, and the directories are paths on the server (relative to its project): `tyrocraft assets export ./exported --server http://127.0.0.1:8765`. Without a store either, they work on the store of the project selected by `--settings`/`--store` (as the other commands; the directories stay relative to the working directory): `tyrocraft assets import --workflows ./workflows --settings ./studio.json`.
 
 In Python, `copy_assets(source, target)` copies between any two backends.

@@ -23,7 +23,7 @@ from unittest.mock import Mock
 
 from openai import OpenAI
 
-from agent_framework.dry_run import full_instance, minimal_instance  # noqa: F401 (re-exported)
+from tyrocraft.dry_run import full_instance, minimal_instance  # noqa: F401 (re-exported)
 
 Request = Dict[str, Any]
 Reply = Union[SimpleNamespace, Callable[[Request], SimpleNamespace]]

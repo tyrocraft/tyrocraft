@@ -26,7 +26,7 @@ from pathlib import Path
 from fake_llm import scripted_llm
 from mcp_offline_agent import SCRIPT, WORKFLOW, approve
 
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
 MCP_CONFIG = Path(__file__).parent / "mcp.json"
 

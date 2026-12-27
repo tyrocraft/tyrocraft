@@ -1,4 +1,4 @@
-# Agent Framework Prompt Design Guide
+# Tyrocraft Prompt Design Guide
 
 ## Executive Summary
 
@@ -603,7 +603,7 @@ Use this command to verify token count:
 
 ```bash
 # Approximate token count (words × 1.3)
-wc -w agent_framework/prompts/{component}/system.md | awk '{print $1 * 1.3}'
+wc -w tyrocraft/prompts/{component}/system.md | awk '{print $1 * 1.3}'
 ```
 
 ---
@@ -743,9 +743,9 @@ This guide incorporates best practices from:
 - [Anthropic Context Engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents): "Find the smallest set of high-signal tokens that maximize the likelihood of your desired outcome"
 - [OpenAI Structured Outputs](https://platform.openai.com/docs/guides/structured-outputs): Schema enforcement via `response_format`
 - [Claude Prompting Best Practices](https://docs.claude.com/en/docs/build-with-claude/prompt-engineering/claude-4-best-practices): Claude 4.x models respond well to clear, explicit instructions
-- [Google ADK Architecture](https://developers.googleblog.com/architecting-efficient-context-aware-multi-agent-framework-for-production/): Separate storage from presentation; explicit transformations
+- [Google ADK Architecture](https://developers.googleblog.com/architecting-efficient-context-aware-multi-tyrocraft-for-production/): Separate storage from presentation; explicit transformations
 - [12-Factor Agent](https://www.learn-agentic-ai.com/en/blog/12-factor-agents-building-reliable-llm-applications): LLMs are pure functions—tokens in, tokens out
 
 ---
 
-*This document is the authoritative source for prompt design decisions in the Agent Framework.*
+*This document is the authoritative source for prompt design decisions in the Tyrocraft.*

@@ -5,9 +5,9 @@
 ## Container
 
 ```bash
-docker build -t agent-framework .
-docker run --rm -p 127.0.0.1:8765:8765 -v agent-framework:/data \
-  -e OPENAI_API_KEY agent-framework
+docker build -t tyrocraft .
+docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
+  -e OPENAI_API_KEY tyrocraft
 ```
 
 The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows and prompts, and `studio.json` with the settings. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
@@ -19,12 +19,12 @@ Runs go on while the Studio restarts if workers of their own execute them:
 ```yaml
 services:
   studio:
-    image: agent-framework
+    image: tyrocraft
     command: [studio, --host, 0.0.0.0, --store, "sqlite:////data/studio.sqlite", --assets, store, --no-worker]
     ports: ["127.0.0.1:8765:8765"]
     volumes: [data:/data]
   worker:
-    image: agent-framework
+    image: tyrocraft
     command: [worker, --store, "sqlite:////data/studio.sqlite", --assets, store]
     environment: [OPENAI_API_KEY]
     healthcheck: {disable: true}
@@ -47,4 +47,4 @@ volumes:
 - **Back up** the store while it is in use with `sqlite3 studio.sqlite ".backup backup.sqlite"`; a copy of the file alone can miss the newest changes. Keep `studio.json` with it. To restore, stop everything and put both back.
 - **Upgrade:** back up, stop the Studio and all workers, start the new version. It upgrades the store if its [format](stores.md) changed.
 - **Going back:** an older version refuses a store of a newer format. Restore the backup.
-- Without a container, run the same two commands (`agent-framework studio --no-worker`, `agent-framework worker`) as services of your system, with the same `--store`.
+- Without a container, run the same two commands (`tyrocraft studio --no-worker`, `tyrocraft worker`) as services of your system, with the same `--store`.

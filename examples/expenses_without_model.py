@@ -21,12 +21,12 @@ from typing import Any, Dict, List
 
 from mcp.server.mcpserver import MCPServer
 
-from agent_framework.basic_tools_server import build_server
-from agent_framework.core import EscalationStore, TinyDBEngine, WorkflowEngine
+from tyrocraft.basic_tools_server import build_server
+from tyrocraft.core import EscalationStore, TinyDBEngine, WorkflowEngine
 
 WORKFLOW = (
     Path(__file__).resolve().parents[1]
-    / "agent_framework"
+    / "tyrocraft"
     / "workflows"
     / "templates"
     / "expense_approval.json"

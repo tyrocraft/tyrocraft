@@ -1,10 +1,10 @@
-# Agent Framework
+# Tyrocraft
 
 A framework (beta) for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
 
 ## Overview
 
-Agent Framework provides a complete solution for orchestrating LLM-powered workflows on-premise. Workflows of tools, people and rules also run [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
+Tyrocraft provides a complete solution for orchestrating LLM-powered workflows on-premise. Workflows of tools, people and rules also run [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
 
 - **Validation-First Design**: All inputs/outputs validated against JSON schemas with automatic correction
 - **Token Efficiency**: Optimized for local LLM deployments with schema-guided generation
@@ -21,7 +21,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
-- **MCP Server**: The Studio, or `agent-framework mcp`, lets MCP clients such as Claude Code list, build, save, validate and run your workflows
+- **MCP Server**: The Studio, or `tyrocraft mcp`, lets MCP clients such as Claude Code list, build, save, validate and run your workflows
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Human-in-the-Loop**: Human nodes suspend a run until a person approves, edits or rejects, through an escalation store any application can answer
 - **Run History**: Optional status logging of every run, node execution and tool call
@@ -51,12 +51,12 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 pip install uv
 ```
 
-### Install Agent Framework
+### Install Tyrocraft
 
 ```bash
 # Clone the repository
-git clone https://github.com/mn567250/agent-framework.git
-cd agent-framework
+git clone https://github.com/mn567250/tyrocraft.git
+cd tyrocraft
 
 # Create virtual environment and install dependencies
 uv venv
@@ -82,7 +82,7 @@ Dependencies and extras are declared in [`pyproject.toml`](./pyproject.toml).
 ```python
 import json
 from openai import OpenAI
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
 # Initialize LLM client (OpenAI-compatible endpoint). Any client with an
 # OpenAI SDK-compatible chat.completions.create works: OpenAI, AzureOpenAI, wrappers.
@@ -99,7 +99,7 @@ engine = WorkflowEngine(
 )
 
 # Load and execute a workflow
-with open("./agent_framework/workflows/templates/simple_sequential_workflow.json") as f:
+with open("./tyrocraft/workflows/templates/simple_sequential_workflow.json") as f:
     workflow_def = json.load(f)
 
 workflow_input = {
@@ -118,15 +118,15 @@ else:
     print(f"Failed: {result.error}")
 ```
 
-**From the command line**, `agent-framework init` starts a project with a workflow to try, and a workflow file runs without any Python. Either way its runs are recorded for the [Workflow Studio](docs/guide/studio.md):
+**From the command line**, `tyrocraft init` starts a project with a workflow to try, and a workflow file runs without any Python. Either way its runs are recorded for the [Workflow Studio](docs/guide/studio.md):
 
 ```bash
-agent-framework run ./flow.json --input input.json --base-url http://localhost:8000/v1 --model NAME
+tyrocraft run ./flow.json --input input.json --base-url http://localhost:8000/v1 --model NAME
 ```
 
-**Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
+**Imports.** What you need comes from `tyrocraft.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
 
-**Choosing the model.** The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them. How a task node's model is chosen otherwise (`selected_model`, the model registry, `suggested_model`) is in the [AgentComponent Configuration](./agent_framework/docs/workflow_definition_schema.md#agentcomponent-configuration) reference.
+**Choosing the model.** The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them. How a task node's model is chosen otherwise (`selected_model`, the model registry, `suggested_model`) is in the [AgentComponent Configuration](./tyrocraft/docs/workflow_definition_schema.md#agentcomponent-configuration) reference.
 
 **Your own schemas and prompts.** Keep them in your project, e.g. next to your workflow files, and pass their directories:
 
@@ -134,9 +134,9 @@ agent-framework run ./flow.json --input input.json --base-url http://localhost:8
 engine = WorkflowEngine(llm_client, schema_dirs=["./my_schemas"], prompt_dirs=["./my_prompts"])
 ```
 
-File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support/system.md"`) are looked up in your directories in order, then in the schemas and prompts bundled with the package (in `site-packages/agent_framework/` after `pip install`; don't put your files there, an upgrade replaces them). So the framework's own schemas and the bundled components keep working, and a file of yours with the same name as a bundled one (e.g. `task_decomposer/system.md`) takes its place. `SchemaLoader([...])` and `PromptLoader([...])` take the same list if you build the loaders yourself. A relative `$ref` resolves next to the file containing it. Every lookup must stay inside the directory it is made in: a path that leaves it (`..`, an absolute path or a symlink out of it), including a schema `$ref`, is refused, so a workflow cannot load other files on the machine into a prompt. The studio takes the same directories: `agent-framework studio --schemas ./my_schemas --prompts ./my_prompts`, and downloads a workflow [self-contained](docs/guide/studio.md), with these files inlined, to run it elsewhere. To keep them in the store instead, with versions, pass `assets=` (see [Project assets](docs/guide/project-assets.md)).
+File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support/system.md"`) are looked up in your directories in order, then in the schemas and prompts bundled with the package (in `site-packages/tyrocraft/` after `pip install`; don't put your files there, an upgrade replaces them). So the framework's own schemas and the bundled components keep working, and a file of yours with the same name as a bundled one (e.g. `task_decomposer/system.md`) takes its place. `SchemaLoader([...])` and `PromptLoader([...])` take the same list if you build the loaders yourself. A relative `$ref` resolves next to the file containing it. Every lookup must stay inside the directory it is made in: a path that leaves it (`..`, an absolute path or a symlink out of it), including a schema `$ref`, is refused, so a workflow cannot load other files on the machine into a prompt. The studio takes the same directories: `tyrocraft studio --schemas ./my_schemas --prompts ./my_prompts`, and downloads a workflow [self-contained](docs/guide/studio.md), with these files inlined, to run it elsewhere. To keep them in the store instead, with versions, pass `assets=` (see [Project assets](docs/guide/project-assets.md)).
 
-**Example workflows**: the first six, in [`agent_framework/workflows/templates/`](./agent_framework/workflows/templates/), are also the Studio's templates for a new workflow; the others, in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/), each show one feature:
+**Example workflows**: the first six, in [`tyrocraft/workflows/templates/`](./tyrocraft/workflows/templates/), are also the Studio's templates for a new workflow; the others, in [`tyrocraft/examples/workflows/`](./tyrocraft/examples/workflows/), each show one feature:
 
 | Example | Shows |
 |---------|-------|
@@ -148,9 +148,9 @@ File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support
 | `support_ticket_triage.json` | Branches, groups and loops on the `dag` strategy: switch, conditional, group, loop, aggregator |
 | `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
-| `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/workflows/workflow_builder.json`, run by `engine.build()`) |
+| `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `tyrocraft/workflows/workflow_builder.json`, run by `engine.build()`) |
 
-All examples are validated in CI, and the runnable ones are executed, with a mock LLM where they need a model (`agent_framework/tests/test_example_workflows.py`).
+All examples are validated in CI, and the runnable ones are executed, with a mock LLM where they need a model (`tyrocraft/tests/test_example_workflows.py`).
 
 **Example scripts** in [`examples/`](./examples/README.md) run end to end without an LLM server, using a scripted stand-in for the model. Start with `python examples/mcp_offline_agent.py`, a node that calls MCP tools.
 
@@ -163,12 +163,12 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
-| [Answer Requests](agent_framework/studio/static/guide/answer-requests.md) | How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. |
-| [Create a Workflow](agent_framework/studio/static/guide/create-workflows.md) | How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. |
-| [When a Run Fails](agent_framework/studio/static/guide/failed-runs.md) | How to find out why a run stopped, and whether to resume it, start it again or ask for help. |
-| [Getting Started with the Studio](agent_framework/studio/static/guide/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
-| [Run a Workflow](agent_framework/studio/static/guide/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
-| [Track Quality](agent_framework/studio/static/guide/track-quality.md) | How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. |
+| [Answer Requests](tyrocraft/studio/static/guide/answer-requests.md) | How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. |
+| [Create a Workflow](tyrocraft/studio/static/guide/create-workflows.md) | How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. |
+| [When a Run Fails](tyrocraft/studio/static/guide/failed-runs.md) | How to find out why a run stopped, and whether to resume it, start it again or ask for help. |
+| [Getting Started with the Studio](tyrocraft/studio/static/guide/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
+| [Run a Workflow](tyrocraft/studio/static/guide/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
+| [Track Quality](tyrocraft/studio/static/guide/track-quality.md) | How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. |
 
 **Guides**
 
@@ -176,15 +176,15 @@ Each topic has one page; this index is generated from the pages' titles and firs
 |---|---|
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
 | [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
-| [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `agent-framework` command. |
+| [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `tyrocraft` command. |
 | [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
 | [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
-| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients. |
+| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `tyrocraft mcp`) serves the framework to MCP clients. |
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
 | [Project assets](docs/guide/project-assets.md) | Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. |
-| [Public API](docs/guide/public-api.md) | What library users import comes from `agent_framework.core`, and this page lists it: these names stay, or are deprecated before they go. |
+| [Public API](docs/guide/public-api.md) | What library users import comes from `tyrocraft.core`, and this page lists it: these names stay, or are deprecated before they go. |
 | [Running Workflows](docs/guide/running-workflows.md) | `engine.execute()` validates a workflow definition, runs it and returns its result; this page covers the run itself, its execution plan, failures, intermediate outputs and agent memory. |
 | [Serving LLMs with vLLM and SGlang](docs/guide/serving-models.md) | The framework integrates with LLM serving engines through OpenAI-compatible APIs. |
 | [Workflow Status Logging](docs/guide/status-logging.md) | A `WorkflowStatusLogger` records the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals. |
@@ -196,11 +196,11 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
-| [LLM Components Guide](agent_framework/docs/README_LLM_COMPONENTS.md) | Guide to `AgentComponent` and `PrebuiltAgentComponent`, the classes that make validated LLM calls, to the `PromptLoader` they read prompts with, and to the bundled components built on them. |
-| [Schema Management Components](agent_framework/docs/SCHEMA_MANAGEMENT.md) | The schema management classes in `agent_framework/core` load, validate, compare and describe JSON schemas. |
-| [Workflow Definition Schema](agent_framework/docs/workflow_definition_schema.md) | The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the agent-framework. |
-| [Common Schema Architecture](agent_framework/schemas/common/README.md) | This directory contains reusable schema building blocks that eliminate duplication across the agent framework schemas. |
 | [Examples](examples/README.md) | Runnable scripts. |
+| [LLM Components Guide](tyrocraft/docs/README_LLM_COMPONENTS.md) | Guide to `AgentComponent` and `PrebuiltAgentComponent`, the classes that make validated LLM calls, to the `PromptLoader` they read prompts with, and to the bundled components built on them. |
+| [Schema Management Components](tyrocraft/docs/SCHEMA_MANAGEMENT.md) | The schema management classes in `tyrocraft/core` load, validate, compare and describe JSON schemas. |
+| [Workflow Definition Schema](tyrocraft/docs/workflow_definition_schema.md) | The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the tyrocraft. |
+| [Common Schema Architecture](tyrocraft/schemas/common/README.md) | This directory contains reusable schema building blocks that eliminate duplication across the agent framework schemas. |
 
 **Project**
 
@@ -213,9 +213,9 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
-| [Architecture](docs/ARCHITECTURE.md) | This page shows how the core classes in `agent_framework/core` fit together and what happens when a workflow runs. |
-| [Agent Framework Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
-| [Agent Framework Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for the Agent Framework. |
+| [Architecture](docs/ARCHITECTURE.md) | This page shows how the core classes in `tyrocraft/core` fit together and what happens when a workflow runs. |
+| [Tyrocraft Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
+| [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for the Tyrocraft. |
 | [ADR 0001: One application core behind CLI, API and MCP](docs/adr/0001-layered-architecture.md) | The framework has four entry points: the Workflow Studio UI, its JSON API, the MCP server and the CLI. |
 | [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in the agent framework. |
 <!-- END GENERATED: docs-index -->

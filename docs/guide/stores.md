@@ -14,7 +14,7 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 So existing `.json` and `.db` TinyDB files keep working, and a `.db` file made by SQLite opens as SQLite.
 
 ```python
-from agent_framework.core import WorkflowStatusLogger, open_store
+from tyrocraft.core import WorkflowStatusLogger, open_store
 
 store = open_store("./data/status.sqlite")  # or "sqlite:///data/status.db"
 status = WorkflowStatusLogger(store=store)
@@ -29,7 +29,7 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 
 ## The NoSQLEngine interface
 
-`NoSQLEngine` (`agent_framework.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
+`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
 
 **Methods**:
 - `insert(collection, document)`: Insert a single document, returns document ID
@@ -64,7 +64,7 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `$exists`: Field exists (true/false)
 
 ```python
-from agent_framework.core import TinyDBEngine
+from tyrocraft.core import TinyDBEngine
 # Create file-based engine
 engine = TinyDBEngine(db_path="./data/agent.db")
 
@@ -117,7 +117,7 @@ engine.close()
 ```
 
 ```python
-from agent_framework.core import SQLiteEngine, open_store
+from tyrocraft.core import SQLiteEngine, open_store
 
 engine = SQLiteEngine(db_path="./data/agent.sqlite")
 engine = open_store("./data/agent.sqlite")  # the same, chosen by location
@@ -132,7 +132,7 @@ with engine.transaction():  # check-then-write, atomic across processes
 The abstract `NoSQLEngine` interface makes it simple to add MongoDB support:
 
 ```python
-from agent_framework.core import NoSQLEngine
+from tyrocraft.core import NoSQLEngine
 from pymongo import MongoClient
 
 class MongoDBEngine(NoSQLEngine):
@@ -154,7 +154,7 @@ Then use it identically:
 # engine = TinyDBEngine(db_path="./data/agent.db")
 engine = MongoDBEngine(
     connection_string="mongodb://localhost:27017",
-    database="agent_framework"
+    database="tyrocraft"
 )
 
 # Same API works with both backends
@@ -164,18 +164,18 @@ models = engine.find("model_registry", {...})
 
 ## Format version
 
-A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `agent_framework.core.nosql_engine`.
+A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `tyrocraft.core.nosql_engine`.
 
 ## Moving to another store
 
 `copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source is left as it is. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
 
 ```bash
-agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
+tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
 # Copied 238 documents to sqlite:///data/status.sqlite: 48 asset_snapshots, 69 workflow_node_runs, ...
 ```
 
-`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `agent-framework store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `agent-framework store copy sqlite:///data/new.sqlite --settings ./studio.json`.
+`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
 
 In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
 
@@ -188,7 +188,7 @@ To store whole definitions with your own fields (tags, status) for querying:
 ```python
 from datetime import datetime, timezone
 
-from agent_framework.core import TinyDBEngine
+from tyrocraft.core import TinyDBEngine
 
 # Initialize NoSQL engine
 engine = TinyDBEngine(db_path="./data/workflows.db")

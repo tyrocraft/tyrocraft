@@ -92,7 +92,7 @@ Create JSON files with serving parameters. Store in `examples/model_registry/dep
 Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client: `--model` names the curating model (default: `OPENAI_MODEL`; without either the script exits with an error) and `--base-url` points it at a local OpenAI-compatible server (default: `OPENAI_BASE_URL`, else the OpenAI API):
 
 ```bash
-python agent_framework/scripts/populate_model_registry.py \
+python tyrocraft/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
@@ -101,7 +101,7 @@ python agent_framework/scripts/populate_model_registry.py \
     --api-key $OPENAI_API_KEY
 
 # Local OpenAI-compatible server (vLLM, SGLang, ...)
-python agent_framework/scripts/populate_model_registry.py \
+python tyrocraft/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --base-url http://localhost:8000/v1 \
@@ -109,7 +109,7 @@ python agent_framework/scripts/populate_model_registry.py \
     --api-key not-needed
 
 # Dry run to preview without writing
-python agent_framework/scripts/populate_model_registry.py \
+python tyrocraft/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --model gpt-4o-mini \
@@ -124,8 +124,8 @@ python agent_framework/scripts/populate_model_registry.py \
 import json
 from pathlib import Path
 from openai import OpenAI
-from agent_framework.core import ModelRegistry
-from agent_framework.components import ModelMetadataCurator
+from tyrocraft.core import ModelRegistry
+from tyrocraft.components import ModelMetadataCurator
 
 # Initialize components
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
@@ -163,7 +163,7 @@ print(f"Added model: {curated['model_id']}")
 `ModelRegistry` (on a `NoSQLEngine`, opened with `open_store()`; also a context manager) stores the curated entries and ranks them against a node's `model_requirements`.
 
 ```python
-from agent_framework.core import ModelRegistry
+from tyrocraft.core import ModelRegistry
 
 # Initialize registry
 registry = ModelRegistry(db_path="./data/model_registry.db")
@@ -271,8 +271,8 @@ Models are returned in `ModelRecommender` input format (available_models):
 **With the model recommender.** In a built workflow this happens for you; by hand:
 
 ```python
-from agent_framework.core import ModelRegistry
-from agent_framework.components import ModelRecommender
+from tyrocraft.core import ModelRegistry
+from tyrocraft.components import ModelRecommender
 
 # Initialize components
 registry = ModelRegistry(db_path="./data/model_registry.db")

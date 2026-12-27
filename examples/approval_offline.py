@@ -18,7 +18,7 @@ from pathlib import Path
 
 from fake_llm import schema_llm
 
-from agent_framework.core import (
+from tyrocraft.core import (
     EscalationStore,
     TinyDBEngine,
     WorkflowEngine,
@@ -27,7 +27,7 @@ from agent_framework.core import (
 
 WORKFLOW = (
     Path(__file__).resolve().parents[1]
-    / "agent_framework"
+    / "tyrocraft"
     / "workflows"
     / "templates"
     / "reply_approval.json"

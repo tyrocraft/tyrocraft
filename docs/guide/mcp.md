@@ -1,6 +1,6 @@
 # MCP
 
-The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients.
+The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and the Studio (or `tyrocraft mcp`) serves the framework to MCP clients.
 
 ## MCP Tools
 
@@ -25,7 +25,7 @@ engine = WorkflowEngine(
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
 - **Secrets.** `${NAME}` in `command`, `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
-- **Servers in Python.** `"command": "${AGENT_FRAMEWORK_PYTHON}"` starts the Python the framework runs in, which has its packages, whatever `python` is on the `PATH`. Set the variable to use another.
+- **Servers in Python.** `"command": "${TYROCRAFT_PYTHON}"` starts the Python the framework runs in, which has its packages, whatever `python` is on the `PATH`. Set the variable to use another.
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
 - **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
 - **Dry runs.** By default a dry run calls no tools: a tool node answers with a placeholder. With `"dry_run": true`, tool nodes call the server's tools in dry runs too, except those with `side_effects`; if a call fails, e.g. on a placeholder from an earlier step, its answer is a placeholder. Set it only for tools that are safe to try, as it is for the [basic tools](#basic-tools).
@@ -59,11 +59,11 @@ engine = WorkflowEngine(
 
 ### Tool Calls without a Model
 
-A [tool node](../../agent_framework/docs/workflow_definition_schema.md#tool-node) calls one tool with arguments the workflow already has. Its result is the node's output, without an LLM request.
+A [tool node](../../tyrocraft/docs/workflow_definition_schema.md#tool-node) calls one tool with arguments the workflow already has. Its result is the node's output, without an LLM request.
 
 ### Basic Tools
 
-Every project has the server `basic-tools`, through the bundled [`mcp.json`](../../agent_framework/mcp.json): exact tools for what LLMs are commonly bad at. The workflow builder may choose them, and your workflows can name them (`{"server": "basic-tools", "tool": "calculate"}`), also in [tool nodes](#tool-calls-without-a-model).
+Every project has the server `basic-tools`, through the bundled [`mcp.json`](../../tyrocraft/mcp.json): exact tools for what LLMs are commonly bad at. The workflow builder may choose them, and your workflows can name them (`{"server": "basic-tools", "tool": "calculate"}`), also in [tool nodes](#tool-calls-without-a-model).
 
 <!-- BEGIN GENERATED: basic-tools -->
 | Tool | Kind | Does |
@@ -80,7 +80,7 @@ Every project has the server `basic-tools`, through the bundled [`mcp.json`](../
 
 - **Safe to call.** They have no side effects, need no approval and use neither the network nor files. `calculate` reads arithmetic only, never code, and limits the size of expressions and results. So [dry runs](#mcp-tools) call them too and show real results.
 - **Time zone.** Without one in the call, the tools use that of the computer they run on (the variable `TZ`, then the system's; often UTC in a container). The result names it.
-- **Where.** Runs start the server as a local process (`python -m agent_framework.basic_tools_server`), so it needs no running Studio. An engine you create in Python doesn't read the bundled file; pass the server yourself: `mcp_servers={"basic-tools": build_server()}` with `build_server` from `agent_framework.basic_tools_server`.
+- **Where.** Runs start the server as a local process (`python -m tyrocraft.basic_tools_server`), so it needs no running Studio. An engine you create in Python doesn't read the bundled file; pass the server yourself: `mcp_servers={"basic-tools": build_server()}` with `build_server` from `tyrocraft.basic_tools_server`.
 - **Your own instead.** A server named `basic-tools` in your `--mcp` file replaces it.
 
 ### REST APIs as MCP Tools
@@ -107,23 +107,23 @@ A REST API with an OpenAPI spec becomes an MCP server without writing one: [`exa
 The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as streamable HTTP at `/mcp` on its own port:
 
 ```bash
-claude mcp add --transport http agent-framework http://127.0.0.1:8765/mcp
+claude mcp add --transport http tyrocraft http://127.0.0.1:8765/mcp
 ```
 
-- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `agent-framework` in the list of [MCP servers](#mcp-tools). Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
-- **For workflows too.** Every project has the bundled [`mcp.json`](../../agent_framework/mcp.json), which names this server `agent-framework`, so a workflow's nodes can list its tools (`{"server": "agent-framework", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
-- **Its address** in runs is `AGENT_FRAMEWORK_MCP_URL`. `agent-framework studio` sets it from `--host` and `--port` for its own runs; set it for an `agent-framework worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **For workflows too.** Every project has the bundled [`mcp.json`](../../tyrocraft/mcp.json), which names this server `tyrocraft`, so a workflow's nodes can list its tools (`{"server": "tyrocraft", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
+- **Its address** in runs is `TYROCRAFT_MCP_URL`. `tyrocraft studio` sets it from `--host` and `--port` for its own runs; set it for an `tyrocraft worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 
-`agent-framework mcp` serves the same tools without a Studio. It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
+`tyrocraft mcp` serves the same tools without a Studio. It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
 
 ```bash
-agent-framework mcp --settings ./studio.json                    # stdio
-agent-framework mcp --store ./data/status.json --http --port 8766  # streamable HTTP at http://127.0.0.1:8766/mcp
-claude mcp add agent-framework -- agent-framework mcp --settings /path/to/studio.json
-agent-framework mcp --server http://127.0.0.1:8765              # call a running Studio instead
+tyrocraft mcp --settings ./studio.json                    # stdio
+tyrocraft mcp --store ./data/status.json --http --port 8766  # streamable HTTP at http://127.0.0.1:8766/mcp
+claude mcp add tyrocraft -- tyrocraft mcp --settings /path/to/studio.json
+tyrocraft mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
 
-With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `AGENT_FRAMEWORK_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
+With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `TYROCRAFT_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Kind | Does |
@@ -175,16 +175,16 @@ By default a client gets every tool. Give it only what it needs, which also make
 | `author` | Validate, dry-run, save and build workflows, with the guide and the available tools and models |
 | `improve` | Analytics, recommendations, lessons, decisions and improvement targets |
 
-`agent-framework mcp --tools run,author` offers these sets, and `--read-only` leaves out what changes something. For the Studio's `/mcp` it is the setting `mcp_tools` (**Settings** > **Project** > **MCP servers**), with `read-only` as one of its values. It isn't a login: at `/mcp?tools=all` the server offers every tool, which the bundled `mcp.json` uses, so that the [scheduled improvement](improvement.md) works whatever you set.
+`tyrocraft mcp --tools run,author` offers these sets, and `--read-only` leaves out what changes something. For the Studio's `/mcp` it is the setting `mcp_tools` (**Settings** > **Project** > **MCP servers**), with `read-only` as one of its values. It isn't a login: at `/mcp?tools=all` the server offers every tool, which the bundled `mcp.json` uses, so that the [scheduled improvement](improvement.md) works whatever you set.
 
 ### Workflows as Tools
 
 A workflow can be a tool of its own: an agent finds it by its description and calls it with the workflow's input as arguments.
 
 ```bash
-agent-framework mcp --tools run --workflow-tool expense_approval.json
+tyrocraft mcp --tools run --workflow-tool expense_approval.json
 ```
 
 For the Studio's `/mcp`, list the files in the setting `mcp_workflows`. The name of the tool is the `workflow_id`, its description and arguments come from the definition as it is saved at the moment, and `_dry_run` tries it (unless the workflow's input has a field of that name, which then goes to the workflow). The call waits up to 25 seconds and returns the output. A run that takes longer, or that waits for a person, returns its `run_id` and, for a person, what it asks. An invalid workflow isn't offered.
 
-To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A build, and a real run of a workflow with task nodes, [needs a model](running-workflows.md#without-a-model) (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.
+To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A build, and a real run of a workflow with task nodes, [needs a model](running-workflows.md#without-a-model) (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `tyrocraft.mcp_server` returns the server for an `AsyncClient` from `tyrocraft.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `tyrocraft.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/tyrocraft_mcp_server.py`](../../examples/tyrocraft_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.

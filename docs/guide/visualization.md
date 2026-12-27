@@ -3,7 +3,7 @@
 `to_mermaid` renders a workflow definition as a [Mermaid](https://mermaid.js.org) flowchart, which GitHub, many editors and the browser render without extra dependencies. Pass the statuses of a recorded run to colour its nodes:
 
 ```python
-from agent_framework.visualization import input_rejected, node_status, to_mermaid
+from tyrocraft.visualization import input_rejected, node_status, to_mermaid
 
 print(to_mermaid(workflow))  # the definition
 
@@ -19,10 +19,10 @@ print(to_mermaid(workflow, node_status(runs), input_rejected(runs)))  # the run
 
 `python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
 
-`to_graph` returns the same graph as plain data, for tools that draw it themselves (the Workflow Studio's API returns it as `graph`); `to_mermaid` is built on it. It takes the same arguments and returns `{"nodes": [...], "edges": [...]}`, in the format of the JSON Schema [`workflow_graph_schema.json`](../../agent_framework/schemas/workflow_graph_schema.json):
+`to_graph` returns the same graph as plain data, for tools that draw it themselves (the Workflow Studio's API returns it as `graph`); `to_mermaid` is built on it. It takes the same arguments and returns `{"nodes": [...], "edges": [...]}`, in the format of the JSON Schema [`workflow_graph_schema.json`](../../tyrocraft/schemas/workflow_graph_schema.json):
 
 ```python
-from agent_framework.visualization import to_graph
+from tyrocraft.visualization import to_graph
 
 graph = to_graph(workflow, node_status(runs), input_rejected(runs))
 # {"id": "JOIN_gather_context", "kind": "parallel_join", "label": "", "marker": "+",

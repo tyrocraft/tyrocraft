@@ -20,9 +20,9 @@ from typing import Any, Dict, List, Optional
 
 from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
-# Task clarifier output (see agent_framework/schemas/task_clarifier_output_schema.json).
+# Task clarifier output (see tyrocraft/schemas/task_clarifier_output_schema.json).
 # In a real scenario this comes from a task clarification conversation.
 TASK_CLARIFIER_OUTPUT: Dict[str, Any] = {
     "task_specification": {

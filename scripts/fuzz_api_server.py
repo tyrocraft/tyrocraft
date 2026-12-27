@@ -15,16 +15,16 @@ import uvicorn
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent_framework.application import runs, schedules  # noqa: E402
-from agent_framework.application.project_settings import (  # noqa: E402
+from tyrocraft.application import runs, schedules  # noqa: E402
+from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     save_settings,
 )
-from agent_framework.dry_run import DryRunClient  # noqa: E402
-from agent_framework.studio import create_app  # noqa: E402
+from tyrocraft.dry_run import DryRunClient  # noqa: E402
+from tyrocraft.studio import create_app  # noqa: E402
 
 folder = Path(sys.argv[1])
-templates = ROOT / "agent_framework" / "workflows" / "templates"
+templates = ROOT / "tyrocraft" / "workflows" / "templates"
 (folder / "workflows").mkdir()
 examples = {}
 for name in ("single_task_summary.json", "expense_approval.json"):

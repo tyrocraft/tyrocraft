@@ -11,14 +11,14 @@ uv venv -q "$work/venv"
 uv pip install -q -p "$work/venv" "$wheel[studio]" "mypy>=1.11,<3"
 cd "$work"
 bin="$work/venv/bin"
-command="$(ls "$bin" | grep -m1 -x -e agent-framework)"
+command="$(ls "$bin" | grep -m1 -x -e tyrocraft)"
 
 "$bin/$command" --version | grep "$work"  # the installed one, not the checkout
 cat > use.py <<'PY'
 from typing import Any
 
-from agent_framework.core import WorkflowEngine, WorkflowExecutionResult, open_store
-from agent_framework.studio import create_app
+from tyrocraft.core import WorkflowEngine, WorkflowExecutionResult, open_store
+from tyrocraft.studio import create_app
 
 
 def run(definition: dict[str, Any]) -> WorkflowExecutionResult:
@@ -31,6 +31,6 @@ PY
 "$bin/python" use.py
 # Users' type checkers see the types (py.typed)
 "$bin/mypy" --strict use.py
-echo 'from agent_framework.core import WorkflowEngine; WorkflowEngine(defalt_model="m")' > wrong.py
+echo 'from tyrocraft.core import WorkflowEngine; WorkflowEngine(defalt_model="m")' > wrong.py
 if "$bin/mypy" wrong.py >/dev/null; then echo "mypy doesn't see the package's types"; exit 1; fi
 echo "The package works: $(basename "$wheel")"

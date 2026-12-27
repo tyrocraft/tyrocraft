@@ -7,7 +7,7 @@ const require = createRequire(`${import.meta.dirname}/.eslint/`);
 const js = require("@eslint/js");
 const globals = require("globals");
 
-const dir = `${import.meta.dirname}/agent_framework/studio/static/`;
+const dir = `${import.meta.dirname}/tyrocraft/studio/static/`;
 const scripts = readdirSync(dir).filter((file) => file.endsWith(".js"));
 // What each script defines at its top level, for the others
 const defined = Object.fromEntries(scripts.map((file) => [file,
@@ -15,7 +15,7 @@ const defined = Object.fromEntries(scripts.map((file) => [file,
     .map((match) => [match[2] ?? match[3], match[1] === "let" ? "writable" : "readonly"])]));
 
 export default scripts.map((file) => ({
-  files: [`agent_framework/studio/static/${file}`],
+  files: [`tyrocraft/studio/static/${file}`],
   ...js.configs.recommended,
   languageOptions: {
     ecmaVersion: 2024,

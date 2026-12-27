@@ -10,7 +10,7 @@ The framework has four entry points: the Workflow Studio UI, its JSON API, the
 MCP server and the CLI. Today:
 
 - **The API is the backend.** About 45 Starlette route handlers are defined
-  inside `create_app()` in `agent_framework/studio/__init__.py` (about 2100
+  inside `create_app()` in `tyrocraft/studio/__init__.py` (about 2100
   lines). They hold the business logic directly: input checks, engine
   construction, starting runs and builds, validation and saving, schedules,
   recommendation filtering, copying assets and stores.
@@ -136,7 +136,7 @@ point.
     held open.
 - **One scheduler at a time**, chosen by a lease in the database.
 - **Deployment:**
-  - Locally, `agent-framework serve` runs API, worker and scheduler in one
+  - Locally, `tyrocraft serve` runs API, worker and scheduler in one
     process. TinyDB stores work in one process only.
   - Several processes (API, workers, scheduler) share a SQLite store (WAL
     mode). SQLite is the supported multi-process store.
@@ -174,7 +174,7 @@ point.
 ### Target layout
 
 ```
-agent_framework/
+tyrocraft/
   domain/        workflow, validation, planner, run state machine, errors
   application/   use cases per area, request/response models, errors
   ports/         repository, queue, event log, LLM and tool protocols

@@ -32,7 +32,7 @@ from fake_llm import (
 )
 from shop_server import build_server
 
-from agent_framework.core import WorkflowEngine
+from tyrocraft.core import WorkflowEngine
 
 # What the task clarifier would produce (see task_clarifier_output_schema.json)
 TASK: Dict[str, Any] = {

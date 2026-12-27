@@ -24,7 +24,7 @@ def notes(tag: str, version: str, changelog: str) -> str:
 
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
-    from agent_framework import __version__
+    from tyrocraft import __version__
 
     try:
         print(notes(sys.argv[1], __version__, (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")))

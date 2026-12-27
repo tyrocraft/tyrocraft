@@ -3,13 +3,13 @@ requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
-name = "agent-framework"
+name = "tyrocraft"
 dynamic = ["version", "readme"]
 description = "A framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "Agent Framework Team" }
+    { name = "Tyrocraft Team" }
 ]
 keywords = ["llm", "agents", "workflow", "validation", "ai"]
 classifiers = [
@@ -47,7 +47,7 @@ dependencies = [
 openapi = [
     "mcp-openapi-proxy>=0.4.0,<0.5.0",
 ]
-# Workflow Studio: local web view of recorded runs (agent-framework studio)
+# Workflow Studio: local web view of recorded runs (tyrocraft studio)
 studio = [
     "fastapi>=0.115.7",
     "starlette>=0.44.0,<2.0.0",
@@ -71,16 +71,16 @@ dev = [
 ]
 
 [project.scripts]
-agent-framework = "agent_framework.cli:main"
+tyrocraft = "tyrocraft.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/mn567250/agent-framework"
-Documentation = "https://github.com/mn567250/agent-framework/blob/main/README.md"
-Repository = "https://github.com/mn567250/agent-framework"
-Issues = "https://github.com/mn567250/agent-framework/issues"
+Homepage = "https://github.com/mn567250/tyrocraft"
+Documentation = "https://github.com/mn567250/tyrocraft/blob/main/README.md"
+Repository = "https://github.com/mn567250/tyrocraft"
+Issues = "https://github.com/mn567250/tyrocraft/issues"
 
 [tool.hatch.version]
-path = "agent_framework/__init__.py"
+path = "tyrocraft/__init__.py"
 
 # The package page doesn't resolve links to files of the repository
 [tool.hatch.metadata.hooks.fancy-pypi-readme]
@@ -89,21 +89,21 @@ content-type = "text/markdown"
 path = "README.md"
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '\]\((?!https?://|#)(?:\./)?([^)]+)\)'
-replacement = '](https://github.com/mn567250/agent-framework/blob/main/\1)'
+replacement = '](https://github.com/mn567250/tyrocraft/blob/main/\1)'
 
 [tool.hatch.build.targets.sdist]
-exclude = ["agent_framework/tests", "HANDOVER.md", ".github"]
+exclude = ["tyrocraft/tests", "HANDOVER.md", ".github"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["agent_framework"]
-exclude = ["agent_framework/tests"]
+packages = ["tyrocraft"]
+exclude = ["tyrocraft/tests"]
 
 [tool.pytest.ini_options]
-testpaths = ["agent_framework/tests"]
+testpaths = ["tyrocraft/tests"]
 python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
-addopts = "-v --cov=agent_framework --cov-report=html --cov-report=term"
+addopts = "-v --cov=tyrocraft --cov-report=html --cov-report=term"
 # A test that hangs fails with the stack of every thread; the slowest takes about a minute
 timeout = 180
 markers = [
@@ -128,7 +128,7 @@ max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use bare asserts on values and unused fixtures freely
-"agent_framework/tests/*" = ["B011", "B017", "F841"]
+"tyrocraft/tests/*" = ["B011", "B017", "F841"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -145,7 +145,7 @@ strict_equality = true
 
 [[tool.mypy.overrides]]
 # Tests deliberately pass wrong types to exercise error paths
-module = ["agent_framework.tests.*"]
+module = ["tyrocraft.tests.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
@@ -153,7 +153,7 @@ module = ["tinydb.*", "jsonpath_ng.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
-source = ["agent_framework"]
+source = ["tyrocraft"]
 omit = ["*/tests/*", "*/test_*.py"]
 
 [tool.coverage.report]

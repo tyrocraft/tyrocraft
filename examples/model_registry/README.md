@@ -20,7 +20,7 @@ examples/model_registry/
 To populate the model registry with these example models (`--model` defaults to `OPENAI_MODEL`; add `--base-url http://localhost:8000/v1` for a local OpenAI-compatible server):
 
 ```bash
-python agent_framework/scripts/populate_model_registry.py \
+python tyrocraft/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
@@ -34,7 +34,7 @@ python agent_framework/scripts/populate_model_registry.py \
 To test without actually writing to the database:
 
 ```bash
-python agent_framework/scripts/populate_model_registry.py \
+python tyrocraft/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \

@@ -1,8 +1,8 @@
 *
-!agent_framework
+!tyrocraft
 !pyproject.toml
 !uv.lock
 !README.md
 !LICENSE
 **/__pycache__
-agent_framework/tests
+tyrocraft/tests

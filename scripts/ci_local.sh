@@ -37,13 +37,13 @@ run() {  # run <name> <cmd...>
   fi
 }
 
-run "docs"        python -m agent_framework.scripts.generate_docs --check
-if [ $status -ne 0 ] && python -m agent_framework.scripts.generate_docs >/dev/null 2>&1; then
+run "docs"        python -m tyrocraft.scripts.generate_docs --check
+if [ $status -ne 0 ] && python -m tyrocraft.scripts.generate_docs >/dev/null 2>&1; then
   remark "Documentation was out of date and has been regenerated: commit it and run this again"
 fi
-run "ruff check"  ruff check agent_framework examples
-run "ruff format" ruff format --check agent_framework examples
-run "mypy"        mypy agent_framework
+run "ruff check"  ruff check tyrocraft examples
+run "ruff format" ruff format --check tyrocraft examples
+run "mypy"        mypy tyrocraft
 if command -v npm >/dev/null; then
   run "eslint"      scripts/check_js.sh
 else

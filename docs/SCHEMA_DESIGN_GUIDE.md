@@ -1,8 +1,8 @@
-# Agent Framework Schema Design Guide
+# Tyrocraft Schema Design Guide
 
 ## Executive Summary
 
-This document establishes the authoritative schema architecture for the Agent Framework. It defines strict dependency rules, composition patterns and evolution guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
+This document establishes the authoritative schema architecture for the Tyrocraft. It defines strict dependency rules, composition patterns and evolution guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
 
 **Core Principle**: Schemas reference DOWNWARD only. Higher-level components reference lower-level components, never vice versa.
 
@@ -12,7 +12,7 @@ This document establishes the authoritative schema architecture for the Agent Fr
 
 ### 1.1 Component Pipeline
 
-The Agent Framework follows a strict unidirectional data flow:
+The Tyrocraft follows a strict unidirectional data flow:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────┐
@@ -49,7 +49,7 @@ The Agent Framework follows a strict unidirectional data flow:
 
 > `tool_selector` runs only when the engine has MCP servers; it chooses each subtask's tools from those the servers offer (`common/tools.json`), and its `selected_tools` go to the prompt builder and the model recommender.
 >
-> `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`agent_framework/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available as a standalone component for experiments or custom builders; check its output with `engine.validate()`.
+> `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`tyrocraft/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available as a standalone component for experiments or custom builders; check its output with `engine.validate()`.
 
 ### 1.2 Schema Hierarchy Levels
 
@@ -511,7 +511,7 @@ npm run schema:check-duplicates
 3. Use enums from enums.json when possible
 4. Add to $defs with clear documentation
 
-Where a new definition goes: an atomic field in `fields.json`, an enum in `enums.json`, a structure shared by subtask and workflow schemas in `decomposition_context.json`, a workflow-only structure in `workflow.json`, a composite subtask in `subtask.json`. Its `description` appears in the [generated definitions table](../agent_framework/schemas/common/README.md#definitions). A reference may add a context-specific `description` beside its `$ref`, but never redefine the definition.
+Where a new definition goes: an atomic field in `fields.json`, an enum in `enums.json`, a structure shared by subtask and workflow schemas in `decomposition_context.json`, a workflow-only structure in `workflow.json`, a composite subtask in `subtask.json`. Its `description` appears in the [generated definitions table](../tyrocraft/schemas/common/README.md#definitions). A reference may add a context-specific `description` beside its `$ref`, but never redefine the definition.
 
 **To a Component Schema:**
 1. Check if it could be reusable → add to common instead

@@ -331,7 +331,7 @@ You can combine both approaches in the same workflow. Below, `task_with_auto_inj
 
 ### Debugging Tips
 
-1. **Check injection**: Enable INFO logging (`agent_framework.core`) to see injected parameters and the selected model
+1. **Check injection**: Enable INFO logging (`tyrocraft.core`) to see injected parameters and the selected model
 2. **Verify schema**: Ensure recommender output matches `model_recommender_output_schema.json`
 3. **Test template strings**: Use simple paths first, then add complexity
 4. **Parameter precedence**: Remember explicit config always wins
@@ -437,9 +437,9 @@ You can combine both approaches in the same workflow. Below, `task_with_auto_inj
 
 ## See Also
 
-- [Model Recommender Output Schema](../agent_framework/schemas/model_recommender_output_schema.json)
-- [Workflow Definition Schema](../agent_framework/schemas/workflow_definition_schema.json)
+- [Model Recommender Output Schema](../tyrocraft/schemas/model_recommender_output_schema.json)
+- [Workflow Definition Schema](../tyrocraft/schemas/workflow_definition_schema.json)
 - [Roadmap](ROADMAP.md)
-- [Example Workflows](../agent_framework/examples/workflows/)
-  - [model_recommender_with_template_strings.json](../agent_framework/examples/workflows/model_recommender_with_template_strings.json)
-  - [model_recommender_with_auto_injection.json](../agent_framework/examples/workflows/model_recommender_with_auto_injection.json)
+- [Example Workflows](../tyrocraft/examples/workflows/)
+  - [model_recommender_with_template_strings.json](../tyrocraft/examples/workflows/model_recommender_with_template_strings.json)
+  - [model_recommender_with_auto_injection.json](../tyrocraft/examples/workflows/model_recommender_with_auto_injection.json)
