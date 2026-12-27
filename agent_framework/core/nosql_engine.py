@@ -1191,6 +1191,13 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     return f"no file at {path}"
 
 
+def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
+    """:func:`open_store` without a look at the format, for a store that is open already: a
+    second instance that reads a TinyDB file mustn't do so while the first one writes it."""
+    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
+    return engine(db_path=store_file(location), auto_create_dir=auto_create_dir)
+
+
 def open_store(
     location: Union[str, Path] = ":memory:", auto_create_dir: bool = True
 ) -> NoSQLEngine:
@@ -1210,8 +1217,7 @@ def open_store(
     Raises:
         StoreFormatError: A newer version of the framework wrote it (:func:`check_format`)
     """
-    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
-    store = engine(db_path=store_file(location), auto_create_dir=auto_create_dir)
+    store = open_engine(location, auto_create_dir)
     if store_file(location) != ":memory:":
         try:
             check_format(store)

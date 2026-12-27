@@ -26,7 +26,7 @@ from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
 from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
 from ..core.mcp_tools import MCPServerConfig, load_mcp_config, switch_off
-from ..core.nosql_engine import NoSQLEngine, StoreFormatError, open_store, store_file
+from ..core.nosql_engine import NoSQLEngine, StoreFormatError, open_engine, open_store, store_file
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
@@ -318,7 +318,7 @@ class AppContext:
         (and these for them), so they never see a half-written file. SQLite reads a
         snapshot: no one waits.
         """
-        with open_store(self.store, auto_create_dir=False) as reading:
+        with open_engine(self.store, auto_create_dir=False) as reading:
             reads: Optional[ContextManager[Any]] = reading.snapshot()
             if reads is None:
                 runs = self._run_stores
