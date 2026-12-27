@@ -1535,13 +1535,13 @@ function logSection(logs) {
 // The Workflows list: search and Yours / Prebuilt / Examples, then each workflow by name with what it
 // does, how it last ran and its success rate (its last real runs among the latest 500), and Run
 const workflowFilter = { query: "", kind: "all" };
+let workflowStats = {}; // the last ones: until new ones are here, a redraw keeps their links
 function renderWorkflows(data) {
   const lib = window.studioLib;
   const all = data.workflows;
   const body = el("div", {});
-  let stats = {};
   fetchJson("api/runs?limit=500").then((runs) => {
-    stats = lib.statsByWorkflow(runs.runs);
+    workflowStats = lib.statsByWorkflow(runs.runs);
     draw();
   }, () => {});
 
@@ -1554,7 +1554,7 @@ function renderWorkflows(data) {
   const row = (workflow) => {
     const href = `#/workflows/${workflowPath(workflow.file)}`;
     const open = () => { location.hash = href; };
-    const stat = stats[workflow.workflow_id] || null;
+    const stat = workflowStats[workflow.workflow_id] || null;
     const last = stat?.last;
     return el("tr", { class: "clickable", tabindex: "0", "data-id": workflow.file, onclick: open,
       onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },

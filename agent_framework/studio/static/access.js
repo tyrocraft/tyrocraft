@@ -12,12 +12,16 @@ function focusKey(element) {
       || e.getAttribute("aria-label") || e.getAttribute("placeholder") || text || e.className;
   };
   const row = element.closest("tr");
-  const rowKey = row ? row.dataset.id ?? row.dataset.nodeRun ?? row.querySelector("a[href]")?.getAttribute("href") ?? row.cells[0]?.textContent : "";
-  return [rowKey, element.localName, element === row ? "row" : named(element)].join("|");
+  return [rowKey(row), element.localName, element === row ? "row" : named(element)].join("|");
+}
+
+// Which record a table's row shows
+function rowKey(row) {
+  return row ? row.dataset.id ?? row.dataset.nodeRun ?? row.querySelector("a[href]")?.getAttribute("href") ?? row.cells[0]?.textContent : "";
 }
 
 // Call it before a redraw of root, and what it returns after it: the focus goes back to the same
-// row or control, else to the row now in its place or the page's title. A text keeps what was typed
+// row or control, else to its row, the row now in its place or the page's title. A text keeps what was typed
 function keepFocus(root) {
   const focused = document.activeElement;
   if (!focused || !root.contains(focused) || focused === root) return () => {};
@@ -25,6 +29,7 @@ function keepFocus(root) {
   const key = focusKey(focused);
   const nth = all(root).filter((e) => focusKey(e) === key).indexOf(focused);
   const row = focused.closest("tbody tr");
+  const rowName = rowKey(row);
   const rowIndex = row ? [...row.parentElement.rows].indexOf(row) : -1;
   const tables = row ? [...root.querySelectorAll("table")].indexOf(row.closest("table")) : -1;
   const typed = focused.matches("input[type=search], input[type=text], input:not([type]), textarea")
@@ -41,7 +46,7 @@ function keepFocus(root) {
     }
     if (!next && row) {
       const rows = root.querySelectorAll("table")[tables]?.tBodies[0]?.rows ?? [];
-      const near = rows[Math.min(rowIndex, rows.length - 1)];
+      const near = [...rows].find((r) => rowKey(r) === rowName) ?? rows[Math.min(rowIndex, rows.length - 1)];
       next = near?.matches("[tabindex]") ? near : near?.querySelector(FOCUSABLE);
     }
     if (next) next.focus({ preventScroll: true });
