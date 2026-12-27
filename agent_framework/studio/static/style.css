@@ -1221,6 +1221,7 @@ dialog.create-dialog .run-panel > h3 { display: none; }
 }
 
 /* ---- Workflows and Schemas lists ---- */
+main p .mono, main h3 .mono, .setting .mono { overflow-wrap: anywhere; }
 h1:focus, main:focus { outline: none; }
 .skip:not(:focus) { position: absolute; width: var(--line); height: var(--line); min-width: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); }
 .skip:focus { position: fixed; z-index: 100; top: var(--space-3); left: var(--space-3); }
