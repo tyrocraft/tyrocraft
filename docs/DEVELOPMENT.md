@@ -18,11 +18,13 @@ CI runs in two parts:
 
 - **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; their coverage; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that [branch protection](#the-repositorys-settings) requires.
   - The tests on 3.11 run in two parts, the *interfaces* (Studio, API, MCP server, command line, clients) and the *engine* (every other file). A job of its own combines their coverage and fails below `fail_under` in `pyproject.toml`.
-- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
+  - *Known vulnerabilities* checks the dependencies in `uv.lock` with `pip-audit` (`scripts/check_vulnerabilities.sh`), also every night. It isn't one of *All checks*: one that became known today must not stop other changes. Usually `uv lock --upgrade-package <name>` fixes it.
+  - GitHub scans the code itself with CodeQL.
+- **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities. Dependabot proposes newer versions of the packages and actions weekly.
 
 A test in a browser takes `@needs_browser` from `tyrocraft/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
 
-`scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests).
+`scripts/ci_local.sh` runs the same checks in an isolated Python 3.11 `.venv` and writes a Markdown summary to `.ci_local.md`, with a remark for everything that makes its result differ from CI's (uncommitted changes, another Python, skipped tests). It also runs `scripts/check_codeql.sh`, so that alerts show up before the pull request. That downloads CodeQL (0.7 GB, 1.4 GB unpacked) to `~/.cache/tyrocraft` on first use; where that isn't possible, the summary says so. Raise the version in the script now and then: GitHub always scans with the newest.
 
 `uv.lock` pins the dependencies for development and CI, so that a new release elsewhere can't break a pull request; users of the package get the ranges of `pyproject.toml`. Run `uv lock` after changing those, and `uv lock --upgrade` for newer versions.
 

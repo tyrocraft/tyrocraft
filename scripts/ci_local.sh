@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the checks from .github/workflows/ci.yml locally and print a Markdown summary.
+# Run the checks from .github/workflows/ci.yml locally, and those for security that GitHub runs
+# later (code scanning, known vulnerabilities), and print a Markdown summary.
 # Usage: scripts/ci_local.sh [summary-file]   (default: .ci_local.md)
 # Exit code is non-zero if any check fails. A green summary without a remark means: this
 # commit, without local changes, with the dependencies of uv.lock, on CI's Python.
@@ -48,6 +49,17 @@ if command -v npm >/dev/null; then
   run "eslint"      scripts/check_js.sh
 else
   remark "Without Node.js: the Studio's scripts weren't checked (eslint)"
+fi
+if command -v uv >/dev/null; then
+  run "known vulnerabilities" scripts/check_vulnerabilities.sh
+else
+  remark "Without uv: the dependencies weren't checked for known vulnerabilities"
+fi
+codeql=0; scripts/check_codeql.sh >"$logs/codeql_result" 2>&1 || codeql=$?
+if [ $codeql -eq 3 ]; then
+  remark "No code scanning (CodeQL): $(tail -n 1 "$logs/codeql_result")"
+else
+  run "CodeQL"      bash -c 'cat "$1"; exit "$2"' - "$logs/codeql_result" $codeql
 fi
 run "pytest"      pytest -q -p no:cacheprovider --no-cov -n auto --dist loadgroup -rsfE --show-capture=no
 tests="$(tail -n 1 "$logs/pytest" | tr -d '=' | xargs)"
