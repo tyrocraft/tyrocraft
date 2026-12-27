@@ -402,9 +402,10 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
             worker.join(1.0)
     except KeyboardInterrupt:
         ctx.close()
-        if worker.is_alive():  # in something that can't be cancelled: Python would wait for it
-            sys.stdout.flush()
-            os._exit(0)
+        # Everything is stored. Python would now wait for threads that run what can't be
+        # cancelled, such as a function of a workflow
+        sys.stdout.flush()
+        os._exit(0)
 
 
 def _from_studio_options(
