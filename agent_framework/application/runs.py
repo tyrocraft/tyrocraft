@@ -10,6 +10,8 @@ Starting a run or build records it as ``queued`` with a durable job
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import time
@@ -28,6 +30,7 @@ from typing import (
 )
 
 from jsonschema import Draft7Validator
+from pydantic import BaseModel
 
 from ..core import get_workflow_builder_definition
 from ..core.agent_memory import NodeMemory
@@ -62,7 +65,7 @@ from ..runtime.leases import expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
-from .errors import Conflict, Invalid, NotFound, Unavailable
+from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
     LastDay,
@@ -71,7 +74,9 @@ from .models import (
     NodeRun,
     Payload,
     ResumePlan,
+    ResumeRequest,
     Run,
+    RunAccepted,
     RunCancelled,
     RunCounts,
     RunList,
@@ -79,6 +84,8 @@ from .models import (
     RunResumed,
     RunsOverview,
     RunSummary,
+    StartBuildRequest,
+    StartRunRequest,
     ToolCall,
     dump,
 )
@@ -181,6 +188,8 @@ def launch(
     """
     store = ctx.run_store()
     with store.transaction():
+        if store.find_one(JOBS_COLLECTION, {"run_id": run_id}) is not None:
+            return  # started at the same time with the same key (once())
         WorkflowStatusLogger(store=store).workflow_queued(
             run_id, definition, resumes[0] if resumes else None
         )
@@ -699,6 +708,7 @@ def start_run(
     tags: Sequence[str] = (),
     *,
     wait: bool = True,
+    run_id: Optional[str] = None,
 ) -> str:
     """Queue a run of a listed workflow file for a worker; its run ID.
 
@@ -713,10 +723,67 @@ def start_run(
     run_engine = engine(ctx, dry_run)
     entry = checked_workflow(ctx, file, workflow_input, run_engine)
     definition = entry["definition"]
-    return _queue_run(ctx, definition, workflow_input, dry_run, tags, wait)
+    return _queue_run(ctx, definition, workflow_input, dry_run, tags, wait, run_id=run_id)
 
 
-def start_draft_run(ctx: "AppContext", definition: Record, workflow_input: Record) -> str:
+def start_requested(ctx: "AppContext", asked: StartRunRequest) -> RunAccepted:
+    """:func:`start_run` of a listed ``file``, or :func:`start_draft_run`, as the request says;
+    :func:`once` with its ``idempotency_key``."""
+    tags = [asked.started_by] if asked.started_by else []
+
+    def start(run_id: str) -> RunAccepted:
+        if asked.file is not None:
+            started = start_run(ctx, asked.file, asked.input, asked.dry_run, tags, run_id=run_id)
+        else:
+            started = start_draft_run(ctx, asked.definition or {}, asked.input, tags, run_id)
+        return RunAccepted(run_id=started)
+
+    return once(ctx, asked.idempotency_key, _request("run", asked), start)
+
+
+def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
+    """:func:`start_build` as the request says; :func:`once` with its ``idempotency_key``."""
+    tags = [asked.started_by] if asked.started_by else []
+
+    def start(run_id: str) -> RunAccepted:
+        started = start_build(
+            ctx, asked.task, asked.dry_run, None, asked.without_model, tags, run_id
+        )
+        return RunAccepted(run_id=started)
+
+    request = _request("build", asked)
+    # When the task was described isn't what it asks for: the MCP server sets it on every call
+    metadata = request["task"].get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop("clarification_timestamp", None)
+    return once(ctx, asked.idempotency_key, request, start)
+
+
+def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> RunResumed:
+    """:func:`resume_run` as the request says; :func:`once` with its ``idempotency_key``."""
+
+    def start(new_run_id: str) -> RunAccepted:
+        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id)
+
+    request = {"resume": run_id, **_request("resume", asked)}
+    accepted = once(ctx, asked.idempotency_key, request, start)
+    if isinstance(accepted, RunResumed):
+        return accepted
+    return RunResumed(run_id=accepted.run_id, repeated=True, resumed_from=run_id)
+
+
+def _request(kind: str, asked: BaseModel) -> Record:
+    """What a repeated request has to have in common with the first."""
+    return {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+
+
+def start_draft_run(
+    ctx: "AppContext",
+    definition: Record,
+    workflow_input: Record,
+    tags: Sequence[str] = (),
+    run_id: Optional[str] = None,
+) -> str:
     """Queue a dry run of an unsaved definition (the Studio's draft); its run ID.
 
     Tagged ``dry-run`` and ``draft``. Only dry runs: a draft needs no model, and
@@ -728,13 +795,70 @@ def start_draft_run(ctx: "AppContext", definition: Record, workflow_input: Recor
     errors = engine(ctx, True).preflight(definition, workflow_input)
     if errors:
         raise Invalid("The run can't start", errors)
-    return _queue_run(ctx, definition, workflow_input, True, ["draft"])
+    return _queue_run(ctx, definition, workflow_input, True, ["draft", *tags], run_id=run_id)
 
 
 def _dry_run_tagged(definition: Record) -> Record:
     """``definition`` with the tag of a dry run."""
     tags = [tag for tag in definition.get("tags", []) if tag != DRY_RUN_TAG]
     return {**definition, "tags": [*tags, DRY_RUN_TAG]}
+
+
+#: The collection of idempotency keys, each with the run it started
+KEYS_COLLECTION = "idempotency_keys"
+#: The tag of runs that an MCP client started
+MCP_TAG = "mcp"
+
+
+def once(
+    ctx: "AppContext", key: Optional[str], request: Record, start: Callable[[str], RunAccepted]
+) -> RunAccepted:
+    """What ``start`` returns for a new run ID; with a ``key`` used before, the run it started
+    then (``repeated``) instead, so that a caller who got no answer can ask again.
+
+    Raises:
+        Conflict: The key was used for another ``request``
+    """
+    if key is None:
+        return start(uuid.uuid4().hex)
+    store = ctx.run_store()
+    asked = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+    with store.transaction():
+        store.refresh()
+        known = store.find_one(KEYS_COLLECTION, {"key": key})
+        if known is None:
+            # The run's ID is fixed before it starts: whatever happens then, one run has it
+            record = {"key": key, "request": asked, "run_id": uuid.uuid4().hex}
+            store.insert(KEYS_COLLECTION, record)
+    if known is not None and known["request"] != asked:
+        raise Conflict(f"The idempotency key '{key}' was used for another request")
+    run_id = (known or record)["run_id"]
+    if known is not None and (running := _appears(ctx, key)):
+        return RunAccepted(run_id=running, repeated=True)
+    try:
+        accepted = start(run_id)
+    except ApplicationError:  # nothing was started: the corrected request may use the key
+        if known is None:  # else it belongs to the request that recorded it
+            with store.transaction():
+                store.delete(KEYS_COLLECTION, {"key": key})
+        raise
+    if accepted.run_id != run_id:  # a run that was continued
+        with store.transaction():
+            store.update(KEYS_COLLECTION, {"key": key}, {"run_id": accepted.run_id})
+    return accepted
+
+
+def _appears(ctx: "AppContext", key: str) -> Optional[str]:
+    """The key's run once it is recorded: another caller may be starting it, or going on with
+    an earlier one. None if there is none for a while."""
+    status, deadline = WorkflowStatusLogger(store=ctx.run_store()), time.monotonic() + 5
+    while time.monotonic() < deadline:
+        ctx.run_store().refresh()
+        record = ctx.run_store().find_one(KEYS_COLLECTION, {"key": key})
+        if record and status.get_run(record["run_id"], include_nodes=False) is not None:
+            return str(record["run_id"])
+        time.sleep(0.05)
+    return None
 
 
 def _queue_run(
@@ -744,15 +868,17 @@ def _queue_run(
     dry_run: bool,
     tags: Sequence[str] = (),
     wait: bool = True,
+    run_id: Optional[str] = None,
 ) -> str:
-    """Launch a checked run of ``definition`` with ``tags`` added; its run ID."""
+    """Launch a checked run of ``definition`` with ``tags`` added; its run ID (``run_id``, or
+    a new one)."""
     # Recorded with the run: dry runs' placeholder outputs are recognised, scheduled runs found
     if tags:
         definition = {**definition, "tags": [*definition.get("tags", []), *tags]}
     if dry_run:
         definition = _dry_run_tagged(definition)
 
-    run_id = uuid.uuid4().hex
+    run_id = run_id or uuid.uuid4().hex
     spec = {
         "definition": definition,
         "workflow_input": workflow_input,
@@ -963,7 +1089,11 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
 
 
 def resume_run(
-    ctx: "AppContext", run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+    ctx: "AppContext",
+    run_id: str,
+    file: Optional[str] = None,
+    from_node: Optional[str] = None,
+    new_run_id: Optional[str] = None,
 ) -> RunResumed:
     """Go on with a run whose process has ended, if everything it asked is answered; else
     queue a new run that resumes a failed, cancelled or abandoned one with the same
@@ -982,7 +1112,7 @@ def resume_run(
     if file is None and from_node is None and _continue(ctx, run_id):
         return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
-    new_run_id = uuid.uuid4().hex
+    new_run_id = new_run_id or uuid.uuid4().hex
     launch(ctx, new_run_id, "run", spec, spec["definition"], resumes=(run_id, plan))
     _wait_until_started(ctx, new_run_id)
     return RunResumed(run_id=new_run_id, resumed_from=run_id, warnings=warnings)
@@ -1016,6 +1146,8 @@ def start_build(
     dry_run: bool = False,
     given: Optional[Record] = None,
     without_model: bool = False,
+    tags: Sequence[str] = (),
+    run_id: Optional[str] = None,
 ) -> str:
     """Queue a run of the prebuilt workflow builder on a clarified task; its run ID.
 
@@ -1053,6 +1185,8 @@ def start_build(
             **({"without_model": True} if without_model else {}),
         },
         dry_run,
+        tags,
+        run_id=run_id,
     )
     run = WorkflowStatusLogger(store=ctx.run_store()).get_run(run_id, include_nodes=False)
     if run is not None and run.status == FAILED and not run.nodes_executed:

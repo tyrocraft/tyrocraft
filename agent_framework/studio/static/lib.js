@@ -67,6 +67,7 @@
     const tags = run.tags || [];
     if (tags.includes("dry-run")) return tags.includes("draft") ? "dry run · draft" : "dry run";
     if (tags.includes("scheduled")) return "scheduled";
+    if (tags.includes("mcp")) return "MCP client";
     return "manual";
   }
 

@@ -1,5 +1,6 @@
 """Workflow definitions, schemas, validation and asset history."""
 
+from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
@@ -85,9 +86,18 @@ async def get_workflow(file: str, ctx: Ctx) -> WorkflowDetail:
     status_code=201,
     openapi_extra=body(WorkflowDocument, "A valid workflow definition, saved as sent"),
 )
-async def save_workflow(file: str, request: Request, ctx: Ctx) -> SavedWorkflow:
-    """Save a valid workflow: a new file, or a new revision in the store."""
+async def save_workflow(
+    file: str,
+    request: Request,
+    ctx: Ctx,
+    replaces: Optional[str] = None,
+    author: Optional[str] = None,
+) -> SavedWorkflow:
+    """Save a valid workflow: a new file, or a new revision in the store. ``replaces``: the
+    ``content_version`` that it overwrites, refused (409) if there is another one by now."""
     # name problems before body problems
     await run_in_threadpool(workflows_uc.check_save_target, ctx, file)
     document = await raw_body(request)
-    return await run_in_threadpool(workflows_uc.save_workflow, ctx, file, document)
+    return await run_in_threadpool(
+        workflows_uc.save_workflow, ctx, file, document, replaces, author
+    )

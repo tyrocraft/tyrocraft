@@ -171,6 +171,14 @@ __all__ = [
 ]
 
 
+_IDEMPOTENCY_KEY: Any = Field(
+    None,
+    min_length=1,
+    max_length=200,
+    description="A name for this request: sent again with it, it starts nothing new",
+)
+
+
 class StartRunRequest(Model):
     """``POST /api/runs``: run a listed workflow file, or dry-run an unsaved definition."""
 
@@ -184,6 +192,8 @@ class StartRunRequest(Model):
     )
     input: Dict[str, Any] = Field(default_factory=dict, description="The workflow input")
     dry_run: bool = Field(False, description="Answer task nodes with minimal valid output")
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class StartBuildRequest(Model):
@@ -196,6 +206,8 @@ class StartBuildRequest(Model):
     without_model: bool = Field(
         False, description="Fail unless the workflow can run without a model"
     )
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class ReadBpmnRequest(Model):
@@ -275,6 +287,9 @@ class RunAccepted(Model):
     """The 202 answer to a started run or build."""
 
     run_id: str
+    repeated: bool = Field(
+        default=False, description="Started before, by a request with the same idempotency_key"
+    )
 
 
 class RunResumed(RunAccepted):
@@ -296,6 +311,7 @@ class ResumeRequest(Model):
     from_node: Optional[str] = Field(
         None, description="One of the plan's from_nodes: runs again, with everything after it"
     )
+    idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
 
 
 class ResumeFile(Model):
@@ -1142,6 +1158,9 @@ class WorkflowDetail(WorkflowDescription):
 
     file: str
     prebuilt: bool
+    content_version: Optional[str] = Field(
+        None, description="Of the file or revision: what a save that replaces it has to name"
+    )
     revision: Optional[int]
     input_schema: Optional[Object]
     output_schema: Optional[Object]
@@ -1166,6 +1185,9 @@ class SavedWorkflow(WorkflowDescription):
 
     file: str
     revision: Optional[int] = Field(None, description="The stored revision (store assets)")
+    content_version: Optional[str] = Field(
+        None, description="What a save that replaces it has to name"
+    )
 
 
 class SchemaDirectory(Model):
@@ -1317,6 +1339,7 @@ class ListedTool(Model):
     description: str
     parameters: List[str]
     side_effects: bool
+    input_schema: Optional[Object] = Field(None, description="Of its arguments")
 
 
 class ToolList(Model):

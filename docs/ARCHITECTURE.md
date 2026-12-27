@@ -120,6 +120,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
 - `scripts/`: Scripts for agent framework utilities and maintenance.
 - `studio/`: Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 - `visualization.py`: Describe workflow definitions as BPMN-style graphs and Mermaid flowcharts.
+- `workflow_guide.py`: How to write a workflow definition, topic by topic, for agents that write one over MCP.
 <!-- END GENERATED: package-layout -->
 
 ## Components

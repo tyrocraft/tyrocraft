@@ -22,10 +22,14 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - `runs resume` goes on with a run whose question was answered, or whose process has ended.
 - Type information for users of the package (`py.typed`).
 - A format version in every new store. An older version refuses a store of a newer one.
-- MCP server: titles and hints for every tool, `dry_run` and `tags` of runs, errors for unknown arguments and IDs.
+- MCP server, for agents that run workflows: instructions, titles, hints and parameter descriptions; what a waiting run asks a person (`escalations`), why a node failed (`get_node_execution`), and waiting for a run instead of polling (`wait_seconds`). Answers are limited to about 20,000 characters, and say how to get the rest. Unknown arguments and IDs are errors.
+- MCP server, for agents that write workflows: a guide by topic, the available tools and models, dry runs of a definition that isn't saved, and replacing a saved workflow if nobody changed it meanwhile.
+- `idempotency_key` for starting and resuming runs and builds: a repeated request starts nothing new.
+- Before a run: fields that an `input_mapping` reads and its source can't have are errors, undeclared ones warnings. Schema errors and wrong references are reported together.
 
 ### Fixed
 
+- A missing schema file of a workflow is explained instead of answering 500, as are a schedule without `cron` and paths that can't exist.
 - Runs left behind by a process that ended go on at once in the next Studio, worker or MCP server, and can be cancelled. SIGTERM is handled like Ctrl-C.
 - `max_parallel_nodes` of a workflow no longer applies to later runs and to child workflows.
 - An empty model registry no longer keeps `default_model` from being used.

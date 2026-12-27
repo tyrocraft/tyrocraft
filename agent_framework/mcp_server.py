@@ -60,6 +60,7 @@ import asyncio
 import json
 import re
 from difflib import get_close_matches
+from functools import partial
 from typing import (
     Annotated,
     Any,
@@ -75,14 +76,17 @@ from typing import (
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resources import FunctionResource
 from mcp.server.mcpserver.tools import Tool
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from agent_framework import __version__
 from agent_framework.application.errors import ApplicationError, NotFound
 from agent_framework.application.models import dump
 from agent_framework.application.runs import DRY_RUN_TAG, given_task
 from agent_framework.interfaces.client.protocol import AsyncClient
+from agent_framework.workflow_guide import TOPICS, guide
 
 #: Who cancels a run or proposes a lesson through the MCP server, as the records say
 RESPONDER = "mcp"
@@ -142,6 +146,58 @@ _RUN_KEYS = (
     "resumed_from",
 )
 
+
+#: What each parameter is; ``<tool>.<parameter>`` where it differs
+PARAMETERS = {
+    "action": "What to do with the lesson",
+    "after": "Only events after this one's seq (next_after of the last answer)",
+    "change": "What to change, in words",
+    "clarifications": "Pairs {question, answer} that pin the task down",
+    "dry_run": "Try it: no model, nobody is asked, placeholder results",
+    "duplicates": "merge: IDs of the lessons that say the same, which are deleted",
+    "file": "The workflow's file, as get_workflows lists it",
+    "from_node": "An earlier node that runs again, with everything after it",
+    "idempotency_key": "A name of yours for this request. Sent again with it, e.g. after a "
+    "timeout, it starts nothing new and returns the first run",
+    "kind": "What to change: the system prompt or the output schema",
+    "last": "Over how many of its latest runs",
+    "lesson": "One general instruction to the node, at most 1000 characters",
+    "lesson_id": "As in get_lessons",
+    "limit": "At most this many",
+    "node_id": "A node of the workflow",
+    "node_run_id": "As in the nodes of get_execution_status",
+    "offset": "Leave out this many (next_offset of the last answer)",
+    "output_path": "Only this part of the output, e.g. report.sections[0]",
+    "path": "Only this part, e.g. nodes[0].input_mapping",
+    "prebuilt": "Also the package's own",
+    "preview": "Start nothing, say what would run again",
+    "proposed_by": "A name of yours for the decision log",
+    "reason": "The evidence, for the person who decides",
+    "replaces": "The content_version (get_workflow_definition) your change is based on",
+    "run_id": "As returned when it started, or by get_runs",
+    "scope": "Whole workflows, or nodes that several workflows use",
+    "search": "Words that all have to occur",
+    "status": "Only these",
+    "summary": "What you found",
+    "system_prompt": "The whole new prompt",
+    "target_id": "As in get_improvement_targets",
+    "task_description": "What the workflow should do, with what it gets and gives",
+    "task_name": "A short name",
+    "text": "The lesson's new words",
+    "topic": "overview, or one that it lists",
+    "type": "The whole definition, or the schema of its input or output",
+    "wait_seconds": "Wait up to this long for something new",
+    "whole": "Every node at once, however long",
+    "without_model": "Only a workflow that runs without a model",
+    "workflow": "The definition, a JSON object",
+    "workflow_id": "Only of this workflow",
+    "workflow_input": "What the workflow gets; it has to fit its input schema",
+    "propose_recommendation.workflow_id": "The workflow with the node",
+    "get_workflow_analytics.workflow_id": "The workflow",
+    "resume_execution.file": "A changed version of the workflow to go on with",
+    "save_workflow.file": "A relative path ending in .json",
+    "get_node_execution.path": "Only this part of the data, e.g. input.items[0]",
+}
 
 #: Most characters of JSON a tool returns unless asked for more: an answer is part of an agent's
 #: context. What is cut off can be fetched, and the answer says how
@@ -374,6 +430,32 @@ def _similar(name: str, known: Iterable[str]) -> str:
     return f"; did you mean: {', '.join(choices)}" if choices else ""
 
 
+def _guide_text(topic: str) -> str:
+    """A topic of the guide as a resource: its text, then its schema or example."""
+    found = guide(topic)
+    more = found.get("schema") or found.get("example")
+    text = str(found["text"])
+    return f"{text}\n\n```json\n{json.dumps(more, indent=2)}\n```\n" if more else text
+
+
+#: What a client learns when it connects
+INSTRUCTIONS = """Runs and builds workflows: steps done by models, tools and people.
+
+Run one: get_workflows, get_workflow_definition (type "input" gives the input's schema and an
+example), execute_workflow, then get_execution_events with wait_seconds until it is finished, and
+get_execution_status for the output. Try it with dry_run first: it needs no model, asks nobody and
+changes nothing, and its output is a placeholder.
+
+A run whose status is suspended waits for a person. Tell them what it asks (escalations in
+get_execution_status) and where to answer. Only people answer, and only people decide on proposed
+lessons and recommendations.
+
+Write one: get_workflow_guide, get_available_tools, get_available_models; validate_workflow,
+dry_run_workflow, save_workflow. Or have it built from a description: build_workflow.
+
+If a run failed: get_execution_status, then get_node_execution of the failed node."""
+
+
 def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer:
     """An MCP server whose tools call ``client``; the caller closes the client. ``studio``: the
     address of a Studio on the same runs, where people answer.
@@ -394,6 +476,10 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         def add(function: F) -> F:
             added = _StrictTool.from_function(function, title=title, annotations=annotations)
             added.parameters["additionalProperties"] = False
+            for name, parameter in added.parameters.get("properties", {}).items():
+                parameter["description"] = (
+                    PARAMETERS.get(f"{added.name}.{name}") or PARAMETERS[name]
+                )
             tools.append(added)
             return function
 
@@ -468,7 +554,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
             }
         if type == "output":
             return {"file": file, **_limited("schema", detail["output_schema"], path)}
-        keys = ("file", "prebuilt", "revision", "valid", "errors")
+        keys = ("file", "prebuilt", "revision", "content_version", "valid", "errors")
         about = {key: detail[key] for key in keys}
         definition = _limited("definition", detail["definition"], path)
         whole = not path and not definition["definition_truncated"]
@@ -489,14 +575,72 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         return {**found, "warnings": detail["run"]["warnings"]}
 
     @tool("Save a workflow", ADDS)
-    async def save_workflow(file: str, workflow: Dict[str, Any]) -> Dict[str, Any]:
+    async def save_workflow(
+        file: str, workflow: Dict[str, Any], replaces: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Store a valid workflow definition as ``file`` (a relative path ending in .json).
 
-        Files are never overwritten; with the store, saving an existing file adds
-        a revision. Prebuilt workflows are read-only.
+        An existing one is only replaced if you say which version of it your change is
+        based on, and nobody changed it since. Prebuilt workflows are read-only.
         """
-        saved = await call(client.save_workflow, file, workflow)
-        return {key: saved.get(key) for key in ("file", "revision", "valid", "errors")}
+        if replaces is None:
+            listed = (await call(client.list_workflows))["workflows"]
+            if any(w["file"] == file for w in listed):
+                raise ToolError(
+                    f"'{file}' exists. To replace it, pass the content_version that "
+                    "get_workflow_definition gives as replaces; else choose another name"
+                )
+        saved = await call(client.save_workflow, file, workflow, replaces, RESPONDER)
+        return {key: saved.get(key) for key in ("file", "content_version", "revision", "valid")}
+
+    @tool("Dry-run a definition", ADDS)
+    async def dry_run_workflow(
+        workflow: Dict[str, Any], workflow_input: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Try a definition without saving it: a dry run, which needs no model, asks nobody
+        and calls only tools that are safe to try. Returns its ``run_id`` at once; follow it
+        as any run. Its answers are placeholders: it shows whether the steps fit together.
+        """
+        return await call(client.start_draft_run, workflow, workflow_input, RESPONDER)
+
+    @tool("Read the workflow guide", READS)
+    async def get_workflow_guide(topic: str = "overview") -> Dict[str, Any]:
+        """How to write a workflow definition: start with the ``overview``, which lists the
+        other topics (one per node type, how data flows, ...), each with its JSON schema.
+        """
+        try:
+            return guide(topic)
+        except KeyError:
+            raise ToolError(
+                f"No topic '{topic}'; there are: overview, {', '.join(TOPICS)}"
+            ) from None
+
+    @tool("List available tools", READS)
+    async def get_available_tools(
+        search: Optional[str] = None, offset: Annotated[int, Field(ge=0)] = 0
+    ) -> Dict[str, Any]:
+        """The tools that a workflow's task and tool nodes may call, with the
+        ``input_schema`` of their arguments. ``side_effects``: each call asks a person.
+        """
+        listed = await call(client.list_tools)
+        if listed["error"]:
+            raise ToolError(f"The tools can't be listed: {listed['error']}")
+        words = (search or "").lower().split()
+        found = [
+            tool
+            for tool in listed["tools"]
+            if all(word in f"{tool['tool_id']} {tool['description']}".lower() for word in words)
+        ]
+        return _page("tools", found, offset)
+
+    @tool("List available models", READS)
+    async def get_available_models(offset: Annotated[int, Field(ge=0)] = 0) -> Dict[str, Any]:
+        """The models a task node may name (``selected_model``). ``default_model``: the one
+        for nodes that name none.
+        """
+        listed = await call(client.list_models)
+        about = {key: listed.get(key) for key in ("default_model", "discovery_error")}
+        return {**about, **_page("models", listed["models"], offset)}
 
     @tool("Build a workflow", ADDS_OUTSIDE)
     async def build_workflow(
@@ -505,6 +649,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         clarifications: Optional[List[Dict[str, str]]] = None,
         dry_run: bool = False,
         without_model: bool = False,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start building a workflow for a task with the prebuilt workflow builder.
 
@@ -515,11 +660,16 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         ``succeeded``; save it with save_workflow.
         """
         task = given_task(task_name, task_description, clarifications or [])
-        return await call(client.start_build, task, dry_run, without_model)
+        return await call(
+            client.start_build, task, dry_run, without_model, idempotency_key, RESPONDER
+        )
 
     @tool("Run a workflow", ACTS)
     async def execute_workflow(
-        file: str, workflow_input: Dict[str, Any], dry_run: bool = False
+        file: str,
+        workflow_input: Dict[str, Any],
+        dry_run: bool = False,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start a run of a workflow; returns its ``run_id`` at once.
 
@@ -527,7 +677,9 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         (get_workflow_definition with ``type="input"``). Follow the run with
         get_execution_status.
         """
-        return await known_file(client.start_run, file, workflow_input, dry_run)
+        return await known_file(
+            client.start_run, file, workflow_input, dry_run, idempotency_key, RESPONDER
+        )
 
     @tool("Get a run's status", READS)
     async def get_execution_status(
@@ -619,6 +771,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         file: Optional[str] = None,
         preview: bool = False,
         from_node: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Resume a failed, cancelled or abandoned run where it ended, as a new run;
         returns the new ``run_id`` at once.
@@ -630,8 +783,9 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
         everything after it. ``preview``: start nothing, return each node's ``action``
         (reuse, continue or run) and the ``files`` and ``from_nodes`` to choose from.
         """
-        resume = client.resume_plan if preview else client.resume_run
-        return await call(resume, run_id, file, from_node)
+        if preview:
+            return await call(client.resume_plan, run_id, file, from_node)
+        return await call(client.resume_run, run_id, file, from_node, idempotency_key)
 
     @tool("Cancel a run", ACTS_HERE)
     async def cancel_execution(run_id: str) -> Dict[str, Any]:
@@ -847,4 +1001,22 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
 
     # MCPServer configures the root logger, unless it has handlers (as in the Studio); at INFO
     # it would log every engine event
-    return MCPServer("agent-framework", log_level="WARNING", tools=tools)
+    server = MCPServer(
+        "agent-framework",
+        title="Agent Framework",
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        log_level="WARNING",
+        tools=tools,
+    )
+    for topic, about in {"overview": "how to write a workflow", **guide()["topics"]}.items():
+        server.add_resource(
+            FunctionResource.from_function(
+                partial(_guide_text, topic),
+                f"workflow-guide://{topic}",
+                name=f"workflow-guide-{topic}",
+                title=f"Workflow guide: {about}",
+                mime_type="text/markdown",
+            )
+        )
+    return server

@@ -63,19 +63,11 @@ async def start_run(request: Request, ctx: Ctx) -> RunAccepted:
         'or {"definition": {...}, "input": {...}, "dry_run": true}'
     )
     start = await request_model(request, StartRunRequest, refused)
-    if start.file is not None and start.definition is None:
-        run_id = await run_in_threadpool(
-            runs_uc.start_run, ctx, start.file, start.input, start.dry_run
-        )
-    elif start.definition is not None and start.file is None:
-        if not start.dry_run:
-            raise BadRequest("An unsaved definition runs only as a dry run: save it to run it")
-        run_id = await run_in_threadpool(
-            runs_uc.start_draft_run, ctx, start.definition, start.input
-        )
-    else:
+    if (start.file is None) == (start.definition is None):
         raise refused
-    return RunAccepted(run_id=run_id)
+    if start.definition is not None and not start.dry_run:
+        raise BadRequest("An unsaved definition runs only as a dry run: save it to run it")
+    return await run_in_threadpool(runs_uc.start_requested, ctx, start)
 
 
 @router.post(
@@ -88,10 +80,7 @@ async def start_build(request: Request, ctx: Ctx) -> RunAccepted:
         StartBuildRequest,
         BadRequest('Send {"task": {<task clarifier output>}, "dry_run": false}'),
     )
-    run_id = await run_in_threadpool(
-        runs_uc.start_build, ctx, build.task, build.dry_run, None, build.without_model
-    )
-    return RunAccepted(run_id=run_id)
+    return await run_in_threadpool(runs_uc.build_requested, ctx, build)
 
 
 @router.post("/bpmn", **returns(BpmnContent), openapi_extra=body(ReadBpmnRequest))
@@ -153,7 +142,7 @@ async def resume_run(run_id: str, request: Request, ctx: Ctx) -> RunResumed:
     """Resume a failed, cancelled or abandoned run from its last finished nodes, or an
     earlier one, as a new run."""
     resume = await request_model(request, ResumeRequest)
-    return await run_in_threadpool(runs_uc.resume_run, ctx, run_id, resume.file, resume.from_node)
+    return await run_in_threadpool(runs_uc.resume_requested, ctx, run_id, resume)
 
 
 @router.post(

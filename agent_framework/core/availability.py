@@ -96,9 +96,12 @@ def available_models(
     return models
 
 
-def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> List[Dict[str, Any]]:
+def available_tools(
+    mcp_servers: Optional[Mapping[str, MCPServerConfig]], schemas: bool = False
+) -> List[Dict[str, Any]]:
     """Every tool of the MCP servers, as tool selector candidates (none without servers);
     not those of servers configured with ``builder: false``, nor what is switched off.
+    ``schemas``: with the ``input_schema`` of each, for whoever writes a tool node.
 
     Raises:
         WorkflowError: If a server cannot be reached or there are more than MAX_TOOLS
@@ -124,6 +127,7 @@ def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> Lis
                             ),
                             "output_fields": field_types(spec.output_schema),
                             "side_effects": spec.side_effects,
+                            **({"input_schema": spec.input_schema} if schemas else {}),
                         }
                     )
     except (MCPConfigError, ToolConnectionError) as e:
