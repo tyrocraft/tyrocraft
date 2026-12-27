@@ -4,6 +4,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+## 0.1.0 (2026-12-27)
+
 ### Changed: may need action
 
 - **The project is called `tyrocraft`** (before: `agent-framework`): the package, `import tyrocraft`, the command, the environment variables `TYROCRAFT_…` and the MCP server. Old names don't work any more. To move over:

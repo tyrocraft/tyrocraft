@@ -58,25 +58,25 @@ pip install uv
 ### Install Tyrocraft
 
 ```bash
-# Clone the repository
-git clone https://github.com/mn567250/tyrocraft.git
-cd tyrocraft
-
-# Create virtual environment and install dependencies
 uv venv
 source .venv/bin/activate
-
-# Install the package in development mode
-uv pip install -e .
-
-# Or install with development dependencies
-uv pip install -e ".[dev]"
-
-# Optional: REST APIs with an OpenAPI spec as MCP servers
-uv pip install -e ".[openapi]"
+uv pip install tyrocraft
 
 # Optional: the Workflow Studio web view of workflows and their runs
-uv pip install -e ".[studio]"
+uv pip install "tyrocraft[studio]"
+
+# Optional: REST APIs with an OpenAPI spec as MCP servers
+uv pip install "tyrocraft[openapi]"
+```
+
+To run the examples or work on Tyrocraft itself, install from a clone:
+
+```bash
+git clone https://github.com/mn567250/tyrocraft.git
+cd tyrocraft
+uv venv
+source .venv/bin/activate
+uv pip install -e ".[dev]"
 ```
 
 Dependencies and extras are declared in [`pyproject.toml`](./pyproject.toml).
