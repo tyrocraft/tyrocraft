@@ -280,8 +280,8 @@ def _new_limit(
     """The furthest limit that the cases speak for:
 
     - Of ``min_cases`` or more between the old and the new one, people approved ``equal_share``.
-    - So they did in each stretch of ``min_cases`` on the way: many approvals don't hide a
-      cluster of rejections.
+    - So they did in the last ``min_cases`` up to each value on the way: many approvals don't
+      hide a cluster of rejections.
     - Half of ``min_cases`` are in the outer half of the range: a single approval far away
       doesn't stretch it.
     - The random checks of an earlier limit don't speak against it.
