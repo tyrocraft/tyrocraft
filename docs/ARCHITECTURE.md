@@ -102,6 +102,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `records.py`: The store's records as Pydantic models (ADR 0001, decision 5).
   - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
   - `resume.py`: What a run that resumes another one reuses, also with a changed workflow (#355).
+  - `run.py`: Run: one run of a workflow, from its start to its result.
   - `run_checkpoints.py`: RunCheckpoints: what one run restores from its checkpoints and saves to them.
   - `schema_comparator.py`: SchemaComparator: fields an input and an output schema share, and those to derive.
   - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
@@ -132,16 +133,17 @@ flowchart TB
     user([Caller]) -->|"execute(definition, input)"| engine[WorkflowEngine]
 
     subgraph setup [Per execution]
-        validator[WorkflowValidator]
+        run[Run]
         depgraph[DependencyGraph]
         router[DataRouter]
         executor[NodeExecutor]
     end
 
-    engine --> validator
-    engine --> depgraph
-    engine --> router
-    engine --> executor
+    engine --> validator[WorkflowValidator]
+    engine --> run
+    run --> depgraph
+    run --> router
+    run --> executor
 
     validator --> schemaLoader[SchemaLoader]
     executor --> resolver[SchemaResolver]
@@ -151,12 +153,12 @@ flowchart TB
     executor --> aggregator[ResultAggregator]
     executor --> registry[(ModelRegistry<br/>NoSQLEngine)]
     executor --> agent[AgentComponent]
-    engine -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
+    run -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
     executor -.-> status
     engine -.->|"optional"| memory[(NodeMemory<br/>NoSQLEngine)]
     executor -.->|"lessons"| memory
     agent --> llm[[OpenAI-compatible LLM]]
-    engine -.->|"optional, per run"| mcp[MCPToolManager]
+    run -.->|"optional"| mcp[MCPToolManager]
     executor -.->|"NodeToolbox"| agent
     agent -.->|"tool calls"| mcp
     mcp -.-> servers[[MCP servers<br/>stdio / HTTP]]
@@ -167,7 +169,8 @@ flowchart TB
 
 | Class | Responsibility |
 |-------|----------------|
-| `WorkflowEngine` | Entry point. Validates, builds the graph, schedules top-level nodes for the chosen strategy, enforces the timeout, collects results and builds the workflow output. |
+| `WorkflowEngine` | Entry point. Holds the configuration, which no run changes, validates workflows and starts a `Run` for each execution. |
+| `Run` | One execution and all its state. Builds the graph, schedules top-level nodes for the chosen strategy, enforces the timeout, collects results and builds the workflow output. Its `RunCheckpoints` restore and save what finished. |
 | `WorkflowValidator` | JSON Schema validation of the definition plus reference, cycle, data-flow, node-config, aggregation and switch checks. |
 | `DependencyGraph` | Nodes and dependencies: execution order, ready nodes, parallel groups, output nodes, critical path. |
 | `DataRouter` | Stores node outputs, resolves `input_mapping` (`workflow_input...`, `node_id.output...`, loop items), resolves `${...}` templates and injects model recommender parameters. |
@@ -178,7 +181,7 @@ flowchart TB
 | `MCPToolManager` / `NodeToolbox` | The run's MCP server connections (opened lazily, closed when the run ends, on a background event loop); a task node's allowlisted tools, call budget and approval of side-effecting tools. |
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
-| `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `tyrocraft.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
+| `WorkflowStatusLogger` | Optional. Records each run (`Run`), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `tyrocraft.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |
 | `NodeMemory` | Optional agent memory. The executor records lessons from each task node's LLM run (the rules of the output schema that outputs broke) per `workflow_id` and node, and appends the most relevant ones to the node's next system prompt. |
 
 ## Studio UI
@@ -201,31 +204,34 @@ sequenceDiagram
     autonumber
     participant C as Caller
     participant E as WorkflowEngine
+    participant U as Run
     participant V as WorkflowValidator
     participant G as DependencyGraph
     participant X as NodeExecutor
     participant R as DataRouter
 
     C->>E: execute(definition, input)
-    E->>V: validate(definition)
-    V-->>E: valid / errors
-    E->>G: build graph
-    E->>R: create with workflow input
+    E->>U: create, execute(input)
+    U->>V: validate(definition)
+    V-->>U: valid / errors
+    U->>G: build graph
+    U->>R: create with workflow input
     loop each top-level node, per strategy
-        E->>X: execute_node(node)
-        X-->>E: NodeExecutionResult
+        U->>X: execute_node(node)
+        X-->>U: NodeExecutionResult
         alt success
-            E->>R: store_output(node_id, output)
+            U->>R: store_output(node_id, output)
         else failure and (not can_fail_gracefully or critical_for_success)
-            E->>E: stop scheduling new nodes
+            U->>U: stop scheduling new nodes
         end
-        E->>E: check timeout
+        U->>U: check timeout
     end
-    E->>R: build workflow output
+    U->>R: build workflow output
+    U-->>E: WorkflowExecutionResult
     E-->>C: WorkflowExecutionResult
 ```
 
-Container nodes (group, loop, conditional, switch) run their child nodes through callbacks into the engine, so children are never scheduled as top-level nodes and only the selected branch of a conditional or switch runs.
+Container nodes (group, loop, conditional, switch) run their child nodes through callbacks into the `Run`, so children are never scheduled as top-level nodes and only the selected branch of a conditional or switch runs.
 
 ## Executing a task node
 

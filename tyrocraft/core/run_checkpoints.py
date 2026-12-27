@@ -125,7 +125,7 @@ class RunCheckpoints:
     async def set_attempt_aside(self, node: Dict[str, Any]) -> None:
         """Before a container is retried: it runs its children again, so what its failed
         attempt checkpointed is no longer the run's state (a parallel group keeps the
-        members that finished, see ``WorkflowEngine._run_parallel_group``)."""
+        members that finished, see ``Run._run_parallel_group``)."""
         children = get_child_node_ids(node)
         if self._store is None or not children:
             return

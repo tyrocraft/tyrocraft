@@ -75,9 +75,9 @@ commit: run it again after every push that changes code.
 **A second look at risky changes.** A PR that touches one of these gets a review by a fresh session
 or agent that didn't write it, for correctness and security. Post its findings on the PR and deal
 with them before the merge:
-`core/workflow_engine.py`, `core/node_executor.py`, `core/nosql_engine.py`, `core/mcp_tools.py`,
-`core/resume.py`, `mcp_server.py`, `runtime/`, `application/settings.py`, `interfaces/api/`,
-`interfaces/guard.py`, `studio/mcp.py`.
+`core/workflow_engine.py`, `core/run.py`, `core/run_checkpoints.py`, `core/node_executor.py`,
+`core/nosql_engine.py`, `core/mcp_tools.py`, `core/resume.py`, `mcp_server.py`, `runtime/`,
+`application/settings.py`, `interfaces/api/`, `interfaces/guard.py`, `studio/mcp.py`.
 
 Fixes of findings are new code: those of serious findings get another look, since later reviews
 found new defects in the fixes of earlier ones.
