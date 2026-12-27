@@ -21,10 +21,22 @@ nor do the human nodes that :func:`~tyrocraft.core.decision_limits.takes_part` l
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from typing import Any, Collection, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from .agent_memory import OTHER_REASON, REASON_FIELDS, given_reasons
-from .auto_reject import declared_names, entry_errors, is_empty, matching_entry, rejects
+from .auto_reject import entry_errors, is_empty, matching_entry, rejects
 from .decision_limits import (
     DEFAULT_CHECK_SHARE,
     MIN_WRONG_CHECKS,
@@ -36,6 +48,7 @@ from .decision_limits import (
     takes_part,
     too_many_wrong,
 )
+from .mapping_fields import source_schemas
 from .nosql_engine import NoSQLEngine
 
 logger = logging.getLogger(__name__)
@@ -47,6 +60,8 @@ DEFAULT_REASONS = ("Information is missing", "Information is wrong", "Not allowe
 #: The keywords of a schema that offers choices
 _CHOICES = {"enum", "const", "x-available"}
 _MAX_REASON_LENGTH = 100
+#: How many fields that explain a reason as well are named
+_MAX_FIELDS = 3
 _EPSILON = 1e-9
 
 Record = Dict[str, Any]
@@ -92,15 +107,40 @@ def reason_findings(
             to a person
     """
     found: List[Record] = []
-    names = declared_names(definition)
+    names = _declared(definition)
+    schemas, _ = source_schemas(definition, _InlineSchemas)
     for node in definition.get("nodes", []):
         if node.get("node_type") != "human":
             continue
         try:
+            config = node["human_config"]
+            entries = config.get("auto_reject") if config.get("suggest_changes", True) else None
+            if not entries and not takes_part(node):
+                continue
+            records = decisions_at(store, definition.get("workflow_id"), node, last, since)
+            wrong = _wrong_checks(records, equal_share)
+            found += [
+                _ask_again(node, entry["if_empty"], *wrong[entry["if_empty"]], equal_share)
+                for entry in entries or []
+                if entry["if_empty"] in wrong
+            ]
             if takes_part(node):
-                records = decisions_at(store, definition.get("workflow_id"), node, last, since)
+                # What the node rejects itself needs no other check
+                own = {entry["if_empty"] for entry in config.get("auto_reject") or []}
+                asked = [
+                    r
+                    for r in records
+                    if r.get("checked_field") not in own
+                    and not matching_entry(node, r.get("context"), schemas)
+                ]
                 found += _findings(
-                    node, records, names, max(1, min_cases), reason_share, equal_share, check_share
+                    node,
+                    asked,
+                    _Fields(node, names, schemas, wrong.keys()),
+                    max(1, min_cases),
+                    reason_share,
+                    equal_share,
+                    check_share,
                 )
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(
@@ -113,31 +153,12 @@ def reason_findings(
 def _findings(
     node: Record,
     records: List[Record],
-    names: Set[str],
+    fields: "_Fields",
     min_cases: int,
     reason_share: float,
     equal_share: float,
     check_share: float,
 ) -> List[Record]:
-    checks: Dict[str, List[Record]] = defaultdict(list)
-    for record in records:
-        if record.get("checked_field"):
-            checks[record["checked_field"]].append(record)
-    wrong = {
-        field: exceptions
-        for field, checked in checks.items()
-        if (exceptions := [r for r in checked if not rejects(r["resolution"])])
-        and too_many_wrong(len(exceptions), len(checked), equal_share)
-    }
-    config = node["human_config"]
-    found = [
-        _ask_again(node, field, exceptions, checks[field], equal_share)
-        for field, exceptions in wrong.items()
-        if any(entry["if_empty"] == field for entry in config.get("auto_reject") or [])
-    ]
-    # What the node rejects itself needs no other check
-    records = [r for r in records if not matching_entry(config, r.get("context"))]
-
     def enough(cases: Sequence[Record]) -> bool:
         return len(cases) >= min_cases and len(cases) >= reason_share * len(records) - _EPSILON
 
@@ -152,7 +173,7 @@ def _findings(
         ]
         if reasons := given_reasons(response, ignored=prefilled):
             by_reason[_same(reasons[0])].append((reasons[0], record))
-    reasons_found = []
+    found = []
     named = []
     for key, cases in sorted(by_reason.items(), key=lambda item: -len(item[1])):
         same = [record for _, record in cases]
@@ -160,20 +181,18 @@ def _findings(
             named.append(_short(cases[0][0]))  # as it was written last
             finding = _reason(node, key, named[-1], same, records)
             entry = None
-            if empty := _empty_field(same, records, names, wrong.keys(), min_cases, equal_share):
-                _name_field(finding, *empty)
-                field, among, others = empty
-                needed = equal_share * (among + others)
-                entry = _entry(node, key, field, same, needed, names, check_share)
+            if empty := fields.empty(same, records, min_cases, equal_share):
+                _name_field(finding, empty)
+                if not empty.others:
+                    entry = _entry(node, key, empty, equal_share, check_share)
             if entry:
                 _offer_entry(finding, node, entry)
             else:
                 finding["detail"] += " Check this in a step before it, so that people needn't."
-            reasons_found.append(finding)
+            found.append(finding)
     needs = f"{min_cases} rejections for the same reason, and {percent(reason_share)} of"
-    for finding in reasons_found:
+    for finding in found:
         finding["evidence"]["needs"] = f"{needs} all decisions at the step"
-    found += reasons_found
     if enough(rejected) and (offer := _offer_list(node, rejected, records, named)):
         offer["evidence"]["needs"] = (
             f"{min_cases} rejections, and {percent(reason_share)} of all decisions at the step"
@@ -207,29 +226,31 @@ def _reason(
     }
 
 
-def _name_field(finding: Record, field: str, among: int, others: int) -> None:
-    """Add the empty field to a reason: ``among`` its cases, and the ``others``."""
+def _name_field(finding: Record, empty: "_Empty") -> None:
+    """Add the empty field to a reason."""
     evidence = finding["evidence"]
     cases, rest = evidence["cases"], evidence["decisions"] - evidence["cases"]
-    evidence["empty_field"] = field
+    among = len(empty.cases)
+    evidence["empty_field"] = empty.field
     finding["detail"] += (
-        f" In {'all' if among == cases else among} of them the field {field} was empty, "
-        f"and in {others or 'none'} of the other {rest}."
+        f" In {'all' if among == cases else among} of them the field {empty.field} was empty, "
+        f"and in {empty.exceptions or 'none'} of the other {rest}."
     )
+    if empty.others:
+        more = len(empty.others) - _MAX_FIELDS
+        others = ", ".join(empty.others[:_MAX_FIELDS]) + (f" and {more} more" if more > 0 else "")
+        finding["detail"] += (
+            f" The same goes for {others}: only a person can tell which one the reason is about."
+        )
 
 
 def _entry(
-    node: Record,
-    key: str,
-    field: str,
-    cases: List[Record],
-    needed: float,
-    names: Set[str],
-    check_share: float,
+    node: Record, key: str, empty: "_Empty", equal_share: float, check_share: float
 ) -> Optional[Record]:
     """The ``auto_reject`` entry that answers as people did in the cases with the empty field:
-    if ``needed`` of them have the same action, and it can be taken without asking."""
-    cases = [record for record in cases if is_empty(record["context"], field)]
+    if enough of them have the same action, and it can be taken without asking."""
+    cases = empty.cases
+    needed = equal_share * (len(cases) + empty.exceptions)
     counted = Counter(record["resolution"]["action"] for record in cases)
     action, count = counted.most_common(1)[0]
     if count < needed - _EPSILON:
@@ -243,13 +264,12 @@ def _entry(
             if _same(text) == key:
                 break
     entry = {
-        "if_empty": field,
+        "if_empty": empty.field,
         "action": action,
         "response": response,
         "check_share": check_share,
     }
-    actions, inputs = node["human_config"]["actions"], set(node.get("input_mapping") or {})
-    if len(key) > _MAX_REASON_LENGTH or entry_errors(entry, actions, inputs, names):
+    if len(key) > _MAX_REASON_LENGTH or entry_errors(node, entry):
         return None
     return entry
 
@@ -258,12 +278,32 @@ def _offer_entry(finding: Record, node: Record, entry: Record) -> None:
     """Offer to let the node reject the cases of a reason itself."""
     node_id, share = node["node_id"], entry["check_share"]
     finding["detail"] += (
-        f" The step can reject such cases itself, with this reason. Then nobody is asked about "
-        f"them, but for {percent(share)} of them, picked at random, to check that it is right."
+        " The step can reject such cases itself, with this reason. Then nobody is asked about them"
+    ) + (
+        f", but for {percent(share)}, picked at random, to check that it is right."
+        if share
+        else "."
     )
     finding["action"] = {
         "label": "Reject them without asking",
         "changes": [{"node_id": node_id, "path": "human_config.auto_reject", "add": entry}],
+    }
+
+
+def _wrong_checks(
+    records: List[Record], equal_share: float
+) -> Dict[str, Tuple[List[Record], List[Record]]]:
+    """The random checks of rejections without asking that people often didn't reject, by the
+    empty field: those, and all."""
+    checks: Dict[str, List[Record]] = defaultdict(list)
+    for record in records:
+        if record.get("checked_field"):
+            checks[record["checked_field"]].append(record)
+    wrong = {f: [r for r in done if not rejects(r["resolution"])] for f, done in checks.items()}
+    return {
+        field: (exceptions, checks[field])
+        for field, exceptions in wrong.items()
+        if too_many_wrong(len(exceptions), len(checks[field]), equal_share)
     }
 
 
@@ -376,44 +416,100 @@ def _evidence(node: Record, cases: List[Record], records: List[Record]) -> Recor
     }
 
 
-def _empty_field(
-    cases: List[Record],
-    records: List[Record],
-    names: Set[str],
-    refuted: Collection[str],
-    min_cases: int,
-    equal_share: float,
-) -> Optional[Tuple[str, int, int]]:
-    """The field whose emptiness says best that people reject for the reason: how many of the
-    cases, and how many other decisions, had it empty. None if none says so clearly: it must
-    be empty in ``min_cases`` of them, and filled in in as many others. Not one that random
-    checks ``refuted``."""
-    records = [record for record in records if isinstance(record.get("context"), dict)]
-    chosen = {record["escalation_id"] for record in cases}
-    rest = sum(record["escalation_id"] not in chosen for record in records)
-    fields = {field for record in records for field in _fields(record["context"], names)}
-    best = None
-    for field in sorted(fields.difference(refuted)):
-        empty = [r["escalation_id"] in chosen for r in records if is_empty(r["context"], field)]
-        among = sum(empty)
-        others = len(empty) - among
-        if (
-            among >= min_cases
-            and among >= equal_share * len(empty) - _EPSILON
-            and rest - others >= max(min_cases, equal_share * rest - _EPSILON)
-            and (best is None or among > best[1])
-        ):
-            best = (field, among, others)
-    return best
+class _InlineSchemas:
+    """Resolves the schemas that a definition has itself."""
+
+    @staticmethod
+    def resolve_schema(source: Any, node_id: str) -> Any:
+        if source.get("source_type") != "inline":
+            raise ValueError(f"The schema of {node_id} is in a file")
+        return source["inline"]
 
 
-def _fields(value: Any, names: Set[str], path: str = "") -> Iterator[str]:
+class _Empty(NamedTuple):
+    """A field whose emptiness goes with a reason."""
+
+    field: str
+    #: The rejections for the reason in which it was empty
+    cases: List[Record]
+    #: How many other decisions had it empty
+    exceptions: int
+    #: Other fields that explain the reason too, not inside this one or around it
+    others: List[str]
+
+
+class _Fields(NamedTuple):
+    """The fields that people were shown at a node."""
+
+    node: Record
+    #: The names that may be shown: a key of the data may be a person's name
+    names: Set[str]
+    schemas: Dict[str, Any]
+    #: The fields whose emptiness is known not to mean a rejection, by random checks
+    refuted: Collection[str]
+
+    def empty(
+        self, cases: List[Record], records: List[Record], min_cases: int, equal_share: float
+    ) -> Optional[_Empty]:
+        """The field whose emptiness says best that people reject for the reason. None if none
+        says so clearly: it must be empty in ``min_cases`` of the ``cases``, and filled in in as
+        many other ``records``."""
+        chosen = {record["escalation_id"] for record in cases}
+        versions: Dict[str, Set[Any]] = defaultdict(set)  # those that have the field
+        for record in records:
+            for field in _paths(record.get("context"), self.names):
+                versions[field].add(record.get("version"))
+        found = []
+        for field in sorted(versions):
+            if any(_related(field, refuted) for refuted in self.refuted):
+                continue
+            # An earlier version without the field says nothing about it
+            comparable = [r for r in records if r.get("version") in versions[field]]
+            blank = [
+                r for r in comparable if is_empty(r.get("context"), field, self.node, self.schemas)
+            ]
+            among = [r for r in blank if r["escalation_id"] in chosen]
+            rest = sum(r["escalation_id"] not in chosen for r in comparable)
+            others = len(blank) - len(among)
+            if (
+                len(among) >= min_cases
+                and len(among) >= equal_share * len(blank) - _EPSILON
+                and rest - others >= max(min_cases, equal_share * rest - _EPSILON)
+            ):
+                found.append(_Empty(field, among, others, []))
+        if not found:
+            return None
+        best = max(found, key=lambda empty: (len(empty.cases), -empty.field.count(".")))
+        return best._replace(others=[e.field for e in found if not _related(e.field, best.field)])
+
+
+def _related(field: str, other: str) -> bool:
+    """Whether one of the fields is the other, or inside it."""
+    return f"{field}.".startswith(f"{other}.") or f"{other}.".startswith(f"{field}.")
+
+
+def _declared(value: Any) -> Set[str]:
+    """The names of fields that the workflow itself has: inputs of nodes and properties of
+    inline schemas."""
+    names: Set[str] = set()
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key in ("properties", "input_mapping") and isinstance(inner, dict):
+                names |= set(inner)
+            names |= _declared(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            names |= _declared(inner)
+    return names
+
+
+def _paths(value: Any, names: Set[str], path: str = "") -> Iterator[str]:
     """The fields of an object with these names, also inside others (``request.receipt``)."""
     if not isinstance(value, dict):
         return
     for name in names & value.keys():
         yield f"{path}{name}"
-        yield from _fields(value[name], names, f"{path}{name}.")
+        yield from _paths(value[name], names, f"{path}{name}.")
 
 
 def _short(reason: str) -> str:

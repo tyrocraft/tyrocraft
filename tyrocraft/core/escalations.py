@@ -601,9 +601,10 @@ class EscalationStore:
             )
         return Escalation.model_validate(_public({**escalation, **update}))
 
-    def is_kept(self, run_id: str, path: str, kind: str) -> bool:
-        """Whether :meth:`resume` would take over an escalation."""
-        query = {"run_id": run_id, PATH: path, "kind": kind, RESUMABLE: True}
+    def was_asked(self, run_id: str, path: str, kind: str) -> bool:
+        """Whether the node at this checkpoint path asked a person in this run before: before
+        the run was resumed, or in an earlier attempt of the nodes around it."""
+        query = {"run_id": run_id, PATH: path, "kind": kind}
         return self.store.find_one(self.escalations_collection, query) is not None
 
     def drop_resumable(self, run_id: str) -> int:

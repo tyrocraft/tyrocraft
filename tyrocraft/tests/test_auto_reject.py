@@ -125,6 +125,7 @@ class TestEngine:
         assert not people.run(_rejecting(reject=form)).success and people.asked == []
         wrong = {**ENTRY, "response": {"reason": "Not in the list"}}
         assert people.run(_rejecting(wrong, reject=form)).success
+        assert people.asked[0].checked_field is None  # not picked at random
 
     def test_a_check_of_a_limit_always_asks(self, people: People) -> None:
         definition = _rejecting()
@@ -154,6 +155,71 @@ class TestEngine:
         assert people.run(_rejecting(), run_id="r1").success
         assert [e.escalation_id for e in people.asked] == [lost.escalation_id]
 
+    @pytest.mark.parametrize("mapping", [{"optional": True}, {"default": ""}])
+    def test_a_step_that_failed_is_no_empty_field(self, people: People, mapping: Any) -> None:
+        def scan(_: Any, __: Any) -> Any:
+            raise RuntimeError("scanner offline")
+
+        people.engine.register_function("scan", scan)
+        definition = _rejecting({**ENTRY, "if_empty": "receipt"})
+        [ask] = definition["nodes"]
+        ask["dependencies"] = ["read"]
+        ask["input_mapping"] = {"receipt": {"from": "read.output.receipt", **mapping}}
+        schema = {"source_type": "inline", "inline": FORM}
+        read = {
+            "node_id": "read",
+            "node_type": "function",
+            "name": "Read",
+            "dependencies": [],
+            "input_mapping": {},
+            "function_config": {"function": "scan", "output_schema": schema},
+            "error_handling": {"strategy": "skip"},
+        }
+        definition["nodes"].insert(0, read)
+        assert people.run(definition).success
+        assert [e.checked_field for e in people.asked] == [None]
+
+    def test_a_retry_around_it_does_not_overrule_a_person(
+        self, people: People, monkeypatch: Any
+    ) -> None:
+        """First picked at random and approved, then a member after it fails."""
+        draws = iter([True, False])
+        monkeypatch.setattr(
+            "tyrocraft.core.nodes.human.in_control_group", lambda *_: next(draws, False)
+        )
+        calls = []
+
+        def flaky(_: Any, __: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("try again")
+            return {}
+
+        people.engine.register_function("flaky", flaky)
+        definition = _rejecting()
+        definition["nodes"] += [
+            {
+                "node_id": "flaky",
+                "node_type": "function",
+                "name": "Flaky",
+                "dependencies": [],
+                "input_mapping": {},
+                "function_config": {"function": "flaky"},
+                "error_handling": {"strategy": "fail"},
+            },
+            {
+                "node_id": "both",
+                "node_type": "group",
+                "name": "Both",
+                "dependencies": [],
+                "group_nodes": ["ask", "flaky"],
+                "group_execution": "sequential",
+                "error_handling": {"strategy": "retry", "max_retries": 1},
+            },
+        ]
+        assert people.run(definition).success and len(calls) == 2
+        assert [e.checked_field for e in reversed(people.asked)] == ["request.receipt", None]
+
     def test_not_in_a_dry_run(self) -> None:
         result = WorkflowEngine(llm_client=DryRunClient()).execute(_rejecting(), {"receipt": ""})
         assert result.success and result.output["action"] == "approve"
@@ -175,23 +241,74 @@ class TestEngine:
         assert people.run(_workflow()).success
 
 
+FORM = {
+    "type": "object",
+    "properties": {
+        "amount": {},
+        "receipt": {},
+        "details": {"type": "object", "properties": {"receipt": {}}},
+        "either": {"anyOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]},
+    },
+}
+
+
+def _node(**mapping: Any) -> Dict[str, Any]:
+    return {"node_id": "ask", "input_mapping": mapping}
+
+
+INPUT = _node(
+    request={"from": "workflow_input"},
+    receipt={"from": "$.workflow_input.receipt", "optional": True},
+    wrong={"from": "workflow_input.reciept", "optional": True},
+    fixed={"value": "No. ${workflow_input.receipt}"},
+)
+STEP = _node(
+    request={"from": "read.output", "optional": True},
+    receipt={"from": "read.output.receipt", "optional": True},
+    filled={"from": "read.output.receipt", "default": "-"},
+    blank={"from": "read.output.receipt", "default": ""},
+    unknown={"from": "other.output"},
+)
+
+
 @pytest.mark.parametrize(
-    "shown, field, empty",
+    "node, shown, field, empty",
     [
-        ({"a": 0}, "a", False),
-        ({"a": False}, "a", False),
-        ({"a": []}, "a", True),
-        ({"a": {}}, "a", True),
-        ({"a": None}, "a.b", True),
-        ({}, "a.b", True),
-        ({"a": {"b": "x"}}, "a.b", False),
-        ({"a": 5}, "a.b", False),  # not what was expected: ask
-        ({"a": [{"b": "x"}]}, "a.b", False),
-        ({"a": "text"}, "a.b", False),
+        # There, with or without content
+        *[(INPUT, {"request": {"amount": v}}, "request.amount", False) for v in (0, False, "x")],
+        *[
+            (INPUT, {"request": {"amount": v}}, "request.amount", True)
+            for v in (None, "", " \n", [], {})
+        ],
+        (STEP, {"unknown": {"a": ""}}, "unknown.a", True),
+        # Missing where the schema has it
+        (INPUT, {"request": {"amount": 1}}, "request.receipt", True),
+        (INPUT, {"request": {}}, "request.receipt", True),
+        (INPUT, {"request": {"amount": 1}}, "request.details.receipt", True),
+        (INPUT, {}, "receipt", True),
+        (STEP, {"request": {"amount": 1}}, "request.receipt", True),
+        # Missing, but maybe misspelled, elsewhere, or not always there
+        (INPUT, {"request": {"amount": 1}}, "request.recipt", False),
+        (INPUT, {}, "wrong", False),
+        (INPUT, {}, "fixed", False),
+        (INPUT, {}, "nothing", False),
+        (INPUT, {"request": {"either": {}}}, "request.either.a", False),
+        (STEP, {"unknown": {"b": 1}}, "unknown.a", False),
+        # Not what was expected
+        (INPUT, {"request": {"details": 5}}, "request.details.receipt", False),
+        (INPUT, {"request": {"details": [{"receipt": ""}]}}, "request.details.receipt", False),
+        (INPUT, None, "request.receipt", False),
+        # A step that was skipped leaves nothing
+        (STEP, {}, "receipt", False),
+        (STEP, {}, "request.receipt", False),
+        (STEP, {"request": {}}, "request.receipt", False),
+        (STEP, {"request": {}}, "request", False),
+        (STEP, {"blank": ""}, "blank", False),
+        (STEP, {"filled": ""}, "filled", True),
     ],
 )
-def test_empty(shown: Any, field: str, empty: bool) -> None:
-    assert is_empty(shown, field) is empty
+def test_empty(node: Any, shown: Any, field: str, empty: bool) -> None:
+    assert is_empty(shown, field, node, {"workflow_input": FORM, "read": FORM}) is empty
 
 
 class TestValidation:
@@ -201,7 +318,6 @@ class TestValidation:
     @pytest.mark.parametrize(
         "change, error",
         [
-            ({"if_empty": "request.recipt"}, "names ['recipt'], which no inline schema"),
             ({"if_empty": "receipt"}, "needs 'receipt' in the node's input_mapping"),
             ({"if_empty": ""}, "if_empty"),
             ({"action": "approve"}, "has to be a rejection"),
@@ -218,6 +334,23 @@ class TestValidation:
         definition = _workflow(APPROVE, REJECTS, later, auto_reject=[{**ENTRY, **change}])
         valid, errors = WorkflowValidator().validate(definition)
         assert not valid and error in "\n".join(errors)
+
+    @pytest.mark.parametrize(
+        "field, error",
+        [
+            ("request.recipt", "declares no field 'recipt' (did you mean 'receipt'?)"),
+            ("request.note", "declares no field 'note'"),  # only the form for rejecting has it
+            ("request.receipt", None),
+        ],
+    )
+    def test_a_field_elsewhere_or_misspelled(
+        self, people: People, field: str, error: Optional[str]
+    ) -> None:
+        """The run is refused, and if it isn't checked before, a person is asked."""
+        definition = _rejecting({**ENTRY, "if_empty": field})
+        problems = people.engine.preflight(definition, {"amount": 5})
+        assert (error in problems[0]) if error else problems == []
+        assert people.run(definition, None).success is bool(error)
 
     def test_the_share_is_required(self) -> None:
         entry = {k: v for k, v in ENTRY.items() if k != "check_share"}
@@ -271,7 +404,7 @@ class TestSuggestion:
         [found] = desk.suggested()
         assert found["action"]["label"] == "Reject them without asking"
         assert "The step can reject such cases itself" in found["detail"]
-        assert "but for 20% of them, picked at random" in found["detail"]
+        assert "but for 20%, picked at random" in found["detail"]
         assert "Check this in a step before it" not in found["detail"]
         changed = _applied(_workflow(), found)
         assert changed["nodes"][0]["human_config"]["auto_reject"] == [{**ENTRY, "check_share": 0.2}]
@@ -362,6 +495,59 @@ class TestSuggestion:
             changed = _applied(definition, found[0])
             assert changed["nodes"][0]["human_config"]["auto_reject"] == []
             assert WorkflowValidator().validate(changed) == (True, [])
+
+    def test_checks_of_a_node_that_approves_tool_calls(self, desk: Desk) -> None:
+        """Nothing is learned from its decisions, but a check that is wrong is found."""
+        self._check(desk, 2, "approve")
+        definition = _rejecting()
+        definition["nodes"][0]["human_config"]["actions"][0] = {**APPROVE, "approves": ["pay"]}
+        assert [r["id"] for r in desk.suggested(definition)] == ["reason:ask:ask:request.receipt"]
+        definition["nodes"][0]["human_config"]["suggest_changes"] = False
+        assert desk.suggested(definition) == []
+
+    @pytest.mark.parametrize("both", [True, False])
+    def test_two_fields_that_are_empty_together(self, both: bool) -> None:
+        desk = Desk()
+        desk.approve(20, shown={"receipt": "a.pdf", "comment": "x"})
+        desk.decide(12, MISSING, shown={"receipt": "", "comment": "" if both else "x"})
+        [found] = desk.suggested()
+        assert ("The same goes for request.receipt: only a person" in found["detail"]) is both
+        assert (found["action"] is None) is both
+
+    def test_a_field_that_an_earlier_version_did_not_have(self) -> None:
+        desk = Desk()
+        desk.decide(12, MISSING, shown={"amount": 9}, version="1.0.0")
+        desk.approve(20, version="1.1.0")
+        [found] = desk.suggested()
+        assert found["action"] is None and "empty_field" not in found["evidence"]
+        desk.decide(12, MISSING, shown={"amount": 9}, version="1.1.0")
+        assert desk.suggested()[0]["action"]
+
+    def test_a_refuted_field_does_not_come_back_as_a_part_of_it(self) -> None:
+        desk = Desk()
+        definition = _workflow()
+        properties = definition["workflow_input"]["schema"]["inline"]["properties"]
+        definition["workflow_input"]["schema"] = {
+            **ANY,
+            "inline": {
+                "type": "object",
+                "properties": {
+                    **properties,
+                    "receipt": {"type": "object", "properties": {"url": {}, "date": {}}},
+                },
+            },
+        }
+        desk.approve(20, shown={"receipt": {"url": "x", "date": "y"}})
+        desk.decide(38, MISSING, shown={"receipt": {}})
+        [found] = desk.suggested(definition)
+        assert found["action"]["changes"][0]["add"]["if_empty"] == "request.receipt"
+        self._check(desk, 2, "approve")
+        [found] = desk.suggested(definition)
+        assert found["action"] is None and "empty_field" not in found["evidence"]
+
+    def test_without_random_checks(self, desk: Desk) -> None:
+        [found] = desk.suggested(check_share=0)
+        assert found["detail"].endswith("Then nobody is asked about them.")
 
     def test_it_is_not_suggested_again_after_wrong_checks(self, desk: Desk) -> None:
         self._check(desk, 7, "reject")

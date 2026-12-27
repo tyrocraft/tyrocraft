@@ -3,18 +3,19 @@
 Each entry names a field that people are shown (``if_empty``), and the ``action`` and
 ``response`` taken if it is empty, because people always reject then. A random
 ``check_share`` of these cases still goes to a person, to notice when that is no longer
-right. In case of doubt a person is asked: about a field inside something that is no object,
-in the random check of a condition's limit, or if the answer doesn't match its schema.
+right.
+
+In case of doubt a person is asked. A field that is there and blank is empty, but a missing
+one only if the schema of its source has it there for sure: it may be misspelled, or have
+moved. Nor is it empty if a step before gave nothing at all, since that step may have failed.
 
 It never approves: the action has to be a rejection (:func:`rejects`), and not the first one.
 """
 
-import logging
-from typing import Any, Dict, List, Optional, Set, cast
+from typing import Any, Callable, Dict, List, Optional, cast
 
+from .mapping_fields import declares, read_by
 from .schema_validator import SchemaValidator
-
-logger = logging.getLogger(__name__)
 
 #: Who took the action, as ``timeout`` and ``dry-run``
 AUTO_REJECT = "auto-reject"
@@ -28,16 +29,30 @@ def rejects(choice: Record) -> bool:
     return choice.get("outcome") == "fail" or choice.get("action", choice.get("id")) == "reject"
 
 
-def is_empty(shown: Any, field: str) -> bool:
-    """Whether a field of what people are shown (``request.receipt``) is empty: missing, null,
-    blank, or without content. False if it is inside something that is no object."""
-    for name in field.split("."):
-        if _blank(shown):
-            return True
-        if not isinstance(shown, dict):
+def is_empty(shown: Any, field: str, node: Record, schemas: Dict[str, Any]) -> bool:
+    """Whether a field of what people are shown at the node (``request.receipt``) is empty for
+    sure: null, blank or without content; or missing, although ``schemas``
+    (:func:`~tyrocraft.core.mapping_fields.source_schemas`) have it there."""
+    if not isinstance(shown, dict):
+        return False
+    path = read_by(node, field)
+    from_input = path is not None and path.split(".")[0] == "workflow_input"
+    first, *inner = field.split(".")
+    entry = (node.get("input_mapping") or {}).get(first) or {}
+    if not from_input:
+        # A step that failed and was skipped leaves nothing, {} or the default
+        given = shown.get(first)
+        if given is None or given == {} or ("default" in entry and given == entry["default"]):
             return False
-        shown = shown.get(name)
-    return _blank(shown)
+    value: Any = shown
+    for name in (first, *inner):
+        if isinstance(value, dict) and name in value:
+            value = value[name]
+        elif value is None or isinstance(value, dict):
+            return path is not None and declares(schemas, path)
+        else:
+            return False  # not the object it should be
+    return _blank(value)
 
 
 def _blank(value: Any) -> bool:
@@ -46,73 +61,53 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, (list, dict)) and not value)
 
 
-def matching_entry(config: Record, shown: Any) -> Optional[Record]:
-    """The first entry of the ``human_config`` whose field is empty in what would be shown."""
-    if not isinstance(shown, dict):
-        return None
-    entries = config.get("auto_reject") or []
-    return next((entry for entry in entries if is_empty(shown, entry["if_empty"])), None)
+def matching_entry(node: Record, shown: Any, schemas: Dict[str, Any]) -> Optional[Record]:
+    """The first ``auto_reject`` entry of a human node whose field is empty in what would be
+    shown."""
+    entries = (node.get("human_config") or {}).get("auto_reject") or []
+    return next((e for e in entries if is_empty(shown, e["if_empty"], node, schemas)), None)
 
 
-def entry_errors(
-    entry: Record, actions: List[Record], inputs: Set[str], names: Set[str]
-) -> List[str]:
-    """What is wrong with an entry of a human node with these actions and ``input_mapping``
-    names, in a workflow with these :func:`declared_names`."""
+def entry_errors(node: Record, entry: Record) -> List[str]:
+    """What is wrong with an entry of a human node, without the schemas in files."""
+
+    def inline(action: Record) -> Optional[Record]:
+        source = action.get("response_schema") or {}
+        return (source.get("inline") or {}) if source.get("source_type") == "inline" else None
+
+    first = str(entry.get("if_empty")).split(".")[0]
     errors = []
-    field, action_id = str(entry.get("if_empty")), entry.get("action")
-    first, *inner = field.split(".")
-    # A misspelled field is always empty: it would reject every case
-    if first not in inputs:
+    if first not in (node.get("input_mapping") or {}):
         errors.append(f"needs '{first}' in the node's input_mapping")
-    elif unknown := [name for name in inner if name not in names]:
-        errors.append(
-            f"names {unknown}, which no inline schema of the workflow has: declare it there, or "
-            "map the field to an input of its own"
-        )
-    position = next((i for i, a in enumerate(actions) if a.get("id") == action_id), None)
+    actions = (node.get("human_config") or {}).get("actions") or []
+    return errors + answer_errors(entry, actions, inline)
+
+
+def answer_errors(
+    entry: Record, actions: List[Record], schema_of: Callable[[Record], Optional[Record]]
+) -> List[str]:
+    """Why an entry's answer can't be given without asking: not one of the actions, no
+    rejection, or no response that a person could give. (``schema_of`` None: any)"""
+    name = entry.get("action")
+    position = next((i for i, action in enumerate(actions) if action.get("id") == name), None)
     if position is None:
-        errors.append(f"action '{action_id}' is not one of the node's actions")
-        return errors
+        return [f"action '{name}' is not one of the node's actions"]
     action = actions[position]
     if position == 0 or action.get("approves") or not rejects(action):
-        errors.append(
-            f"action '{action_id}' has to be a rejection: not the first action, and with the "
+        return [
+            f"action '{name}' has to be a rejection: not the first action, and with the "
             "outcome 'fail' or the ID 'reject'"
-        )
-    source = action.get("response_schema") or {}
-    if source.get("source_type") == "inline":
-        errors += answer_errors(entry, source.get("inline") or {})
-    return errors
-
-
-def answer_errors(entry: Record, schema: Optional[Record]) -> List[str]:
-    """Why an entry's response isn't one that a person could give (``schema``: resolved)."""
+        ]
+    schema = schema_of(action)
     if schema is None:  # as from a person, a response is ignored then
         return []
     valid, errors = SchemaValidator.validate(cast(Record, entry.get("response")), schema)
     return [] if valid else [f"response doesn't match the action's schema: {'; '.join(errors)}"]
 
 
-def declared_names(value: Any) -> Set[str]:
-    """The names of fields that a workflow itself has: inputs of nodes and properties of
-    inline schemas."""
-    names: Set[str] = set()
-    if isinstance(value, dict):
-        for key, inner in value.items():
-            if key in ("properties", "input_mapping") and isinstance(inner, dict):
-                names |= set(inner)
-            names |= declared_names(inner)
-    elif isinstance(value, list):
-        for inner in value:
-            names |= declared_names(inner)
-    return names
-
-
 __all__ = [
     "AUTO_REJECT",
     "answer_errors",
-    "declared_names",
     "entry_errors",
     "is_empty",
     "matching_entry",

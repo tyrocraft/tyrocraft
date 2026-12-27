@@ -642,7 +642,7 @@
               "if_empty": {
                 "type": "string",
                 "minLength": 1,
-                "description": "The field, from the names in input_mapping on (e.g. 'request.receipt'): empty if it is missing, null, blank, or an empty list or object"
+                "description": "The field, from the names in input_mapping on (e.g. 'request.receipt'): empty if it is null, blank, or an empty list or object, or missing although the schema of its source has it"
               },
               "action": {
                 "type": "string",

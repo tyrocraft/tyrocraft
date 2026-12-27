@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from jsonschema.exceptions import SchemaError
 
-from .auto_reject import declared_names, entry_errors
+from .auto_reject import entry_errors
 from .availability import AVAILABLE_KINDS
 from .data_router import DataRouter
 from .dependency_graph import (
@@ -745,11 +745,10 @@ class WorkflowValidator:
         that inline response schemas are valid JSON Schemas. An action that
         ``approves`` calls must continue, and name tool nodes that run after the
         human node, in the same iteration of the loops around it. An ``auto_reject``
-        entry must reject, with a response that a person could give, and name a field
-        that the workflow has.
+        entry must reject, with a response that a person could give, and name an input of the
+        node (:mod:`.mapping_fields` compares the field with its schema).
         """
         errors: List[str] = []
-        names = declared_names(workflow_definition)
         nodes = {node["node_id"]: node for node in workflow_definition.get("nodes", [])}
         for node in workflow_definition.get("nodes", []):
             node_id = node.get("node_id", "unknown")
@@ -808,10 +807,9 @@ class WorkflowValidator:
             for entry in entries:
                 if entry.get("action") in broken:
                     continue
-                inputs = set(node.get("input_mapping") or {})
                 errors += [
                     f"Human node '{node_id}' auto_reject for '{entry.get('if_empty')}' {error}"
-                    for error in entry_errors(entry, config.get("actions", []), inputs, names)
+                    for error in entry_errors(node, entry)
                 ]
         return not errors, errors
 

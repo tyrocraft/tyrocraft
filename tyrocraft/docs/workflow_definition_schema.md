@@ -448,7 +448,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 
 To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). What each action does is in [Human-in-the-Loop](../../docs/guide/human-in-the-loop.md#when-a-node-fails).
 
-The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, that inline response schemas are valid JSON Schemas, and that `auto_reject` only rejects, with a valid response and for a field that the workflow has. A dry run takes the first action with a placeholder response.
+The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, that inline response schemas are valid JSON Schemas, and that `auto_reject` only rejects, with a valid response and for one of the node's inputs. Before a run, its field is also compared with the schema of its source. A dry run takes the first action with a placeholder response.
 
 ### Function Node
 
