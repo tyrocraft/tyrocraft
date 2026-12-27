@@ -44,6 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     ContextManager,
     Dict,
     Iterator,
@@ -1050,18 +1051,75 @@ _open_sqlite: "weakref.WeakSet[SQLiteEngine]" = weakref.WeakSet()
 _open_sqlite_lock = threading.Lock()
 
 
+#: The format of what the framework stores. A change that older versions of it can't read, or
+#: that needs what is stored to be changed, raises it, with a step in ``UPGRADES``
+STORE_FORMAT = 1
+#: The collection whose one document names a store's format
+FORMAT_COLLECTION = "store_format"
+#: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``
+UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {}
+
+
+class StoreFormatError(ValueError):
+    """The store was written by a newer version of the framework."""
+
+
+def check_format(store: NoSQLEngine) -> None:
+    """Upgrade ``store`` to :data:`STORE_FORMAT`, or give a new one its format.
+
+    A store without a format is of the first one: it was written before formats were. One that
+    can only be read stays without.
+
+    Raises:
+        StoreFormatError: Its format is newer
+    """
+    from agent_framework import __version__
+
+    found = store.find_one(FORMAT_COLLECTION, {})
+    if found is not None and found["format"] == STORE_FORMAT:
+        return
+    try:
+        _set_format(store, __version__)
+    except (sqlite3.OperationalError, OSError) as e:
+        read_only = isinstance(e, PermissionError) or "readonly" in str(e)
+        if not read_only or found is not None or STORE_FORMAT > 1:
+            raise
+
+
+def _set_format(store: NoSQLEngine, version: str) -> None:
+    with store.transaction():  # several processes may open it at once
+        store.refresh()
+        found = store.find_one(FORMAT_COLLECTION, {})
+        current = found["format"] if found else 1
+        if current > STORE_FORMAT:
+            raise StoreFormatError(
+                f"This store has format {current}, written by version {found and found['version']}; "
+                f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
+            )
+        for step in range(current, STORE_FORMAT):
+            UPGRADES[step](store)
+        document = {"format": STORE_FORMAT, "version": version}
+        if found is None:
+            store.insert(FORMAT_COLLECTION, document)
+        else:
+            store.update(FORMAT_COLLECTION, {}, document)
+
+
 class StoreNotEmpty(ValueError):
     """The store a copy would write to already holds documents."""
 
 
 def check_empty(store: NoSQLEngine) -> None:
     """Raise ``StoreNotEmpty``, naming the collections, if ``store`` holds documents."""
-    if occupied := sorted(c for c in store.list_collections() if store.count(c)):
+    if occupied := sorted(
+        c for c in store.list_collections() if c != FORMAT_COLLECTION and store.count(c)
+    ):
         raise StoreNotEmpty(f"the target store is not empty: {', '.join(occupied)}")
 
 
-#: Collections of process state (the scheduler's lease, the event log), not copied with a store
-NOT_COPIED = frozenset({"leases", "events", "events_seq"})
+#: Collections of process state (the scheduler's lease, the event log), not copied with a store,
+#: nor is its format: the new one has its own, and what is copied was upgraded when it was opened
+NOT_COPIED = frozenset({"leases", "events", "events_seq", FORMAT_COLLECTION})
 
 
 def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
@@ -1143,6 +1201,13 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     return f"no file at {path}"
 
 
+def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
+    """:func:`open_store` without a look at the format, for a store that is open already: a
+    second instance that reads a TinyDB file mustn't do so while the first one writes it."""
+    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
+    return engine(db_path=store_file(location), auto_create_dir=auto_create_dir)
+
+
 def open_store(
     location: Union[str, Path] = ":memory:", auto_create_dir: bool = True
 ) -> NoSQLEngine:
@@ -1158,6 +1223,15 @@ def open_store(
             an SQLite store that is not kept), or ``":memory:"`` for a TinyDB
             store that is not kept
         auto_create_dir: Create the file's parent directory if it is missing
+
+    Raises:
+        StoreFormatError: A newer version of the framework wrote it (:func:`check_format`)
     """
-    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
-    return engine(db_path=store_file(location), auto_create_dir=auto_create_dir)
+    store = open_engine(location, auto_create_dir)
+    if store_file(location) != ":memory:":
+        try:
+            check_format(store)
+        except BaseException:
+            store.close()
+            raise
+    return store

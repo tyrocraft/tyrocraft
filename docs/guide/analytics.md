@@ -41,6 +41,8 @@ The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analyt
 
 ## Recommendations
 
+> **Experimental.** Recommendations may change in any version ([levels](public-api.md#stable-and-experimental)).
+
 `recommendations` turns the analytics into what to change, each with its `evidence`, the `value` it rests on and, where the change is clear, an `action` (changes to a copy of the workflow definition):
 
 ```python

@@ -130,3 +130,17 @@ The documentation describes what the code does today, and changes in the same pu
   ```
 
   and commit what it changes: the images in its `images/` folder that look different from the last release's, and the links to new ones below their comments.
+
+## Releases
+
+What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](../CHANGELOG.md), in the pull request that changes it. Before 1.0, a minor version may break something, a patch version doesn't.
+
+1. Take the [screenshots](#documentation), and repeat the sample of deliberate mistakes if resuming, approvals, tools or schedules changed much.
+2. Set `__version__` in `agent_framework/__init__.py` (its only place) and rename *Unreleased* to `## X.Y.Z (date)`, with a new empty *Unreleased* above it. Merge that.
+3. Push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. [`release.yml`](../.github/workflows/release.yml) checks that tag, version and changelog agree, runs the tests, builds, tries the wheel in a clean environment (`scripts/check_package.sh`) and creates the GitHub release. With the repository variable `PUBLISH_TO_PYPI` set to `true` it also publishes to PyPI, as a trusted publisher without a stored token.
+
+A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub release as a pre-release with a note, and release a fixed patch version.
+
+**The name.** `agent-framework` on PyPI is another project, so this one needs a name of its own before it is published there: `python scripts/rename_project.py new-name` changes it everywhere, except in people's data (the home project's folder, the MCP server's name in saved workflows).
+
+**The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.

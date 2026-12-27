@@ -162,6 +162,10 @@ engine.insert("model_registry", {...})
 models = engine.find("model_registry", {...})
 ```
 
+## Format version
+
+A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `agent_framework.core.nosql_engine`.
+
 ## Moving to another store
 
 `copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source is left as it is. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.

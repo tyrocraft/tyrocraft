@@ -51,9 +51,22 @@ def _positive_int(value: str) -> int:
     return int(value)
 
 
+class _Version(argparse.Action):
+    """``--version``: the version, and where it is installed (another project has the name too)."""
+
+    def __call__(self, parser: argparse.ArgumentParser, *_: Any) -> None:
+        from . import __version__
+
+        print(f"{parser.prog} {__version__} ({Path(__file__).resolve().parent})")
+        parser.exit(0)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``agent-framework`` parser with every command (the CLI reference is generated from it)."""
     parser = argparse.ArgumentParser(prog="agent-framework")
+    parser.add_argument(
+        "--version", action=_Version, nargs=0, help="Print the version and where it is installed"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     studio = commands.add_parser(
         "studio", help="Serve the Workflow Studio, a web view of workflows and their runs"

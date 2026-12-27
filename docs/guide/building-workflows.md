@@ -1,5 +1,7 @@
 # Building Workflows
 
+> **Experimental.** The workflow builder, with BPMN import and export, may change in any version ([levels](public-api.md#stable-and-experimental)).
+
 From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow.
 
 ## Task Clarification
