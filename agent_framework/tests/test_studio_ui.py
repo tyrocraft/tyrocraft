@@ -269,6 +269,39 @@ def test_a_rejection_is_shown_as_one() -> None:
 
 
 @needs_node
+def test_a_request_says_what_it_is_about_and_when_it_decides_itself() -> None:
+    at = "2026-01-01T12:00:00Z"
+    now = 1767265200000  # 11:00
+    asks = {
+        "context": {"reply": "Dear  Ann,\nthanks", "sent": False, "order": {"id": 7}},
+        "timeout_at": at,
+        "on_timeout": "reject",
+        "actions": [{"id": "reject", "label": "Reject"}],
+    }
+    assert _lib(
+        ("word", ["suspended"]),
+        ("word", ["failed"]),
+        ("requestKind", ["tool_approval"]),
+        ("requestLine", [asks]),
+        ("requestLine", [{"context": {"a": "x" * 200}}, 10]),
+        ("requestDeadline", [asks, now + 1000]),
+        ("requestDeadline", [asks, now - 7200_000]),
+        ("requestDeadline", [asks, now - 2 * 86400_000]),
+        ("requestDeadline", [{}, now]),
+    ) == [
+        "waiting",
+        "failed",
+        "tool call to approve",
+        "Dear Ann, thanks · 7",
+        "x" * 9 + "…",
+        {"text": "times out in 59 min: Reject", "urgent": True},
+        {"text": "times out in 3 h: Reject", "urgent": False},
+        None,
+        None,
+    ]
+
+
+@needs_node
 def test_trigger_names_how_a_run_started() -> None:
     runs = [
         {"tags": []},
@@ -851,7 +884,7 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     tab = _function(analytics, "renderWorkflowAnalytics")
     # KPI cards, the last naming the nodes getting worse
     assert 'class: "tiles chart-columns side-columns"' in tab
-    for label in ("Finished runs", "Each point", "Version", "Nodes getting worse"):
+    for label in ("Finished runs", "Each point", "Version", "Steps getting worse"):
         assert f'tile("{label}"' in tab
     assert 't.direction === "worse"' in tab
     # The cards take the chart grid's columns
@@ -897,7 +930,7 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     assert "workflow-stats" not in _function(app, "workflowHead")
     tiles = _function(app, "workflowTiles")
     assert 'class: "tiles side-tiles"' in tiles
-    for label in ("Last run", "Success rate", "p95 duration", "Nodes"):
+    for label in ("Last run", "Success rate", "p95 duration", "Steps"):
         assert f'tile("{label}"' in tiles
     assert "workflowTiles(definition, detail.file, recent)" in _function(app, "renderWorkflow")
     # The Analytics list has a KPI row
@@ -925,7 +958,7 @@ def test_plan_items_follow_the_stages_and_nest_containers() -> None:
     assert gather["beside"] == ["route_by_category", "check_urgency"]
     assert gather["note"] == "runs all 2"
     assert items["route_by_category"]["note"] == "one of 3"
-    assert items["summarize_history"]["note"] == "repeats 1 node"
+    assert items["summarize_history"]["note"] == "repeats 1 step"
     assert items["find_articles"]["parent"] == "gather_context"
     assert (items["find_articles"]["stage"], items["find_articles"]["depth"]) == (2, 1)
     assert [i["node_id"] for i in plan["items"] if i["returns"]] == ["compose_reply"]
@@ -1707,7 +1740,7 @@ def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> N
     out = json.loads(done.stdout)
     assert out["errors"] == []
     # No column for lessons: no node has any
-    assert out["columns"][:4] == ["Node", "Executions", "Failure rate", "First-pass rate"]
+    assert out["columns"][:4] == ["Step", "Executions", "Failure rate", "First-pass rate"]
     assert "Lessons used (mean)" not in out["columns"]
     assert out["cells"][1:4] == ["10", "100%", "0%"]
     assert out["lines"] >= 2
@@ -1810,7 +1843,7 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
     assert out["contextForm"] == len(out["context"])  # a read-only form, a field for each
     assert out["prefilled"] == [out["context"]["reply"], ["Filled in from the context: reply"]]
     assert out["edited"] == "Better"
-    assert len(out["asked"]) == 2 and "fails the node review_reply" in out["asked"][0]
+    assert len(out["asked"]) == 2 and "fails the step review_reply" in out["asked"][0]
     assert (out["postsDismissed"], out["posts"]) == (0, 1)
 
 

@@ -74,7 +74,7 @@ function logDetails(record) {
   return [
     record.exception ? el("p", { class: "log-error" }, window.studioLib.errorLine(record.exception)) : null,
     el("dl", {}, fact("Logger", record.logger), fact("Written at", record.module && `${record.module}:${record.line}`),
-      fact("Node", record.node_id), fact("Run", record.run_id)),
+      fact("Step", record.node_id), fact("Run", record.run_id)),
     record.exception ? el("details", {}, el("summary", {}, "Technical details"),
       el("pre", { class: "mono" }, record.exception), copyButton("Copy", record.exception, "Copy the traceback")) : null,
   ];
@@ -97,7 +97,7 @@ async function renderLogs(first) {
   const older = el("p", { class: "log-older muted" });
   const box = el("div", { class: "log-box", tabindex: "0", role: "region", "aria-label": "Log records, newest last", "aria-live": "off" },
     older,
-    el("table", {}, gridColumns([0.5, 0.5, 0.5, 0.5], 0), el("thead", {}, el("tr", {}, ["Time", "Level", "Source", "Node", "Message"].map((name, i) =>
+    el("table", {}, gridColumns([0.5, 0.5, 0.5, 0.5], 0), el("thead", {}, el("tr", {}, ["Time", "Level", "Source", "Step", "Message"].map((name, i) =>
       el("th", { scope: "col", class: ["", "", "log-origin", "log-node", ""][i] }, name)))), body),
     empty);
   const jump = el("button", { type: "button", class: "primary log-jump", hidden: "" });

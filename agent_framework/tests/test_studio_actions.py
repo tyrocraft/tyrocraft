@@ -399,3 +399,98 @@ def test_a_missing_input_is_marked_at_its_field(studio: TestClient) -> None:
     assert found["focused"] and found["described"] == found["note"]
     assert found["note"].startswith(("Enter ", "This can't be empty"))
     assert "schema path" in found["original"]
+
+
+def test_runs_are_searched_filtered_and_paged_by_the_server(studio: TestClient) -> None:
+    store = studio.app.state.ctx.run_store()  # type: ignore[attr-defined]
+    _record(store, "succeeded", 6)
+    _record(store, "failed", 3, error="Boom", error_cause="ValueError")
+    _record(store, "failed", 2, error="No", error_cause="RejectedError")
+
+    def listed(query: str) -> Any:
+        found = studio.get(f"/api/runs?{query}").json()
+        return len(found["runs"]), found["total"]
+
+    assert listed("limit=4") == (4, 11)
+    assert listed("limit=4&status=succeeded") == (4, 6)
+    assert listed("limit=9&status=failed,abandoned") == (3, 3)
+    assert (
+        listed("limit=9&status=failed") == listed("limit=9&status=failed&dry_runs=false") == (3, 3)
+    )
+    assert listed("limit=9&status=rejected") == (2, 2)
+    assert listed("limit=2&search=BOOM") == (2, 3)
+    assert listed("limit=9&search=boom single_task") == (3, 3)
+    assert listed("limit=9&search=succeeded--4") == (1, 1)
+    assert listed("limit=9&since=2999-01-01T00:00:00") == (0, 0)
+    assert listed("limit=20&since=2000-01-01T00:00:00&dry_runs=false") == (11, 11)
+    assert "total" not in studio.get("/api/runs").json()
+
+
+@needs_browser
+def test_a_run_is_found_beyond_the_listed_ones(studio: TestClient) -> None:
+    store = studio.app.state.ctx.run_store()  # type: ignore[attr-defined]
+    _record(store, "failed", 1, error="Boom", error_cause="ValueError")
+    _record(store, "succeeded", 60)
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/");
+            const rows = page.locator("table.runs tbody tr");
+            await until(async () => await rows.count() === 50);
+            await page.getByRole("button", { name: "Load more" }).click();
+            await until(async () => await rows.count() === 61);
+            const search = page.getByRole("searchbox", { name: "Search runs" });
+            await search.pressSequentially("boom");
+            await until(async () => await rows.count() === 1);
+            const focused = await search.evaluate((box) => box === document.activeElement);
+            return [await search.inputValue(), focused, page.url().split("#")[1]];
+            """,
+        )
+    assert found == ["boom", True, "/?q=boom"]
+
+
+@needs_browser
+def test_requests_are_told_apart_and_answered_one_after_the_other(studio: TestClient) -> None:
+    asked = [_asked(studio) for _ in range(2)]
+    with _serving(studio.app) as url:
+        found: Any = in_browser(
+            url,
+            f"""
+            await open("#/inbox");
+            const lines = page.locator(".request-line");
+            await until(async () => await lines.count() === 2);
+            const line = await lines.first().innerText();
+            await open("#/escalations/{asked[0]["escalation_id"]}");
+            await page.getByLabel(/Your name/).fill("Ann");
+            await page.getByRole("button", {{ name: "Save name" }}).click();
+            await page.getByRole("button", {{ name: "Approve", exact: true }}).click();
+            const next = page.getByRole("link", {{ name: "Next request (1 left)" }});
+            await next.click();
+            await page.waitForURL(/{asked[1]["escalation_id"]}/);
+            return line;
+            """,
+        )
+    assert found.strip()
+
+
+@needs_browser
+def test_a_run_page_starts_with_the_result(studio: TestClient) -> None:
+    example = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text())
+    given = example["workflow_input"]["examples"][0]
+    body = {"file": "single_task_summary.json", "input": given, "dry_run": True}
+    started = studio.post("/api/runs", json=body)
+    assert started.status_code == 202, started.text
+    run_id = started.json()["run_id"]
+    _wait_for(lambda: studio.get(f"/api/runs/{run_id}").json()["status"] == "succeeded")
+    with _serving(studio.app) as url:
+        found: Any = in_browser(
+            url,
+            f"""
+            await open("#/runs/{run_id}");
+            const card = page.locator(".result-card");
+            await card.waitFor();
+            return card.locator("h4").first().innerText();
+            """,
+        )
+    assert found.startswith("Result (placeholder of a dry run)")

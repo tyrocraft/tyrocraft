@@ -58,6 +58,31 @@
     return run.status === "failed" && (run.rejected || run.error_cause === "RejectedError") ? "rejected" : run.status;
   }
 
+  // The words people see for stored values (docs/guide/studio.md): a run that waits is "waiting"
+  // everywhere, what it asks is a request
+  const WORDS = { suspended: "waiting", not_run: "not run", expired: "timed out" };
+  const REQUEST_KINDS = { human_task: "question", node_failure: "failed step", tool_approval: "tool call to approve" };
+  const word = (status) => WORDS[status] ?? status;
+  const requestKind = (kind) => REQUEST_KINDS[kind] ?? String(kind ?? "").replace(/_/g, " ");
+
+  // What tells a request from others of the same step: the values of its context, one line
+  function requestLine(request, length = 140) {
+    const values = (value) => (value === null || value === undefined || typeof value === "boolean" ? []
+      : typeof value === "object" ? Object.values(value).flatMap(values) : [String(value).replace(/\s+/g, " ").trim()]);
+    const line = values(request.context).filter(Boolean).slice(0, 4).join(" · ");
+    return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+  }
+
+  // When a waiting request decides itself within a day: { text, urgent }, else null
+  function requestDeadline(request, now = Date.now()) {
+    if (!request.timeout_at) return null;
+    const left = new Date(request.timeout_at).getTime() - now;
+    if (left > DAY) return null;
+    const time = left < MINUTE ? "in less than a minute" : left < HOUR ? `in ${Math.floor(left / MINUTE)} min` : `in ${Math.floor(left / HOUR)} h`;
+    const action = (request.actions || []).find((a) => a.id === request.on_timeout);
+    return { text: `times out ${time}${request.on_timeout ? `: ${action?.label ?? request.on_timeout}` : ""}`, urgent: left < HOUR };
+  }
+
   function isDryRun(run) {
     return (run.tags || []).includes("dry-run");
   }
@@ -541,7 +566,7 @@
 
   // How a node runs the nodes inside it (count of them), in words
   function insideNote(type, count) {
-    if (type === "loop") return `repeats ${count} node${count === 1 ? "" : "s"}`;
+    if (type === "loop") return `repeats ${count} step${count === 1 ? "" : "s"}`;
     if (type === "group") return `runs all ${count}`;
     if (type === "conditional" || type === "switch") return count > 1 ? `one of ${count}` : "if needed";
     return "has a fallback";
@@ -600,7 +625,7 @@
   const STEP_TYPES = { task: "task", workflow: "runs an existing workflow", condition: "yes or no", switch: "one of several ways", approval: "a person decides", input: "a person does it", for_each: "for each item", merge: "puts results together", pick_best: "takes the best" };
   const stepType = (type) => STEP_TYPES[type] || type;
 
-  const api = { shownStatus, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
+  const api = { shownStatus, word, requestKind, requestLine, requestDeadline, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
     nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, fieldError, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

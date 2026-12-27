@@ -44,9 +44,9 @@
   // Makes node to depend on node from. Returns why it can't (nothing changed), or null.
   // A cycle is left for validation to report.
   function connect(definition, from, to) {
-    if (from === to) return "A node can't depend on itself";
+    if (from === to) return "A step can't depend on itself";
     const target = nodeOf(definition, to);
-    if (!nodeOf(definition, from) || !target) return "No such node";
+    if (!nodeOf(definition, from) || !target) return "No such step";
     const dependencies = Array.isArray(target.dependencies) ? target.dependencies : [];
     if (dependencies.includes(from)) return `'${to}' already depends on '${from}'`;
     target.dependencies = [...dependencies, from];
@@ -286,9 +286,9 @@
   // changed), or null. A containment cycle is left for validation.
   function moveInto(definition, id, container) {
     const target = nodeOf(definition, container);
-    if (!nodeOf(definition, id) || !target) return "No such node";
+    if (!nodeOf(definition, id) || !target) return "No such step";
     if (!CONTAINERS.includes(target.node_type)) return `'${container}' is not a group or loop`;
-    if (id === container) return "A node can't contain itself";
+    if (id === container) return "A step can't contain itself";
     if (membersOf(target).includes(id)) return `'${id}' is already in '${container}'`;
     moveOut(definition, id);
     MEMBER_LISTS[target.node_type].set(target, [...membersOf(target), id]);

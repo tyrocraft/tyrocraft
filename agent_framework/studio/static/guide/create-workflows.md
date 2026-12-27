@@ -68,7 +68,7 @@ The editor shows the steps as a graph. Everything you change is checked at once:
 | To | Do this |
 |---|---|
 | Change a step | Click it and edit its form on the right, such as its instructions to the model (the system prompt) |
-| Add a step | Click its type under **Add a node**. It is placed after the selected step |
+| Add a step | Click its type under **Add a step**. It is placed after the selected step |
 | Reuse a step | Choose a workflow and a step under **Reuse** and click **Copy**. Then check where its input comes from |
 | Make a step wait for another | Drag the earlier step onto the later one |
 | Put a step into a group or loop | Drag it onto the group or loop and choose **Move … into …**. Drag it onto the empty canvas to take it out |

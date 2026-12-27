@@ -337,7 +337,7 @@ const url = process.argv[1];
   const name = await form.getByLabel("Prompt name").inputValue();
   await form.getByLabel("Prompt name").fill("taken/system.md");
   await form.getByLabel("Use the new prompt in extra / answer").check();
-  await form.getByRole("button", { name: "Use in the ticked nodes" }).click();
+  await form.getByRole("button", { name: "Use in the ticked steps" }).click();
   await form.waitFor({ state: "detached" });
   process.stdout.write(JSON.stringify({ ticked, name, asked: asked.length, used: asked[1].includes("user.json") }));
   await browser.close();

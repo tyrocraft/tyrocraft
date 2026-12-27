@@ -9,11 +9,11 @@ The Studio runs **workflows**: step-by-step tasks in which an AI model does part
 | Word | Meaning |
 |---|---|
 | **Workflow** | The recipe: which steps run, in which order |
-| **Node** | One step of a workflow |
+| **Step** | One part of a workflow: a task for the AI, a tool, a question to you. Definitions call it a *node* |
 | **Run** | One execution of a workflow, with its own input and result |
 | **Dry run** | A trial with placeholder answers, without a model |
 | **Inbox** | Where runs wait for a person's answer |
-| **Escalation** | One request in the Inbox |
+| **Request** | One thing in the Inbox that waits for a person. The API calls it an *escalation* |
 
 ## Set your name
 

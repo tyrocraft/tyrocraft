@@ -414,6 +414,10 @@ section.answer > :empty { display: none; }
 .save { margin: var(--space-4) 0 var(--space-6); padding: var(--space-4) var(--space-5); }
 :is(input, select, textarea)[aria-invalid] { border-color: var(--bad-line); }
 .field-error { margin: var(--space-1) 0 0; }
+.request-line { font-size: var(--text-s); overflow-wrap: anywhere; }
+.deadline { color: var(--wait); }
+.result-card { margin: 0 0 var(--space-6); }
+.result-card.folded > .payload { max-height: 18rem; overflow: hidden; }
 .name-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
 .name-form label { flex: 1; min-width: var(--w-m); }
 .draft-conflict {

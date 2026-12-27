@@ -72,6 +72,7 @@ from typing import (
     Literal,
     Optional,
     TypeVar,
+    Union,
 )
 
 from mcp.server.mcpserver import MCPServer
@@ -795,7 +796,7 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
     @tool("List runs", READS)
     async def get_runs(
         workflow_id: Optional[str] = None,
-        status: Optional[RunStatus] = None,
+        status: Optional[Union[RunStatus, Literal["rejected"]]] = None,
         limit: Annotated[int, Field(ge=1)] = 20,
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
