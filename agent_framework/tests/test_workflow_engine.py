@@ -983,8 +983,8 @@ class TestGlobalConfiguration:
         engine._validate_workflow(workflow)
         engine._initialize_execution(workflow, workflow_input)
 
-        # Verify max_parallel was updated from global_config
-        assert engine._max_parallel == 15
+        # For this run only
+        assert (engine._node_limit, engine._max_parallel) == (15, 5)
 
     def test_global_config_workflow_timeout(self, temp_dirs, mock_llm_client):
         """Test that workflow_timeout in global_config is used."""

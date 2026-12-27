@@ -492,6 +492,53 @@ def test_a_resumed_run_resumes_its_failed_child_run(
     assert result.output == {"y": 3}
 
 
+def test_a_resumed_run_does_not_reuse_a_child_run_with_another_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retried loop called the workflow with 10, then with 20: the first call's ``first``
+    succeeded, the second call's failed. Resumed with 20, nothing of 10 is reused (#651)."""
+    monkeypatch.setattr("agent_framework.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, _, _ = _resumable_setup(tmp_path, down := [True])
+    seen: List[tuple[str, int]] = []
+    generated = iter((10, 20, 20))
+
+    def step(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        seen.append((context.node_id, data["x"]))
+        if down[0] and (data["x"] == 20 or context.node_id == "second"):
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    setup.engine.register_function("step", step)
+    setup.engine.register_function("gen", lambda data, context: {"x": next(generated)})
+    gen = _double(node_id="gen", function_config={"function": "gen"}, input_mapping={})
+    call = _call("child.json", dependencies=["gen"])
+    call["input_mapping"] = {"x": {"from": "gen.output.x"}}
+    for node in (gen, call):
+        node["error_handling"] = {"strategy": "fail"}
+    loop = {
+        "node_id": "loop",
+        "node_type": "loop",
+        "dependencies": [],
+        "loop_config": {
+            "condition_type": "count",
+            "count": 1,
+            "max_iterations": 1,
+            "loop_body": ["gen", "call"],
+        },
+        "error_handling": {"strategy": "retry", "max_retries": 1},
+    }
+    parent = _workflow("parent", loop, gen, call)
+    assert not setup.run(parent).success
+    assert seen == [("first", 10), ("second", 10), ("first", 20)]
+
+    down[0] = False
+    seen.clear()
+    CheckpointStore(setup.store).resume("parent", "again")
+    result = setup.run(parent, run_id="again")
+    assert result.success, result.error
+    assert seen == [("first", 20), ("second", 20)]
+
+
 def test_a_changed_child_workflow_reuses_its_unchanged_nodes(tmp_path: Path) -> None:
     setup, calls, parent = _resumable_setup(tmp_path, down := [True])
     setup.run(parent)
