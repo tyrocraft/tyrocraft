@@ -112,6 +112,86 @@ def _done(status: Dict[str, Any]) -> bool:
     )
 
 
+def test_every_tool_says_what_it_does_to_the_project() -> None:
+    tools = asyncio.run(build_server(Mock()).list_tools())
+    kinds: Dict[str, set] = {"reads": set(), "adds": set(), "acts": set()}
+    for tool in tools:
+        hints = tool.annotations
+        assert tool.title and hints and hints.read_only_hint is not None, tool.name
+        assert hints.open_world_hint is not None, tool.name
+        # Explicit: without the hint a tool that writes counts as destructive
+        assert hints.read_only_hint or hints.destructive_hint is not None, tool.name
+        kind = "reads" if hints.read_only_hint else "acts" if hints.destructive_hint else "adds"
+        kinds[kind].add(tool.name)
+    assert all(name.startswith("get_") or name == "validate_workflow" for name in kinds["reads"])
+    assert kinds["acts"] == {"execute_workflow", "resume_execution", "cancel_execution"}
+
+
+@pytest.mark.parametrize(
+    "tool, arguments, error",
+    [
+        ("get_runs", {"workflowid": "nope"}, "no argument 'workflowid'; it takes: workflow_id"),
+        ("get_runs", {"status": "bogus"}, "'queued', 'running'"),
+        ("get_runs", {"limit": -1}, "greater than or equal to 1"),
+        ("get_runs", {"workflow_id": "nope"}, "No workflow has the ID 'nope'; did you mean"),
+        (
+            "get_workflow_analytics",
+            {"workflow_id": "reply_aproval"},
+            "did you mean: reply_approval",
+        ),
+        (
+            "execute_workflow",
+            {"file": "reply_aproval.json", "workflow_input": {}},
+            "did you mean: reply_approval.json",
+        ),
+        ("get_workflows", {"x": 1}, "it takes: none"),
+    ],
+)
+def test_wrong_arguments_are_refused_with_the_valid_choices(
+    session: Session, tool: str, arguments: Dict[str, Any], error: str
+) -> None:
+    async def scenario(client: Client) -> None:
+        assert error in await _error(client, tool, **arguments)
+
+    session(scenario)
+
+
+def test_a_misspelled_dry_run_starts_nothing(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        arguments = {"file": SUMMARY, "workflow_input": _example(SUMMARY), "dryrun": True}
+        assert "no argument 'dryrun'" in await _error(client, "execute_workflow", **arguments)
+        assert (await _call(client, "get_runs"))["runs"] == []
+        for tool in (await client.list_tools()).tools:
+            assert tool.input_schema["additionalProperties"] is False
+
+    session(scenario)
+
+
+def test_a_dry_run_is_recognisable(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        run = await _call(
+            client,
+            "execute_workflow",
+            file=SUMMARY,
+            workflow_input=_example(SUMMARY),
+            dry_run=True,
+        )
+        build = await _call(
+            client,
+            "build_workflow",
+            task_name="Summarize tickets",
+            task_description="Summarize a support ticket in three sentences.",
+            dry_run=True,
+        )
+        for started in (run, build):
+            status = await _status(client, started["run_id"], _done)
+            assert status["dry_run"] is True and "dry-run" in status["tags"]
+        runs = (await _call(client, "get_runs"))["runs"]
+        assert len(runs) >= 2 and all(r["dry_run"] for r in runs if not r.get("parent_run_id"))
+
+    session(scenario)
+
+
 def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
     async def scenario(client: Client) -> None:
         tools = {tool.name for tool in (await client.list_tools()).tools}

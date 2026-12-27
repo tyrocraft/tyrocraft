@@ -1292,6 +1292,9 @@ class McpTool(Model):
     tool: str
     description: str
     side_effects: bool
+    classified: bool = Field(
+        True, description="False: neither mcp.json nor the server says if it has side effects"
+    )
     enabled: bool
 
 

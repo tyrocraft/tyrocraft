@@ -123,7 +123,7 @@ function mcpSwitches(disabled, unattended, editable, mayApprove) {
       !server.enabled ? el("p", { class: "muted small" }, "Off. Switch it on and save to see its tools.") : null,
       server.tools.length ? el("details", {}, summary, server.tools.map((tool) =>
         [toggle(`${server.server}/${tool.tool}`, el("span", {}, el("code", {}, tool.tool), " ",
-          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : "")), count),
+          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : tool.classified ? "" : " Runs without approval: neither mcp.json nor the server says whether it changes anything.")), count),
         tool.side_effects ? unattendedSwitch(`${server.server}/${tool.tool}`) : null])) : null);
   };
   fetchJson("api/mcp-servers").then((result) => fill(list,

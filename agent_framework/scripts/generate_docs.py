@@ -223,11 +223,13 @@ def basic_tools(path: Path, root: Path) -> str:
 def _tool_table(server: Any) -> str:
     """An MCP server's tools with their parameters and the first paragraph of their docstring."""
     tools = asyncio.run(server.list_tools())
-    rows = ["| Tool | Does |", "|---|---|"]
+    rows = ["| Tool | Kind | Does |", "|---|---|---|"]
     for tool in tools:
+        hints = tool.annotations
+        kind = "reads" if hints.read_only_hint else "acts" if hints.destructive_hint else "adds"
         params = ", ".join(tool.input_schema.get("properties", {}))
         first = re.split(r"\n\s*\n", tool.description or "")[0].replace("``", "`")
-        rows.append(f"| `{tool.name}({params})` | {_cell(first)} |")
+        rows.append(f"| `{tool.name}({params})` | {kind} | {_cell(first)} |")
     return "\n".join(rows)
 
 

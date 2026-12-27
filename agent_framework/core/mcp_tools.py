@@ -153,7 +153,8 @@ class MCPServerConfig:
     headers: Dict[str, str] = field(default_factory=dict)
     server: Any = None
     side_effect_tools: FrozenSet[str] = frozenset()
-    all_side_effects: bool = False
+    #: ``side_effects`` as a flag for the whole server; None: not declared
+    all_side_effects: Optional[bool] = None
     builder: bool = True
     #: Tool nodes call its tools without side effects in dry runs too
     dry_run: bool = False
@@ -162,9 +163,12 @@ class MCPServerConfig:
     disabled: bool = False
     disabled_tools: FrozenSet[str] = frozenset()
 
-    def has_side_effects(self, tool: str) -> bool:
-        """Whether calls to this tool need approval."""
-        return self.all_side_effects or tool in self.side_effect_tools
+    def has_side_effects(self, tool: str, destructive: bool = False) -> bool:
+        """Whether calls to this tool need approval: as declared here, else if the server
+        itself calls the tool ``destructive``. A server's hints only add approvals."""
+        if tool in self.side_effect_tools or self.all_side_effects:
+            return True
+        return destructive and self.all_side_effects is None
 
     def off(self, tool: str) -> Optional[str]:
         """Why this tool can't be used if it or the server is switched off, else None."""
@@ -247,12 +251,12 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
             "or 'server' (an in-process server object)"
         )
 
-    side_effects = entry.get("side_effects", False)
+    side_effects = entry.get("side_effects")
     side_effect_tools: FrozenSet[str]
-    if isinstance(side_effects, bool):
+    if side_effects is None or isinstance(side_effects, bool):
         all_side_effects, side_effect_tools = side_effects, frozenset()
     elif isinstance(side_effects, list) and all(isinstance(t, str) for t in side_effects):
-        all_side_effects, side_effect_tools = False, frozenset(side_effects)
+        all_side_effects, side_effect_tools = None, frozenset(side_effects)
     else:
         raise MCPConfigError(
             f"MCP server '{name}': 'side_effects' must be true/false or a list of tool names"
@@ -351,6 +355,8 @@ class ToolSpec:
     side_effects: bool
     #: The schema of the tool's structured output, if the server declares one
     output_schema: Optional[Dict[str, Any]] = None
+    #: Whether the configuration or the server says if the tool has side effects
+    classified: bool = True
 
     @property
     def function_name(self) -> str:
@@ -487,11 +493,14 @@ class _Connection:
                 logger.warning("MCP server '%s' closed with an error: %s", self.config.name, e)
 
     async def _list_tools(self) -> Dict[str, ToolSpec]:
-        tools: Dict[str, ToolSpec] = {}
+        config, tools, names = self.config, {}, set()
         cursor = None
         while True:
             listing = await self.client.list_tools(cursor=cursor)
             for tool in listing.tools:
+                names.add(tool.name)
+                hints = tool.annotations
+                destructive = hints.destructive_hint if hints else None
                 if self.config.off(tool.name):
                     continue
                 tools[tool.name] = ToolSpec(
@@ -499,12 +508,23 @@ class _Connection:
                     name=tool.name,
                     description=tool.description or "",
                     input_schema=dict(tool.input_schema or {}),
-                    side_effects=self.config.has_side_effects(tool.name),
+                    side_effects=config.has_side_effects(tool.name, destructive is True),
                     output_schema=getattr(tool, "output_schema", None),
+                    classified=config.all_side_effects is not None
+                    or tool.name in config.side_effect_tools
+                    or destructive is not None
+                    or bool(hints and hints.read_only_hint),
                 )
             cursor = listing.next_cursor
             if not cursor:
-                return tools
+                break
+        # A misspelled name would let the tool that was meant run without approval
+        if unknown := sorted(config.side_effect_tools - names):
+            raise MCPConfigError(
+                f"MCP server '{config.name}': 'side_effects' names tools it doesn't have: "
+                f"{', '.join(unknown)} (it has: {', '.join(sorted(names))})"
+            )
+        return tools
 
     async def wait_ready(self) -> None:
         await asyncio.wait_for(asyncio.shield(self._ready), CONNECT_TIMEOUT_SECONDS)

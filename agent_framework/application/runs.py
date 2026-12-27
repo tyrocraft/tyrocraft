@@ -91,6 +91,9 @@ BUILDER_WORKFLOW_ID = "workflow_builder"
 
 logger = logging.getLogger(__name__)
 
+#: The tag of runs whose task nodes answered with placeholders
+DRY_RUN_TAG = "dry-run"
+
 Record = Dict[str, Any]
 
 
@@ -644,7 +647,7 @@ def _queue_run(
 ) -> str:
     """Launch a checked run of ``definition`` with ``tags`` added; its run ID."""
     # Recorded with the run: dry runs' placeholder outputs are recognised, scheduled runs found
-    tags = [*tags, *(["dry-run"] if dry_run else [])]
+    tags = [*tags, *([DRY_RUN_TAG] if dry_run else [])]
     if tags:
         definition = {**definition, "tags": [*definition.get("tags", []), *tags]}
 
@@ -690,7 +693,11 @@ def _resume_warnings(
         return (
             call.status != TOOL_DENIED
             and server is not None
-            and server.has_side_effects(call.tool or "")
+            # approved: the server's own hint may be why it had to be
+            and (
+                server.has_side_effects(call.tool or "")
+                or bool(call.approved_by or call.unattended)
+            )
         )
 
     def count(run_id: str, again: Callable[[str, bool], bool]) -> None:
@@ -746,7 +753,7 @@ def _resume(
             "or they were deleted (setting checkpoint_retention_days). Start a new run instead"
         )
     definition, workflow_input = start["definition"], start["workflow_input"]
-    was_dry_run = "dry-run" in run.tags
+    was_dry_run = DRY_RUN_TAG in run.tags
     run_engine = engine(ctx, dry_run or was_dry_run)
     if file is not None:
         changed = checked_workflow(ctx, file, workflow_input, run_engine)["definition"]
