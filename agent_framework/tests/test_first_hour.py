@@ -111,7 +111,8 @@ def test_validate_says_what_is_wrong(project: Path, capsys: pytest.CaptureFixtur
     assert capsys.readouterr().out == "valid\n"
     (project / "bad.json").write_text('{"workflow_id": "bad"}')
     assert _cli("workflows", "validate", "bad.json") == 6
-    lines = capsys.readouterr().out.splitlines()
+    *lines, skipped = capsys.readouterr().out.splitlines()
+    assert skipped.startswith("not checked yet: ")
     assert len(lines) > 1 and all("is a required property" in line for line in lines)
     assert _cli("workflows", "validate", "bad.json", "--json") == 6
     assert json.loads(capsys.readouterr().out)["valid"] is False
