@@ -401,7 +401,10 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         while worker.is_alive():
             worker.join(1.0)
     except KeyboardInterrupt:
-        worker.stop(release=True)
+        ctx.close()
+        if worker.is_alive():  # in something that can't be cancelled: Python would wait for it
+            sys.stdout.flush()
+            os._exit(0)
 
 
 def _from_studio_options(
