@@ -95,7 +95,8 @@ class Command:
     text: Tuple[str, ...] = ()  # document parameters passed as text, verbatim
     positional: Tuple[str, ...] = ()  # optional parameters taken as positional arguments
     # instead of the method: call(client, **arguments) -> (result printed as JSON, exit code)
-    call: Optional[Callable[..., Tuple[Any, int]]] = None
+    # (of one that starts a run: -> RunAccepted)
+    call: Optional[Callable[..., Any]] = None
 
     @property
     def name(self) -> str:
@@ -163,7 +164,10 @@ def analytics(
 
 
 def run_file(
-    client: Client, file: str, workflow_input: Optional[Dict[str, Any]] = None, dry_run: bool = False
+    client: Client,
+    file: str,
+    workflow_input: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
 ) -> RunAccepted:
     """Start a run of the workflow file at a path, recorded in the project as every run."""
     if not isinstance(client, LocalClient):
@@ -257,7 +261,7 @@ STARTS = ("run_file", "start_run", "start_build", "build_bpmn", "resume_run")
 
 
 def add_commands(
-    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    commands: "argparse._SubParsersAction[Any]",
     common: argparse.ArgumentParser,
 ) -> None:
     """Add every command of :data:`COMMANDS` to ``commands``; ``common`` is their parent
@@ -272,7 +276,9 @@ def add_commands(
         else:
             if command.group not in groups:
                 group = commands.add_parser(
-                    command.group, help=GROUP_HELP[command.group], description=GROUP_HELP[command.group]
+                    command.group,
+                    help=GROUP_HELP[command.group],
+                    description=GROUP_HELP[command.group],
                 )
                 groups[command.group] = group.add_subparsers(dest="action", required=True)
             parser = groups[command.group].add_parser(

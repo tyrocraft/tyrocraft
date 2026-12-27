@@ -106,13 +106,6 @@
           "source_type": "inline",
           "inline": "Summarize the text as a one-line headline plus at most max_points key points. Return JSON only."
         },
-        "model_requirements": {
-          "required_capabilities": [
-            "instruction_following",
-            "json_output"
-          ],
-          "reasoning_depth": "basic"
-        },
         "execution_config": {
           "temperature": 0.2,
           "max_tokens": 400

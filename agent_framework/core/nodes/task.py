@@ -743,7 +743,11 @@ class TaskNodes(NodeBase):
                 f"Node {node_id}: Using selected model {model_reqs['selected_model']} "
                 "(explicit, recommended or templated); skipping registry selection"
             )
-        elif model_reqs and self._model_registry and not self._registry_is_no_help(model_reqs):
+        elif (
+            (model_reqs or not self._default_model)  # one that asks for nothing takes the default
+            and self._model_registry
+            and not self._registry_is_no_help(model_reqs)
+        ):
             # Select the best model based on requirements with fallback logic
             selected_model = self._select_best_model(model_reqs, node_id)
 

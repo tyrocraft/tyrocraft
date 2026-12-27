@@ -106,7 +106,20 @@
           "description": "Array of workflow nodes defining tasks and control flow",
           "minItems": 1,
           "items": {
-            "$ref": "common/workflow.json#/$defs/workflow_node"
+            "allOf": [
+              {"$ref": "common/workflow.json#/$defs/workflow_node"},
+              {
+                "description": "What a generated task node has to have beyond a valid one",
+                "properties": {
+                  "agent_component": {
+                    "required": ["model_requirements"],
+                    "properties": {
+                      "system_prompt": {"properties": {"inline": {"minLength": 50}}}
+                    }
+                  }
+                }
+              }
+            ]
           }
         },
         "global_config": {

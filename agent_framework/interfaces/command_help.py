@@ -115,7 +115,6 @@ PARAM_HELP: Dict[str, str] = {
     "claimed_by": "only those that this person claimed",
     "clarify": "ask for what the file leaves open first (a conversation on the Studio's run page)",
     "cron": 'when: a cron expression, e.g. "0 9 * * 1-5"',
-    "document": "a file, - for stdin, or JSON text",
     "dry_run": "try it: no model is called, nobody is asked, and the results are placeholders",
     "duplicates": "for merge: a lesson that says the same and is deleted (repeatable)",
     "escalation_id": "the request, as escalations list shows it",
@@ -140,7 +139,6 @@ PARAM_HELP: Dict[str, str] = {
     "nodes": 'a file or JSON: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
     "the same output schema",
     "overwrite": "change the prompt if there is another one at that path",
-    "path": "a folder, relative to the project (default: the project's)",
     "prompt_file": "where to save the new prompt, e.g. prompts/reply.md",
     "proposed_by": "who suggests it, for the list of decisions",
     "q": "only entries with this text",

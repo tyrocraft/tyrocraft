@@ -54,7 +54,7 @@
         "inline": {
           "type": "string",
           "description": "Inline system prompt text when source_type is 'inline'",
-          "minLength": 50
+          "minLength": 1
         },
         "file_path": {
           "type": "string",
@@ -90,7 +90,7 @@
     "agent_component_config": {
       "type": "object",
       "description": "Configuration for instantiating an AgentComponent at runtime",
-      "required": ["input_schema", "output_schema", "system_prompt", "model_requirements"],
+      "required": ["input_schema", "output_schema", "system_prompt"],
       "properties": {
         "input_schema": {
           "$ref": "#/$defs/schema_source",
@@ -106,7 +106,7 @@
         },
         "model_requirements": {
           "$ref": "#/$defs/node_model_requirements",
-          "description": "Model selection requirements"
+          "description": "What the model has to be able to do, or which one to use (default: the engine's default_model, or the best one of the model registry)"
         },
         "execution_config": {
           "$ref": "#/$defs/node_execution_config",

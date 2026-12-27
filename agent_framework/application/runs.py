@@ -861,7 +861,11 @@ def start_definition(
         Invalid: The definition isn't valid, or other preflight problems
     """
     run_engine = engine(ctx, dry_run)
-    if errors := run_engine.preflight(definition, workflow_input):
+    valid, errors = run_engine.validate(definition)
+    if valid:
+        check_model(run_engine, definition)
+        errors = run_engine.preflight(definition, workflow_input)
+    if errors:
         raise Invalid("The run can't start", errors)
     return _queue_run(ctx, definition, workflow_input, dry_run)
 
