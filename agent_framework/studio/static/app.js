@@ -21,7 +21,24 @@ const expandedMemory = new Set(); // node_run_ids whose lessons row is open
 // Node executions fetched for an open row: node_run_id -> {key, promise, detail}; fetched
 // again once the node's record changes (key), as a live run records its output and lessons
 const nodeDetails = new Map();
-const runInputs = new Map(); // workflow file -> the run input being edited (kept across redraws)
+// A Map whose entries survive a reload of the tab (sessionStorage), for what is typed but not sent
+class KeptMap extends Map {
+  constructor(name) {
+    super();
+    this.key = `workflow-studio.${name}`;
+    try { for (const [key, value] of JSON.parse(sessionStorage.getItem(this.key)) || []) super.set(key, value); } catch { /* none, or not readable */ }
+  }
+
+  keep() {
+    try { sessionStorage.setItem(this.key, JSON.stringify([...this])); } catch { /* storage full or off */ }
+    return this;
+  }
+
+  set(key, value) { super.set(key, value); return this.key ? this.keep() : this; }
+
+  delete(key) { const had = super.delete(key); this.keep(); return had; }
+}
+const runInputs = new KeptMap("inputs"); // workflow file -> the run input being edited
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
@@ -844,7 +861,7 @@ function runRow(run, longest, { workflow = true } = {}) {
     onclick: open,
     onkeydown: (event) => { if (event.key === "Enter") open(); },
   },
-  el("td", {}, badge(run.status)),
+  el("td", {}, badge(lib.shownStatus(run))),
   el("td", { class: "run-name" },
     workflow
       ? el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
@@ -874,7 +891,7 @@ function runTable(rows, { workflow = true } = {}) {
 }
 
 const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"],
-  ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
+  ["rejected", "Rejected"], ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
 
 // The run list: the last day at a glance, status chips with counts (filtered here, so
 // every chip can count), dry runs optionally hidden, then the runs, status first
@@ -883,13 +900,18 @@ function renderList(data, params) {
   const go = () => { location.hash = `#/?${params}`; };
   const hideDry = params.get("hide_dry") === "1";
   const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
-  const pool = lib.filterRuns(data.runs, "all", hideDry);
-  const counts = lib.statusCounts(pool);
-  const runs = lib.filterRuns(pool, group);
-  const summary = lib.overview(data.runs);
+  const runs = lib.filterRuns(data.runs, group, hideDry);
+  // Over all runs, whatever part of them is listed (Settings → Runs per page)
+  const byStatus = hideDry ? data.overview.real_counts : data.overview.counts;
+  const counts = lib.statusCounts(byStatus);
+  const day = data.overview.last_day;
+  const judged = day.succeeded + day.failed;
+  const waiting = data.overview.real_counts.suspended;
+  const only = params.get("workflow_id");
+  const span = only ? `last 24 h, only ${only}` : "last 24 h";
   const longest = Math.max(1, ...runs.map((run) => run.duration_ms || 0));
 
-  const chip = ([key, label]) => (key === "cancelled" && !counts.cancelled && group !== key ? null
+  const chip = ([key, label]) => (["cancelled", "rejected"].includes(key) && !counts[key] && group !== key ? null
     : el("button", {
       type: "button",
       class: key === group ? "chip on" : "chip",
@@ -917,12 +939,13 @@ function renderList(data, params) {
     pageHead("Runs", "Everything your workflows did, newest first.",
       linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
     el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
-      tile("Runs", summary.runs, { note: "last 24 h, dry runs left out" }),
-      tile("Success rate", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
-        { title: "Succeeded of the runs that finished (succeeded or failed)", note: "of the finished runs, last 24 h" }),
-      tile("Waiting on you", summary.waiting ? [summary.waiting, " ", icon("arrow")] : "0",
-        { href: "#/inbox", tone: summary.waiting ? "attention" : null, note: summary.waiting ? "in the Inbox" : "nothing waiting" }),
-      tile("p95 duration", summary.p95_ms === null ? "–" : duration(summary.p95_ms), { note: "of the finished runs, last 24 h" })),
+      tile("Runs", day.runs, { note: `${span}, dry runs left out` }),
+      tile("Success rate", judged ? percent(day.succeeded / judged) : "–",
+        { title: "Succeeded of the runs that finished (succeeded or failed). Runs that a person rejected don't count: they worked",
+          note: day.rejected ? `${span}, besides ${day.rejected} rejected` : `of the finished runs, ${span}` }),
+      tile("Waiting for a person", waiting ? [waiting, " ", icon("arrow")] : "0",
+        { href: "#/inbox", tone: waiting ? "attention" : null, note: waiting ? "in the Inbox" : "nothing waiting" }),
+      tile("p95 duration", day.p95_ms === null ? "–" : duration(day.p95_ms), { note: `of the finished runs, ${span}` })),
     el("div", { class: "toolbar" },
       el("div", { class: "chips", role: "group", "aria-label": "Status" }, STATUS_CHIPS.map(chip)),
       el("span", { class: "spacer" }),
@@ -933,6 +956,10 @@ function renderList(data, params) {
           onchange: (event) => { if (event.target.checked) params.set("hide_dry", "1"); else params.delete("hide_dry"); go(); },
         }), "Hide dry runs"),
       workflowSelect),
+    data.runs.length < data.overview.counts.all
+      ? el("p", { class: "muted list-cut" }, `The newest ${data.runs.length} of ${data.overview.counts.all} runs are listed (`,
+        el("a", { href: "#/settings" }, "Runs per page"), ").")
+      : null,
     rows.length
       ? runTable(rows)
       : el("div", { class: "empty" },
@@ -973,7 +1000,7 @@ function kpiLines(kpis, analytics) {
   const number = (n, digits = 1) => (n === null || n === undefined ? "–" : n.toFixed(digits));
   return [
     `${kpis.executions} executions in the last ${analytics.runs} runs`,
-    `failed ${percent(kpis.failure_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
+    `failed ${percent(kpis.failure_rate)} · rejected ${percent(kpis.rejection_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
     `first pass ${percent(kpis.first_pass_rate)} · LLM attempts ${number(kpis.mean_llm_attempts)} on average · corrected ${percent(kpis.correction_rate)}`,
     `max_tokens capped ${percent(kpis.cap_rate)} · human review ${percent(kpis.human_review_rate)} · confidence ${number(kpis.mean_confidence, 2)}`,
     `duration p50 / p95 ${spread(kpis.duration_ms, duration)} · tokens ${spread(kpis.tokens, String)}`,
@@ -1052,7 +1079,7 @@ const shownRunIds = new Set(); // runs whose page was drawn: a failed run select
 // A workflow node's child run (#256): its status and a link to its page
 function childRunLink(run, childRunId) {
   const child = (run.children || []).find((c) => c.run_id === childRunId);
-  return el("p", { class: "child-run" }, child ? [badge(child.status), " "] : null,
+  return el("p", { class: "child-run" }, child ? [badge(window.studioLib.shownStatus(child)), " "] : null,
     el("a", { href: `#/runs/${encodeURIComponent(childRunId)}` },
       `Open the run of ${child?.workflow_name || child?.workflow_id || "its workflow"}`));
 }
@@ -1139,7 +1166,7 @@ async function renderRun(run) {
         : `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
       ["Version", run.version ?? ""],
       ["Run ID", run.run_id],
-      ["Status", [badge(run.status), dryRunBadge(run)]],
+      ["Status", [badge(window.studioLib.shownStatus(run)), dryRunBadge(run)]],
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
@@ -1267,7 +1294,7 @@ async function renderRun(run) {
         node.loop_iteration !== null && node.loop_iteration !== undefined
           ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
       el("td", {}, node.node_type),
-      el("td", {}, badge(node.status)),
+      el("td", {}, badge(window.studioLib.shownStatus(node))),
       el("td", { class: marked(node, "duration_ms") ? "num above" : "num" }, duration(node.duration_ms)),
       el("td", { class: "num" }, node.attempts ?? ""),
       el("td", {}, node.model ?? ""),
@@ -1350,7 +1377,7 @@ async function renderRun(run) {
     el("section", { class: `run-hero ${head.tone}` },
       el("div", { class: "hero-text" },
         el("h2", {}, head.node_id
-          ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
+          ? [`${head.lead} at `, el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
           : head.title, run.status === "running" ? movingDots() : null, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
         run.error ? errorText(run.error, lib.runErrorCause(run)) : null,
@@ -1775,6 +1802,7 @@ function runPanel(detail, params) {
       });
       const body = await response.json();
       if (response.status === 202) {
+        runInputs.delete(key);
         location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
         return;
       }
@@ -2182,15 +2210,50 @@ function renderSchema(schema) {
 
 // The Create page's draft, kept in the browser (localStorage) across navigation and reloads
 const DRAFT_KEY = "workflow-studio.draft";
-const draft = (() => {
+function storedDraft(text = localStorage.getItem(DRAFT_KEY)) {
   try {
-    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    const stored = JSON.parse(text);
     if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "", applies: stored.applies };
   } catch { /* no or unreadable draft */ }
   return { text: "", name: "" };
-})();
+}
+const draft = storedDraft();
+let draftEdited = false; // whether this tab changed the draft since it last read it
+let otherDraft = null; // another tab's draft that this one's work is up against: nothing is stored until a person chose
 function storeDraft() {
+  draftEdited = true;
+  if (otherDraft) return;
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage full or off */ }
+}
+
+// Another tab stored its draft: take it over, unless this tab has edits of its own
+window.addEventListener("storage", (event) => {
+  if (event.key !== DRAFT_KEY) return;
+  const other = storedDraft(event.newValue);
+  if (other.text === draft.text && other.name === draft.name) {
+    otherDraft = null;
+    document.querySelector(".draft-conflict")?.remove();
+    return;
+  }
+  if (!draftEdited || !draft.text.trim()) { useDraft(other); return; }
+  otherDraft = other;
+  if (document.querySelector(".draft-conflict")) return;
+  document.body.append(el("div", { class: "draft-conflict", role: "alert" },
+    el("p", {}, "Another tab changed the workflow draft. Only one can be kept."),
+    el("button", { type: "button", onclick: () => useDraft(otherDraft) }, "Load that one"),
+    el("button", { type: "button", class: "primary", onclick: () => {
+      otherDraft = null;
+      document.querySelector(".draft-conflict").remove();
+      storeDraft();
+    } }, "Keep mine")));
+});
+
+function useDraft(other) {
+  Object.assign(draft, { applies: undefined }, other);
+  draftEdited = false;
+  otherDraft = null;
+  document.querySelector(".draft-conflict")?.remove();
+  if (location.hash.startsWith("#/create")) route();
 }
 
 // Puts a definition into the draft (asking before it replaces another one) and opens the Create page.
@@ -3272,11 +3335,24 @@ const INBOX_FILTERS = {
   resolved: { label: "Resolved", query: () => ({ status: "resolved,expired,cancelled" }) },
 };
 const SEVERITIES = ["critical", "high", "medium", "low"];
-const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
+const responseDrafts = new KeptMap("responses"); // "<escalation>:<action>" -> response being edited
 
 // Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
 function responder() {
   return (localStorage.getItem(RESPONDER_KEY) || "").trim();
+}
+
+// Asks for the name where it is needed first; the same as Settings → Your name
+function nameForm() {
+  const input = el("input", { type: "text", autocomplete: "name", maxlength: "80", required: "" });
+  return el("form", { class: "name-form", onsubmit: (event) => {
+    event.preventDefault();
+    if (!input.value.trim()) return;
+    localStorage.setItem(RESPONDER_KEY, input.value.trim());
+    route();
+  } },
+  el("label", {}, "Your name, to answer: it is recorded with what you do", input),
+  el("button", { type: "submit", class: "primary" }, icon("check"), "Save name"));
 }
 
 function needName(message) {
@@ -3393,7 +3469,7 @@ function finishedItems(runs) {
     const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
     return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
       el("td", {}, run.workflow_name || run.workflow_id, run.error ? el("div", { class: "muted", title: run.error }, window.studioLib.errorCause(run.error)) : null),
-      el("td", {}, badge(run.status)),
+      el("td", {}, badge(window.studioLib.shownStatus(run))),
       el("td", {}, duration(run.duration_ms)),
       el("td", {}, time(run.finished_at)));
   });
@@ -3677,14 +3753,15 @@ function answerControls(e, act, enabled) {
     for (const [other, draft] of responseDrafts) if (other.startsWith(`${e.escalation_id}:`)) draft.open = false;
     state.open = true;
     responseDrafts.set(key, state);
-    fill(actionArea, el("div", { class: "response-form" },
+    const kept = () => responseDrafts.keep(); // the form changes the state's value
+    fill(actionArea, el("div", { class: "response-form", oninput: kept, onchange: kept, onclick: kept },
       el("h4", {}, action.label),
       action.description ? el("p", { class: "muted" }, action.description) : null,
       state.prefilled.length ? el("p", { class: "muted small" }, `Filled in from the context: ${state.prefilled.join(", ")}`) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
         el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => { if (confirmAnswer(e, action)) act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }); } }, icon("send"), `Submit: ${action.label}`),
-        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
+        el("button", { onclick: () => { state.open = false; responseDrafts.keep(); fill(actionArea); } }, icon("close"), "Cancel"))));
   };
   const main = e.actions.find((action) => action.outcome !== "fail");
   const ordered = [...e.actions].sort((a, b) => (a.outcome === "fail") - (b.outcome === "fail"));
@@ -3727,7 +3804,7 @@ function callApproval(call) {
 function questionCard(e, message, title, ended) {
   const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
   const heldByOther = e.status === "claimed" && e.claimed_by !== responder();
-  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther);
+  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther && Boolean(responder()));
   return el("section", { class: "answer" },
     title,
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
@@ -3736,6 +3813,7 @@ function questionCard(e, message, title, ended) {
     approvedCalls(e),
     active
       ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+        responder() ? null : nameForm(),
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
       : ended,
     message);
@@ -3777,7 +3855,7 @@ function renderEscalation(e) {
             ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
           ["Node", e.node_id],
           ["Run", run
-            ? [el("a", { class: "mono", href: `#/runs/${encodeURIComponent(e.run_id)}`, title: e.run_id }, e.run_id.slice(0, 8)), " ", badge(run.status)]
+            ? [el("a", { class: "mono", href: `#/runs/${encodeURIComponent(e.run_id)}`, title: e.run_id }, e.run_id.slice(0, 8)), " ", badge(window.studioLib.shownStatus(run))]
             : e.run_id, "wide"],
           ["Created", time(e.created_at), "wide"],
           active ? null : ["Resolved", time(e.resolution?.resolved_at), "wide"],
@@ -4193,7 +4271,9 @@ async function route() {
     page = {
       url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
       render: renderEscalation,
-      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) ? RUN_REFRESH_MS : null),
+      // After the answer too, until its run has ended
+      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) || ACTIVE_RUN_STATUSES.includes(e.run?.status)
+        ? RUN_REFRESH_MS : null),
     };
   } else if (hash.startsWith("/inbox")) {
     const params = new URLSearchParams(hash.split("?")[1] || "");
@@ -4243,7 +4323,7 @@ async function route() {
     };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
-    const query = new URLSearchParams({ route: "true" });
+    const query = new URLSearchParams({ route: "true", overview: "true" });
     if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
     if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
@@ -4311,7 +4391,15 @@ function closeStream() {
   streaming = false;
 }
 
-window.addEventListener("hashchange", () => {
+let staying = false; // the address goes back to the page that wasn't left
+window.addEventListener("hashchange", (event) => {
+  if (staying) { staying = false; return; }
+  if (unsavedSettings() && !confirm("Leave without saving the project's settings?")) {
+    staying = true;
+    location.hash = new URL(event.oldURL).hash;
+    return;
+  }
+  unsavedSettings = () => false;
   window.scrollTo(0, 0); // a new page starts at its top (refreshes and redraws keep the position)
   route();
 });

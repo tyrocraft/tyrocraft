@@ -43,12 +43,19 @@
     running: ["queued", "running"],
     waiting: ["suspended"],
     failed: ["failed", "abandoned"],
+    rejected: ["rejected"],
     succeeded: ["succeeded"],
     cancelled: ["cancelled"],
   };
 
   function statusGroup(status) {
     return Object.keys(STATUS_GROUPS).find((group) => STATUS_GROUPS[group].includes(status)) || null;
+  }
+
+  // A run's (or node execution's) status as it is shown: a person's rejection is stored as a
+  // failure, but nothing broke
+  function shownStatus(run) {
+    return run.status === "failed" && (run.rejected || run.error_cause === "RejectedError") ? "rejected" : run.status;
   }
 
   function isDryRun(run) {
@@ -65,13 +72,15 @@
 
   // Runs of a status group ("all": every run), without dry runs if hideDry
   function filterRuns(runs, group = "all", hideDry = false) {
-    return runs.filter((run) => (!hideDry || !isDryRun(run)) && (group === "all" || statusGroup(run.status) === group));
+    return runs.filter((run) => (!hideDry || !isDryRun(run)) && (group === "all" || statusGroup(shownStatus(run)) === group));
   }
 
-  // How many runs each chip shows: {all, running, waiting, failed, succeeded, cancelled}
-  function statusCounts(runs) {
-    const counts = { all: runs.length };
-    for (const group of Object.keys(STATUS_GROUPS)) counts[group] = filterRuns(runs, group).length;
+  // How many runs each chip stands for, from the server's counts by status: {all, running, ...}
+  function statusCounts(byStatus) {
+    const counts = { all: byStatus.all };
+    for (const [group, statuses] of Object.entries(STATUS_GROUPS)) {
+      counts[group] = statuses.reduce((sum, status) => sum + byStatus[status], 0);
+    }
     return counts;
   }
 
@@ -89,23 +98,6 @@
     if (!values.length) return null;
     const sorted = [...values].sort((a, b) => a - b);
     return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
-  }
-
-  // The run list's overview of the last 24 hours, dry runs left out: how many runs started,
-  // the share of finished ones (succeeded or failed) that succeeded, the p95 duration of
-  // finished ones, and how many runs wait for a person (any age)
-  function overview(runs, now = Date.now()) {
-    const real = runs.filter((run) => !isDryRun(run));
-    const recent = real.filter((run) => run.started_at && now - new Date(run.started_at).getTime() < DAY);
-    const finished = recent.filter((run) => ["succeeded", "failed"].includes(run.status));
-    const succeeded = finished.filter((run) => run.status === "succeeded").length;
-    const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
-    return {
-      runs: recent.length,
-      success_rate: finished.length ? succeeded / finished.length : null,
-      p95_ms: percentile(durations, 95),
-      waiting: real.filter((run) => run.status === "suspended").length,
-    };
   }
 
   // Node executions as a tree, each under the container that ran it (in start order): a
@@ -263,9 +255,15 @@
   function headline(run) {
     const titles = { succeeded: "Succeeded", running: "Running", queued: "Queued", suspended: "Waiting for a person",
       cancelled: "Cancelled", abandoned: "Abandoned" };
+    if (shownStatus(run) === "rejected") {
+      const node = failedNode(run);
+      const person = (run.escalations || []).filter((e) => e.resolution?.outcome === "fail").pop()?.resolution?.responder;
+      const lead = person ? `Rejected by ${person}` : "Rejected";
+      return { tone: "rejected", lead, title: lead, node_id: node ? node.node_id : null };
+    }
     if (run.status === "failed") {
       const node = failedNode(run);
-      return { tone: "failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
+      return { tone: "failed", lead: "Failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
     }
     return { tone: run.status, title: titles[run.status] || run.status, node_id: null };
   }
@@ -280,7 +278,7 @@
   // them finished (succeeded or failed), the share that succeeded and their p95 duration
   function workflowStats(runs) {
     const real = runs.filter((run) => !isDryRun(run));
-    const finished = real.filter((run) => ["succeeded", "failed"].includes(run.status));
+    const finished = real.filter((run) => ["succeeded", "failed"].includes(shownStatus(run)));
     const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
     return {
       last: real[0] || null,
@@ -574,7 +572,7 @@
   const STEP_TYPES = { task: "task", workflow: "runs an existing workflow", condition: "yes or no", switch: "one of several ways", approval: "a person decides", input: "a person does it", for_each: "for each item", merge: "puts results together", pick_best: "takes the best" };
   const stepType = (type) => STEP_TYPES[type] || type;
 
-  const api = { stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
+  const api = { shownStatus, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
     nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

@@ -500,7 +500,10 @@ class Trend(Model):
 class WorkflowKpis(Record):
     """A workflow's KPIs over its counted runs."""
 
-    success_rate: Optional[Number] = None
+    success_rate: Optional[Number] = Field(
+        None, description="Succeeded of the runs that no person rejected"
+    )
+    rejection_rate: Optional[Number] = Field(None, description="Rejected by a person, of all runs")
     duration_ms: Spread = Field(default_factory=Spread)
     tokens: Spread = Field(default_factory=Spread)
     trend: List[Trend] = Field(default_factory=list)
@@ -510,7 +513,8 @@ class NodeKpis(Record):
     """A node's KPIs over its executions in the counted runs (rates None: too few)."""
 
     executions: int
-    failure_rate: Optional[Number] = None
+    failure_rate: Optional[Number] = Field(None, description="Without rejections by a person")
+    rejection_rate: Optional[Number] = None
     skip_rate: Optional[Number] = None
     escalation_rate: Optional[Number] = None
     first_pass_rate: Optional[Number] = None
@@ -927,11 +931,44 @@ class ListedRun(RunSummary):
     )
 
 
+class RunCounts(Model):
+    """How many runs there are by status; ``failed`` without those a person ``rejected``."""
+
+    all: int
+    queued: int
+    running: int
+    suspended: int
+    succeeded: int
+    failed: int
+    rejected: int
+    cancelled: int
+    abandoned: int
+
+
+class LastDay(Model):
+    """The runs started in the last 24 hours, dry runs left out."""
+
+    runs: int
+    succeeded: int
+    failed: int
+    rejected: int
+    p95_ms: Optional[Number] = Field(description="Of the finished runs' durations")
+
+
+class RunsOverview(Model):
+    """Figures over all runs (or all of a workflow), whatever part of them is listed."""
+
+    counts: RunCounts
+    real_counts: RunCounts = Field(description="Dry runs left out")
+    last_day: LastDay
+
+
 class RunList(Model):
     """``GET /api/runs``."""
 
     runs: List[ListedRun]
     workflow_ids: List[str] = Field(description="The workflow IDs of all runs (for filters)")
+    overview: Optional[RunsOverview] = Field(None, description="Only with ``overview=true``")
 
 
 class BuildRecord(Record):

@@ -46,13 +46,13 @@ import logging
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .agent_memory import lesson_text
 from .events import record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
-from .workflow_exceptions import root_cause
+from .workflow_exceptions import RejectedError, is_rejection, root_cause
 
 if TYPE_CHECKING:
     from .assets import Asset
@@ -151,6 +151,13 @@ def _redact(value: Any, keys: frozenset[str]) -> Any:
 def _duration_ms(started_at: str, finished_at: str) -> float:
     delta = datetime.fromisoformat(finished_at) - datetime.fromisoformat(started_at)
     return round(delta.total_seconds() * 1000, 3)
+
+
+def was_rejected(node: Dict[str, Any]) -> bool:
+    """Whether a failed node execution failed by a person's decision."""
+    return node.get("status") == FAILED and (
+        bool(node.get("rejected")) or node.get("error_cause") == RejectedError.__name__
+    )
 
 
 class WorkflowStatusLogger:
@@ -326,6 +333,8 @@ class WorkflowStatusLogger:
                 "nodes_failed": nodes_failed,
                 "error": error,
             }
+            if status == FAILED:
+                update["rejected"] = run_id in self._rejected([run_id])
             self.store.update(self.runs_collection, {"run_id": run_id}, update)
             record_event(self.store, "run", run_id, status)
         record = {**run, **update}
@@ -444,6 +453,7 @@ class WorkflowStatusLogger:
             "finished_at": finished_at,
             "duration_ms": _duration_ms(node.get("started_at", finished_at), finished_at),
         }
+        rejected = is_rejection(error)
         if result is None:
             update.update(
                 {
@@ -475,6 +485,9 @@ class WorkflowStatusLogger:
                     "requires_human_review": metadata.get("requires_human_review"),
                 }
             )
+            rejected = bool(metadata.get("rejected"))
+        if rejected and update["status"] == FAILED:
+            update["rejected"] = True
         if self._node_status(node_run_id, update, only_if_open) is None:
             return
         level = {SUCCEEDED: logging.INFO, SKIPPED: logging.WARNING}.get(
@@ -670,7 +683,7 @@ class WorkflowStatusLogger:
         run = self.store.find_one(self.runs_collection, {"run_id": run_id})
         if run is None:
             return None
-        run = _public(run)
+        [run] = self.with_rejections([_public(run)])
         if include_nodes:
             run["nodes"] = self.get_node_runs(run_id)
         return RunRecord.model_validate(run)
@@ -737,7 +750,30 @@ class WorkflowStatusLogger:
         else:
             found = self.store.find(self.runs_collection, filters)
             found = sorted(found, key=lambda r: r.get("started_at") or "", reverse=True)
-        return [RunSummary.model_validate(_public(r)) for r in found]
+        return [RunSummary.model_validate(_public(r)) for r in self.with_rejections(found)]
+
+    def with_rejections(self, runs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Run documents, the failed ones with whether a person ``rejected`` them, also those
+        recorded before that was."""
+        unknown = [r["run_id"] for r in runs if r.get("status") == FAILED and "rejected" not in r]
+        rejected = self._rejected(unknown)
+        return [
+            {**r, "rejected": True} if r["run_id"] in rejected and "rejected" not in r else r
+            for r in runs
+        ]
+
+    def _rejected(self, run_ids: List[str]) -> Set[str]:
+        """Those of the failed runs that a person's rejection ended: of the node that
+        failed last."""
+        if not run_ids:
+            return set()
+        last: Dict[str, Dict[str, Any]] = {}
+        failed = {"run_id": {"$in": run_ids}, "status": FAILED}
+        for node in self.store.find(self.nodes_collection, failed):
+            known = last.get(node["run_id"])
+            if known is None or (node.get("finished_at") or "") >= (known.get("finished_at") or ""):
+                last[node["run_id"]] = node
+        return {run_id for run_id, node in last.items() if was_rejected(node)}
 
     # ------------------------------------------------------------------ helpers
 

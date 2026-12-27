@@ -1,6 +1,6 @@
 # Answer Requests
 
-How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. If the Studio asks for your name, [set it](getting-started.md#set-your-name) first.
+How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. The first time, the Studio asks for your name there.
 
 ## Find what is waiting
 

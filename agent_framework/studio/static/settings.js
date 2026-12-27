@@ -200,6 +200,10 @@ function serverOf(url) {
   try { return new URL(url).origin; } catch { return url; }
 }
 
+// Whether the project's settings on the page differ from what is saved (route() asks before it leaves them)
+let unsavedSettings = () => false;
+window.addEventListener("beforeunload", (event) => { if (unsavedSettings()) event.preventDefault(); });
+
 function projectSection(data) {
   const editable = data.editable;
   const inputs = {};
@@ -349,7 +353,7 @@ function projectSection(data) {
     inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
   }
   explain();
-  const save = async () => {
+  const collect = () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {
       if (field.servers) {
@@ -366,6 +370,10 @@ function projectSection(data) {
         : field.number ? (raw.trim() ? Number(raw) : null)
         : raw.trim() || null;
     }
+    return body;
+  };
+  const save = async () => {
+    const body = collect();
     for (const span of Object.values(errors)) fill(span);
     // The API key goes to a new server only when somebody on this machine says so
     const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
@@ -381,24 +389,33 @@ function projectSection(data) {
       fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
       return;
     }
+    unsavedSettings = () => false;
     forgetModels();  // the base URL may have changed
     forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     setTimeout(() => show(...settingsSections(result)), 1200);
   };
   // The Save bar sticks to the bottom of the window and says when there are unsaved changes
-  const dirty = el("span", { class: "muted small" });
+  const dirty = el("span", { class: "muted small", role: "status" });
+  const discard = el("button", { type: "button", hidden: "", onclick: () => { unsavedSettings = () => false; route(); } }, "Discard");
+  const saved = JSON.stringify(collect());
+  unsavedSettings = () => section.isConnected && JSON.stringify(collect()) !== saved;
+  const bar = el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), discard, dirty, message);
   const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
       editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
-        el("code", {}, data.root), "."]
+        el("code", {}, data.root), ". Unlike your own preferences above, changes here apply once you save them."]
         : "Read-only: the studio was started without a settings file."),
     Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
-    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), dirty, message) : message);
+    editable ? bar : message);
   for (const kind of ["input", "change"]) {
     section.addEventListener(kind, (event) => {
-      if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
+      if (!event.target.closest(".settings-group")) return;
+      const changed = unsavedSettings();
+      dirty.textContent = changed ? "Unsaved changes" : "";
+      discard.hidden = !changed;
+      bar.classList.toggle("unsaved", changed);
     });
   }
   return section;
