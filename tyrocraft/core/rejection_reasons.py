@@ -37,8 +37,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE = 10, 0.20
 #: The list of reasons for a node whose author named none
 DEFAULT_REASONS = ("Information is missing", "Information is wrong", "Not allowed")
-#: The keywords of a field with choices
-_CHOICES = {"enum", "oneOf", "anyOf"}
+#: The keywords of a schema that offers choices
+_CHOICES = {"enum", "const", "x-available"}
 _MAX_REASON_LENGTH = 100
 _EPSILON = 1e-9
 
@@ -114,7 +114,13 @@ def _findings(
     rejected = [record for record in records if _rejects(record["resolution"])]
     by_reason: Dict[str, List[Tuple[str, Record]]] = defaultdict(list)
     for record in rejected:
-        if reasons := given_reasons(record["resolution"].get("response")):
+        response, shown = record["resolution"].get("response"), record.get("context")
+        prefilled = [  # a form starts with the values shown under the same names
+            name
+            for name, value in (response.items() if isinstance(response, dict) else ())
+            if isinstance(shown, dict) and shown.get(name) == value
+        ]
+        if reasons := given_reasons(response, ignored=prefilled):
             by_reason[_same(reasons[0])].append((reasons[0], record))
     found = []
     named = []
@@ -221,7 +227,7 @@ def _with_list(action: Record, named: List[str]) -> Optional[Record]:
     if not isinstance(form, dict) or not isinstance(form.get("properties"), dict):
         return None
     fields = form["properties"]
-    if any(_CHOICES & set(field) for field in fields.values() if isinstance(field, dict)):
+    if _has_choices(list(fields.values())):
         return None
     extended = {
         **form,
@@ -234,6 +240,12 @@ def _with_list(action: Record, named: List[str]) -> Optional[Record]:
         },
     }
     return {**source, "inline": extended}
+
+
+def _has_choices(schema: Any) -> bool:
+    if isinstance(schema, dict):
+        return bool(_CHOICES & schema.keys()) or _has_choices(list(schema.values()))
+    return isinstance(schema, list) and any(_has_choices(part) for part in schema)
 
 
 def _evidence(node: Record, cases: List[Record], records: List[Record]) -> Record:

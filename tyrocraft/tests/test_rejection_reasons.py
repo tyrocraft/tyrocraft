@@ -70,6 +70,7 @@ class Desk:
         action: str = "reject",
         outcome: str = "fail",
         shown: Any = None,
+        more: Any = None,
     ) -> None:
         for _ in range(count):
             self._runs += 1
@@ -83,7 +84,10 @@ class Desk:
                 run_id=f"run-{self._runs}",
                 workflow_id="expenses",
                 node_id="ask",
-                context={"request": {"amount": 5, "receipt": "a.pdf"} if shown is None else shown},
+                context={
+                    "request": {"amount": 5, "receipt": "a.pdf"} if shown is None else shown,
+                    **(more or {}),
+                },
             )
             who = ["ada", "bo"][self._runs % 2]
             self.escalations.resolve(asked.escalation_id, action, response, who)
@@ -179,6 +183,12 @@ class TestReasons:
         definition["nodes"][0]["input_mapping"]["reason"] = {"from": "workflow_input.reason"}
         desk.decide(20, MISSING)
         assert len(desk.suggested(definition)) == 1
+
+    def test_a_value_that_the_form_started_with_is_no_reason(self, desk: Desk) -> None:
+        desk.decide(20, {"reason": "Vacation"}, more={"reason": "Vacation"})
+        assert desk.suggested() == []
+        desk.decide(20, MISSING, more={"reason": "Vacation"})
+        assert [r["evidence"]["reason"] for r in desk.suggested()] == ["Receipt is missing"]
 
     def test_a_reason_in_several_lines(self, desk: Desk) -> None:
         desk.decide(10, {"reason": "No\nreceipt"})
@@ -316,12 +326,25 @@ class TestListOfReasons:
             {"source_type": "file", "file_path": "reasons.json"},
             ANY,
             {**ANY, "inline": {"type": "object", "properties": {"grund": {"enum": ["a", "b"]}}}},
-            {**ANY, "inline": {"type": "object", "properties": {"reason": {"oneOf": [{}]}}}},
+            {
+                **ANY,
+                "inline": {"type": "object", "properties": {"all": {"items": {"enum": ["a"]}}}},
+            },
+            {
+                **ANY,
+                "inline": {"type": "object", "properties": {"reason": {"oneOf": [{"const": 1}]}}},
+            },
         ],
     )
     def test_not_for_a_form_with_choices_or_one_to_leave_alone(self, desk: Desk, form: Any) -> None:
         desk.decide(20)
         assert desk.suggested(_workflow(APPROVE, {**REJECT, "response_schema": form})) == []
+
+    def test_for_a_text_that_may_be_null(self, desk: Desk) -> None:
+        desk.decide(20)
+        text = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        form = {**ANY, "inline": {"type": "object", "properties": {"note": text}}}
+        assert len(desk.suggested(_workflow(APPROVE, {**REJECT, "response_schema": form}))) == 1
 
     def test_not_for_few_rejections(self, desk: Desk) -> None:
         desk.decide(9)

@@ -919,19 +919,25 @@ def test_a_change_of_one_action_leaves_the_others_alone() -> None:
         "function applyChanges(" + _function(analytics, "applyChanges").split("\n}\n")[0] + "\n}"
     )
     actions = [{"id": "ask_boss"}, {"id": "reject", "label": "No"}]
-    definition = {"nodes": [{"node_id": "ask", "human_config": {"actions": actions}}]}
+    definition: Dict[str, Any] = {
+        "nodes": [{"node_id": "ask", "human_config": {"actions": actions}}, {"node_id": "tool"}]
+    }
     changes = [
-        {"node_id": "ask", "path": f"human_config.actions.{name}.response_schema", "value": 1}
-        for name in ("reject", "gone")
+        {"node_id": node_id, "path": f"human_config.actions.{name}.response_schema", "value": 1}
+        for node_id, name in (("ask", "reject"), ("ask", "gone"), ("tool", "reject"))
     ]
     call = f"console.log(JSON.stringify(applyChanges({json.dumps(definition)}, {json.dumps(changes)})))"
     done = subprocess.run(
         ["node", "-e", f"{source}\n{call}"], capture_output=True, text=True, timeout=60, check=True
     )
     applied = json.loads(done.stdout)
-    [ask] = applied["definition"]["nodes"]
+    ask, tool = applied["definition"]["nodes"]
+    assert tool == {"node_id": "tool"}
     assert ask["human_config"]["actions"] == [actions[0], {**actions[1], "response_schema": 1}]
-    assert applied["problems"] == ["no human_config.actions.gone.response_schema in this version"]
+    assert applied["problems"] == [
+        f"no human_config.actions.{name}.response_schema in this version"
+        for name in ("gone", "reject")
+    ]
 
 
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:

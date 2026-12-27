@@ -384,7 +384,9 @@ function applyChanges(definition, changes) {
     }
     const keys = change.path.split(".");
     const last = keys.pop();
-    for (const key of keys) {
+    // A step of another type now: it has no such settings
+    if (change.node_id && keys.length && !target[keys[0]]) target = null;
+    for (const key of target ? keys : []) {
       // In a list such as a person's actions, the part with that ID
       target = Array.isArray(target) ? target.find((part) => part?.id === key) : (target[key] ??= {});
       if (!target) break;
