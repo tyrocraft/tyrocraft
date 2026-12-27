@@ -127,6 +127,8 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
             merged["input"], dict
         ):
             raise Invalid("workflow_file (a workflow file) and input (an object) are required")
+        if not isinstance(merged.get("cron"), str):
+            raise Invalid("cron is required: when it runs, e.g. '0 9 * * 1-5'")
         fields = {k: merged[k] for k in EDITABLE if k in merged}
         if document != {"enabled": False}:  # one that can't run may still be switched off
             entry = runs.checked_workflow(

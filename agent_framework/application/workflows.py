@@ -18,6 +18,7 @@ from ..bpmn_export import to_bpmn
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.assets import AssetCatalog, AssetError
 from ..core.dependency_graph import execution_plan
+from ..core.mapping_fields import field_problems, source_schemas
 from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
@@ -343,6 +344,7 @@ def describe(ctx: "AppContext", entry: Record) -> Record:
         "definition": definition,
         "valid": valid,
         "errors": errors,
+        "checks_skipped": [] if valid else ctx.validator.skipped_checks(definition),
         "unchecked_references": unchecked_references(definition) if definition else [],
         "schemas": schema_references(definition) if definition else [],
         "diagram": diagram(definition) if definition else None,
@@ -383,8 +385,7 @@ def example_input(ctx: "AppContext", definition: Record) -> Any:
     examples = definition["workflow_input"].get("examples")
     if examples:
         return examples[0]
-    resolver = SchemaResolver(ctx.schema_loader())
-    return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
+    return full_instance(_own_schemas(ctx, definition).get("workflow_input"))
 
 
 def list_workflows(ctx: "AppContext") -> WorkflowList:
@@ -429,24 +430,31 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
         raise NotFound(f"No workflow file '{file}'")
     detail = describe(ctx, entry)
     run = _run_form(ctx, entry["definition"], detail["valid"])
-    schemas = (
-        SchemaResolver(ctx.schema_loader(ctx.catalog())).resolve_workflow_schemas(
-            entry["definition"]
-        )
-        if detail["valid"]
-        else {}
-    )
+    schemas = _own_schemas(ctx, entry["definition"]) if detail["valid"] else {}
     return WorkflowDetail.model_validate(
         {
             "file": file,
             "prebuilt": entry.get("prebuilt", False),
             "revision": entry.get("revision"),
             **detail,
-            "input_schema": schemas.get("input_schema"),
-            "output_schema": schemas.get("output_schema"),
+            "input_schema": schemas.get("workflow_input"),
+            "output_schema": schemas.get("workflow_output"),
             "run": run,
         }
     )
+
+
+def _own_schemas(ctx: "AppContext", definition: Record) -> Dict[str, Any]:
+    """The workflow's resolved input and output schema; one that can't be found is left out,
+    and among the warnings of the run form."""
+    resolver = SchemaResolver(ctx.schema_loader(ctx.catalog()))
+    found: Dict[str, Any] = {}
+    for name in ("workflow_input", "workflow_output"):
+        try:
+            found[name] = resolver.resolve_schema(definition[name]["schema"], node_id=name)
+        except (KeyError, WorkflowError):
+            continue
+    return found
 
 
 def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -> WorkflowExport:
@@ -555,10 +563,22 @@ def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
         "needs_model": needs_model,
         "model": ctx.default_model,
         "input": example_input(ctx, definition) if valid else None,
-        "warnings": _unknown_models(ctx, definition) + _pin_warnings(ctx, definition)
+        "warnings": _schema_warnings(ctx, definition)
+        + _unknown_models(ctx, definition)
+        + _pin_warnings(ctx, definition)
         if valid
         else [],
     }
+
+
+def _schema_warnings(ctx: "AppContext", definition: Record) -> List[str]:
+    """Schemas that can't be found, and fields that mappings read but no schema declares. What
+    would stop a run comes first (``WorkflowEngine.preflight``)."""
+    assets = ctx.catalog()
+    resolver = SchemaResolver(ctx.schema_loader(assets), ctx.prompt_loader(assets))
+    schemas, problems = source_schemas(definition, resolver)
+    errors, warnings = field_problems(definition, schemas)
+    return [*problems, *errors, *warnings]
 
 
 def _pin_warnings(ctx: "AppContext", definition: Record) -> List[str]:

@@ -452,7 +452,11 @@ def _seconds(duration_ms: Any) -> str:
 
 
 def _render_validation(result: Dict[str, Any]) -> str:
-    return "\n".join(result["errors"]) if not result["valid"] else "valid"
+    lines = result["errors"] if not result["valid"] else ["valid"]
+    warnings = [f"warning: {w}" for w in (result.get("run") or {}).get("warnings") or []]
+    skipped = result.get("checks_skipped")
+    more = [f"not checked yet: {', '.join(skipped)}"] if skipped else []
+    return "\n".join([*lines, *more, *warnings])
 
 
 #: How the text form of a method's result differs from :func:`render`

@@ -7,7 +7,7 @@ becomes ``{"error", "errors"?, ...details}`` with its status
 (:func:`~.base.error_response`). The OpenAPI description is at ``/openapi.json``.
 """
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -60,4 +60,19 @@ def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None)
     app.state.ctx = ctx
     for router in ROUTERS:
         app.include_router(router)
+    describe = app.openapi
+
+    def openapi() -> Dict[str, Any]:
+        """The description, with the models that request bodies refer to (``base.body``)."""
+        if app.openapi_schema is None:
+            known = describe().setdefault("components", {}).setdefault("schemas", {})
+            for operations in describe()["paths"].values():
+                for operation in operations.values():
+                    content = operation.get("requestBody", {}).get("content", {})
+                    schema = content.get("application/json", {}).get("schema", {})
+                    for name, model in schema.pop("$defs", {}).items():
+                        known.setdefault(name, model)
+        return describe()
+
+    app.openapi = openapi  # type: ignore[method-assign]
     return app
