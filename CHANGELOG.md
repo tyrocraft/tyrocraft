@@ -18,6 +18,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 ### Added
 
 - Several runs at the same time on one `WorkflowEngine`.
+- `agent-framework run FILE` runs a workflow file at any path. The commands' help is written for their users, and a mistyped command names the closest.
+- A task node needs no `model_requirements`, and its prompt can be short.
 - `--output-only` for runs, `--version`, `--no-worker` for `mcp`, `--allowed-host`.
 - `runs resume` goes on with a run whose question was answered, or whose process has ended.
 - Type information for users of the package (`py.typed`).
@@ -31,6 +33,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ### Fixed
 
+- Commands that only read no longer create `~/.agent-framework`.
 - A missing schema file of a workflow is explained instead of answering 500, as are a schedule without `cron` and paths that can't exist.
 - Runs left behind by a process that ended go on at once in the next Studio, worker or MCP server, and can be cancelled. SIGTERM is handled like Ctrl-C.
 - `max_parallel_nodes` of a workflow no longer applies to later runs and to child workflows.

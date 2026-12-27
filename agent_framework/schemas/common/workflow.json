@@ -106,7 +106,7 @@
         },
         "model_requirements": {
           "$ref": "#/$defs/node_model_requirements",
-          "description": "What the model has to be able to do, or which one to use (default: the engine's default_model, or the best one of the model registry)"
+          "description": "What the model has to be able to do, or which one to use (default: the engine's default_model, else a model of the registry)"
         },
         "execution_config": {
           "$ref": "#/$defs/node_execution_config",
