@@ -227,7 +227,7 @@ class StudioSettings:
     recommendation_limit_share: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from people's decisions: the percentage of these decisions that must be the same",
+            "help": "Recommendations from people's decisions: the percentage of these decisions that must be approvals",
             "default_text": f"{DEFAULT_LIMIT_SHARE * 100:.0f}",
         },
     )

@@ -21,8 +21,8 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   members, at the same time, also inside other nodes. The estimate is an upper limit, from
   the nodes' median durations (:func:`~tyrocraft.core.analytics.node_durations`).
 - ``limit`` (only with the ``definition``): a condition asks a person beyond a limit, and
-  people nearly always decide the same way up to another one: move it there. Or they decide
-  too many of the random checks since then another way: move it back
+  people nearly always approve up to another one: move it there. Or they don't approve too
+  many of the random checks since then: move it back
   (:mod:`~tyrocraft.core.decision_limits`).
 
 A comparison needs ``min_executions`` on both sides. ``delta`` and
@@ -762,7 +762,7 @@ def recommendations(
     ``definition``.
 
     ``limit`` looks at the last ``last`` decisions at each human node instead: a new limit
-    needs ``limit_cases`` of them, ``limit_share`` of them equal, and still sends
+    needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
     ``check_share`` of the cases it exempts to a person."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
@@ -807,8 +807,9 @@ def recommendations(
         found += [_rec(**finding) for finding in moved]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
     needs = {
-        "error": f"{min_executions} executions with the error and {_percent(error_share)} of all",
-        "speed": f"{min_executions} executions of each step, and {_percent(delta)} and "
+        "lessons": f"{compared}, by more than chance",
+        "error": f"{min_executions} executions with the error and {error_share * 100:g}% of all",
+        "speed": f"{min_executions} executions of each step, and {delta * 100:g}% and "
         f"{_seconds(MIN_GAIN_MS)} of the run time to gain",
     }
     for recommendation in found:  # the thresholds it met, in words

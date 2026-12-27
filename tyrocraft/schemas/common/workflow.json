@@ -630,7 +630,7 @@
         "on_timeout": { "type": "string", "description": "The id of the action taken when timeout_seconds passes" },
         "suggest_limits": {
           "type": "boolean",
-          "description": "Whether recommendations may suggest to ask this node less often, when a condition with a limit leads to it and people nearly always decide the same way. Unset: yes, unless an action approves tool calls."
+          "description": "Whether recommendations may suggest to ask this node less often, when a condition with a limit leads to it and people nearly always take the first action. Unset: yes, unless an action approves tool calls."
         },
         "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/human_action" } }
       },

@@ -60,7 +60,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
-| `limit` | People nearly always decide the same way on the cases that a condition's limit sends them, or decide differently on the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
+| `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
 
 Each rule needs enough evidence, by [thresholds](#thresholds) that you can set.
 
@@ -86,7 +86,7 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | | the same, and `error` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
 | Validation errors | `error` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error |
 | People's decisions | `limit` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit |
-| | `limit` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be the same |
+| | `limit` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals |
 | | `limit` | `check_share` | `recommendation_check_share` | 20% | Share of the exempted cases that still goes to a person: not a threshold, but what the suggested change sets |
 
 Shares are fractions as options (`0.2`) and percentages as settings (`20`).
@@ -111,15 +111,15 @@ The run time is that of the critical path: the chain of nodes with the largest s
 
 ### Decision limits
 
-A [conditional node](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node) such as `reimbursement.output.results.0.value > 100` sends the cases over its limit to a [human node](human-in-the-loop.md). If people nearly always take the same action up to some higher value, the `limit` rule suggests that value as the new limit:
+A [conditional node](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node) such as `reimbursement.output.results.0.value > 100` sends the cases over its limit to a [human node](human-in-the-loop.md). If people nearly always approve up to some higher value, the `limit` rule suggests that value as the new limit:
 
 > 38 of 38 cases (decided by 3 people from 2026-10-01 to 2026-12-20, UTC) between 100 and 150 got the answer “Approve” at approve.
 
 It counts decisions, so it needs no model, and like `speed` it needs the `definition`. The escalations must be in the status logger's store.
 
-- **Enough evidence.** At least `limit_cases` decisions between the two limits, `limit_share` of them the same ([thresholds](#thresholds)). This must also hold for any `limit_cases` neighbouring values, so that a cluster of rejections ends the range.
+- **Enough evidence.** At least `limit_cases` decisions between the two limits, `limit_share` of them approvals ([thresholds](#thresholds)). This must also hold for any `limit_cases` neighbouring values, so that a cluster of rejections ends the range, and half of `limit_cases` must lie in the outer half of the range, so that a single high value doesn't stretch it.
 - **Which conditions.** Those that compare one value with a number (`>`, `>=`, `<`, `<=`) and have exactly one human node as a branch, whose `input_mapping` shows people that value or an object it is in.
-- **Which decisions.** The last 200 at the human node (`last`). Decisions by timeout don't count. Only an answer that lets the run go on (outcome `continue`) can be spared; one with an edit or a note counts as an exception, since the run would miss it.
+- **Which decisions.** The last 200 at the human node (`last`). Decisions by timeout don't count. An approval is the node's **first** action, if its outcome is `continue`: the one a dry run takes too. So put the approval first. Every other action is an exception, and so is an approval with an edit or a note, since the run would miss it. Decisions under earlier versions of the workflow count too.
 - **Values.** The suggestion names the old and the new limit, which may be the value of a case, and how many people decided when. Exceptions are only links to their requests (`evidence["exceptions"]`), without values or names.
 - **Switching it off or on.** `human_config.suggest_limits: false` leaves a human node out. One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
-- **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, get another answer than usual, the rule suggests to set the limit back.
+- **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, aren't approved, the rule suggests to set the limit back, and doesn't suggest one beyond these checks again while they are among the last decisions.

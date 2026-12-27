@@ -35,6 +35,7 @@ ACTIONS: List[Dict[str, Any]] = [
     {"id": "approve", "label": "Approve", "outcome": "continue"},
     {"id": "note", "label": "Approve with a note", "outcome": "continue", "response_schema": ANY},
     {"id": "reject", "label": "Reject", "outcome": "fail"},
+    {"id": "decline", "label": "Decline", "outcome": "continue"},
 ]
 
 
@@ -152,13 +153,13 @@ class TestSuggestion:
         desk.decide(range(110, 148))
         desk.decide([112.75], "reject")
         [found] = desk.suggested()
-        assert found["id"] == "limit:check"
+        assert found["id"] == "limit:check:100"
         assert found["title"] == "Raise the limit of check from 100 to 140"
         assert found["evidence"]["people"] == 3
-        assert (found["evidence"]["cases"], found["evidence"]["equal"]) == (32, 31)
+        assert (found["evidence"]["cases"], found["evidence"]["approved"]) == (32, 31)
         [exception] = found["evidence"]["exceptions"]
         assert set(exception) == {"run_id", "escalation_id"}
-        assert found["evidence"]["needs"] == "10 decisions, 90% of them the same"
+        assert found["evidence"]["needs"] == "10 decisions, 90% of them approvals"
         assert "112.75" not in json.dumps(found)  # no single value of a case
         today = datetime.now(UTC).date().isoformat()
         assert f"31 of 32 cases (decided by 3 people on {today}, UTC)" in found["detail"]
@@ -186,9 +187,45 @@ class TestSuggestion:
         desk.decide(range(164, 220))
         assert _conditions(desk.suggested()) == ["workflow_input.amount > 150"]
 
-    def test_nobody_is_asked_to_reject_unseen(self, desk: Desk) -> None:
-        desk.decide(range(110, 150), "reject")
+    @pytest.mark.parametrize("action", ["reject", "decline"])
+    def test_rejections_never_speak_for_a_limit(self, desk: Desk, action: str) -> None:
+        """Also those that let the run go on, for a later node that reads them."""
+        desk.decide(range(110, 150), action)
         assert desk.suggested() == []
+
+    def test_a_single_case_far_away_does_not_stretch_the_range(self, desk: Desk) -> None:
+        desk.decide([*range(101, 120), 1_000_000])
+        desk.decide([5000], "reject")
+        assert _conditions(desk.suggested()) == ["workflow_input.amount > 110"]
+
+    @pytest.mark.parametrize("approval_last", [True, False])
+    def test_cases_with_the_same_value_stay_together(self, desk: Desk, approval_last: bool) -> None:
+        desk.decide(range(101, 150))
+        for action in (
+            ["reject"] * 5 + ["approve"] if approval_last else ["approve"] + ["reject"] * 5
+        ):
+            desk.decide([150], action)
+        assert _conditions(desk.suggested()) == ["workflow_input.amount > 140"]
+
+    def test_cases_of_one_value(self, desk: Desk) -> None:
+        desk.decide([150] * 30)
+        assert _conditions(desk.suggested()) == ["workflow_input.amount > 150"]
+
+    def test_a_broken_node_does_not_hide_the_rest(self, desk: Desk) -> None:
+        desk.decide(range(110, 150))
+        definition = _workflow()
+        for i, broken in enumerate(
+            [
+                {"control": "x"},
+                {"if_true": ["ask"]},
+                {"control": {"condition": 1}},
+            ]
+        ):
+            node = copy.deepcopy(definition["nodes"][0])
+            node["node_id"] = f"broken_{i}"
+            node["conditional_config"].update(broken)
+            definition["nodes"].insert(0, node)
+        assert "limit:check:100" in [r["id"] for r in desk.suggested(definition)]
 
     def test_timeouts_do_not_count(self, desk: Desk) -> None:
         for amount in range(110, 130):
@@ -207,10 +244,12 @@ class TestSuggestion:
         assert desk.suggested() == []
 
     def test_an_answer_with_a_note_is_an_exception(self, desk: Desk) -> None:
+        first = _workflow(human={"actions": [ACTIONS[1], ACTIONS[0], *ACTIONS[2:]]})
         desk.decide(range(110, 130), "note", {"note": "only this once"})
-        assert desk.suggested() == []
+        assert desk.suggested(first) == []
         desk.decide(range(110, 130), "note", {"note": "", "more": []})
-        assert desk.suggested(limit_share=0.5)
+        assert len(desk.suggested(first, last=20)) == 1
+        assert desk.suggested(last=20) == []  # where another action is the approval
 
     @pytest.mark.parametrize(
         "options, count",
@@ -334,16 +373,22 @@ class TestInbox:
 
         old = _workflow()
         assert shown(old) == ["Raise the limit of check from 100 to 150"]
-        dismiss_recommendation(desk.status, "expenses", "limit:check", "ada")
+        dismiss_recommendation(desk.status, "expenses", "limit:check:100", "ada")
         assert shown(old) == []
         desk.decide(range(151, 201))  # people approve much more: worth another look
         assert shown(old) == ["Raise the limit of check from 100 to 200"]
-        accept_recommendation(desk.status, "expenses", "limit:check", "bo")
+        accept_recommendation(desk.status, "expenses", "limit:check:100", "bo")
         assert shown(old) == []
         desk.decide(range(110, 151))  # it wasn't changed after all
         assert shown(old) == ["Raise the limit of check from 100 to 200"]
+        dismiss_recommendation(desk.status, "expenses", "limit:check:100", "cy")
+        desk.decide(range(201, 251))
+        assert shown(_workflow("workflow_input.amount > 200")) == [  # another limit by now
+            "Raise the limit of check from 200 to 250"
+        ]
         log = decisions(desk.status.store, "expenses")
         assert [(d.kind, d.node_id, d.accepted, d.by) for d in log] == [
+            ("limit", "check", False, "cy"),
             ("limit", "check", True, "bo"),
             ("limit", "check", False, "ada"),
         ]
@@ -362,13 +407,27 @@ class TestChecks:
         assert desk.suggested(raised) == []
         desk.decide([121], "reject", control=True)
         [found] = desk.suggested(raised)
-        assert found["id"] == "limit:check:restore"
+        assert found["id"] == "limit:check:restore:150"
         assert found["title"] == "Set the limit of check back from 150 to 100"
-        assert (found["evidence"]["cases"], found["evidence"]["equal"]) == (10, 8)
+        assert (found["evidence"]["cases"], found["evidence"]["approved"]) == (10, 8)
         assert _conditions([found]) == ["workflow_input.amount > 100"]
-        needs = "2 checks and more than 10% of them answered differently"
+        needs = "2 checks, and more than 10% of them, not approved"
         assert found["evidence"]["needs"] == needs
         assert desk.suggested(raised, limit_share=0.8) == []
+
+    def test_checks_that_nobody_approves(self, desk: Desk) -> None:
+        raised = _workflow("workflow_input.amount > 150", control=self.CONTROL)
+        desk.decide(range(110, 140), "decline", control=True)
+        assert _conditions(desk.suggested(raised)) == ["workflow_input.amount > 100"]
+
+    def test_a_restored_limit_is_not_raised_past_the_wrong_checks(self, desk: Desk) -> None:
+        desk.decide(range(101, 151))
+        desk.decide(range(110, 131), control=True)
+        desk.decide([135, 136, 137], "reject", control=True)
+        desk.decide(range(151, 211))
+        restored = _workflow(control=self.CONTROL)  # as the suggestion leaves it
+        for condition in _conditions(desk.suggested(restored)):
+            assert float(condition.split()[-1]) < 137
 
     def test_a_limit_raised_again_checks_from_the_first_one(self, desk: Desk) -> None:
         control = {**self.CONTROL, "share": 0.05}
@@ -470,6 +529,12 @@ class TestEngine:
         assert runs.asked(_workflow("workflow_input.amount > 80", control=control), [90]) == [
             (90, False)
         ]
+
+    def test_a_mistake_in_the_control_fails_every_run(self, runs: Runs) -> None:
+        """Not a random share of them."""
+        control = {"condition": "workflow_input.amont > 100", "share": 0}
+        raised = _workflow("workflow_input.amount > 150", control=control)
+        assert not runs.engine.execute(raised, {"amount": 120}).success
 
     def test_the_output_says_so(self, runs: Runs) -> None:
         control = {"condition": "workflow_input.amount > 100", "share": 1}

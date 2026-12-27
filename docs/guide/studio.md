@@ -289,7 +289,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `degradation_min_executions` | Trends and recommendations: how many executions each side of such a comparison needs | 10 | none |
 | `recommendation_error_share` | Recommendations from validation errors: the percentage of a node's executions that must get the same error | 20 | none |
 | `recommendation_limit_cases` | Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs | 10 | none |
-| `recommendation_limit_share` | Recommendations from people's decisions: the percentage of these decisions that must be the same | 90 | none |
+| `recommendation_limit_share` | Recommendations from people's decisions: the percentage of these decisions that must be approvals | 90 | none |
 | `recommendation_check_share` | Recommendations from people's decisions: the percentage of the cases a new limit exempts that still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs | 20 | none |
 | `hold_back_decisions` | The Inbox [holds back](analytics.md#recommendations) suggestions that people keep declining: it looks at the last N decisions on a source's suggestions of one kind in the workflow | 10 | none |
 | `hold_back_below` | It holds them back when less than this percentage of those decisions accepted | 10 | none |

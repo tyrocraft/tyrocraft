@@ -36,7 +36,7 @@ for escalation in escalations.query(status="open"):
 
 ## Asking less often
 
-When a condition with a limit decides whether a person is asked, and people nearly always decide the same way, the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a wrong limit is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_limits` switches the suggestions off for a node, or on for one that approves tool calls.
+When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a wrong limit is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_limits` switches the suggestions off for a node, or on for one that approves tool calls.
 
 ## When a node fails
 

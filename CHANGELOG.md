@@ -4,7 +4,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
-- **Learning without a model** (experimental): when a condition asks a person and they nearly always decide the same way, the recommendations [suggest a new limit](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#decision-limits). After the change, a random share of the cases still goes to a person.
+- **Learning without a model** (experimental): when a condition asks a person and they nearly always approve, the recommendations [suggest a new limit](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#decision-limits). After the change, a random share of the cases still goes to a person.
 - **Thresholds of recommendations** are project settings, together in the Studio's settings, and each recommendation says which it met: [all thresholds](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#thresholds).
 - **Fixed:** a child workflow that failed before its first node, for example because of an invalid input, called the `on_error` hook of the workflow that runs it.
 

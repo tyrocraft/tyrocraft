@@ -34,7 +34,7 @@ Click a workflow to see how it developed. Beside the heading **Workflow** you ch
 When the runs show clearly enough what would help, the workflow's page lists it under **Recommendations**, with the evidence. New ones also appear in the **Inbox**.
 
 - **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
-- **A new limit**, such as *Raise it to 150*, is suggested when a condition asks a person and they nearly always decide the same way. After the change some cases, picked at random, still go to a person. If they decide differently, the Studio suggests to go back.
+- **A new limit**, such as *Raise it to 150*, is suggested when a condition asks a person and they nearly always approve. After the change some cases, picked at random, still go to a person. If too many of them aren't approved, the Studio suggests to go back.
 - Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
 - **Speed** suggestions say how much time a run could save at best, and which steps take the most. Before you apply one, check that steps which write or send something may run in another order.
 - A suggestion can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.

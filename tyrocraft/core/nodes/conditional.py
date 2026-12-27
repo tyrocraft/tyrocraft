@@ -63,7 +63,9 @@ class ConditionalNodes(ConditionBase):
 
     def _is_checked(self, config: Dict[str, Any], result: bool, node_id: str) -> bool:
         """Whether a person is asked although the condition's ``result`` asks nobody: at random,
-        but the same for every retry. Never the other way round, and not in a dry run."""
+        but the same for the node's own retries. Never the other way round, and not in a dry
+        run. The control's condition is always evaluated: a mistake in it fails every such run,
+        not a random share."""
         control = config.get("control")
         if not control or isinstance(self._llm_client, DryRunClient):
             return False
@@ -71,8 +73,6 @@ class ConditionalNodes(ConditionBase):
         taken, other = ("if_true", "if_false") if result else ("if_false", "if_true")
         if types.get(config.get(taken)) == "human" or types.get(config.get(other)) != "human":
             return False
-        execution = current_node_run_id.get() or uuid.uuid4().hex
-        return (
-            in_control_group(execution, control["share"])
-            and self._evaluate_condition(control["condition"], node_id) is not result
-        )
+        if self._evaluate_condition(control["condition"], node_id) is result:
+            return False
+        return in_control_group(current_node_run_id.get() or uuid.uuid4().hex, control["share"])
