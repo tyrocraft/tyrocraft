@@ -29,6 +29,25 @@ docs: `README.md`, `docs/`. Read only what the task touches.
    is and change in the same PR; each fact lives on one page (others link to it); never edit
    between `BEGIN/END GENERATED` markers by hand — change the code or the generator.
 
+## What reviews keep finding
+
+Check your change against these before you ask for a review ([more rules](docs/DEVELOPMENT.md#writing-code)):
+
+- **Never turn a safe request into a real one.** A misspelled, misplaced or wrongly typed safety
+  argument (dry run, read-only, approval) is refused, never ignored.
+- **Old calls keep working**: subclasses, arguments by position, stored runs, settings files.
+  Try the old way in a test, not only the new one.
+- **One bad item doesn't hide the rest**: a broken workflow, file or server in a list is skipped
+  and logged, or shown with its error.
+- **Every limit says so**: a cut list has its total and a way to the rest, for *each* list.
+- **Times carry their zone**; the store's are UTC without saying so.
+- **State that changes under you**: files deleted or replaced while open, two quick saves, a page
+  that redraws while someone types or has the focus there.
+- **The test has to be able to fail**: see it fail without the change. `conftest.py` makes every
+  test client local, so also try scripts and commands outside pytest.
+- **Compare with every acceptance criterion** of the issue before it is closed. What can't be
+  verified here (hosted CI, a real model, macOS) is named as open, not as done.
+
 ## Checks
 
 `scripts/ci_local.sh` mirrors `.github/workflows/ci.yml` (docs, ruff check, ruff format,
@@ -55,5 +74,8 @@ commit: run it again after every push that changes code.
 or agent that didn't write it, for correctness and security. Post its findings on the PR and deal
 with them before the merge:
 `core/workflow_engine.py`, `core/node_executor.py`, `core/nosql_engine.py`, `core/mcp_tools.py`,
-`core/resume.py`, `runtime/`, `application/settings.py`, `interfaces/api/`, `interfaces/guard.py`,
-`studio/mcp.py`.
+`core/resume.py`, `mcp_server.py`, `runtime/`, `application/settings.py`, `interfaces/api/`,
+`interfaces/guard.py`, `studio/mcp.py`.
+
+Fixes of findings are new code: those of serious findings get another look, since later reviews
+found new defects in the fixes of earlier ones.

@@ -40,7 +40,7 @@ volumes:
 
 ## Health
 
-`GET /health` answers 200 with `{"status": "ok"}`, or 503 if the store can't be read. It says nothing about the model server: runs that need it fail with the reason.
+`GET /health` answers 200 with `{"status": "ok"}`, or 503 if the store can't be read, or if its file was deleted or replaced since the Studio opened it: restart the Studio then. It says nothing about the model server: runs that need it fail with the reason.
 
 ## Backup, upgrade, and going back
 
