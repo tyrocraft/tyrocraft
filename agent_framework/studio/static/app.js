@@ -1789,7 +1789,7 @@ function runPanel(detail, params) {
         location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
         return;
       }
-      fill(message, problems(body));
+      showProblems(message, body, panel);
     } catch (error) {
       fill(message, el("p", { class: "error" }, error.message));
     }
@@ -3354,6 +3354,36 @@ async function postJson(url, body) {
   return { response, body: await response.json() };
 }
 
+// Shows a refused request's validation errors at the fields of the form in container, the first
+// with the focus; what belongs to no field, and the original messages, go into message
+function showProblems(message, body, container) {
+  for (const field of container.querySelectorAll("[aria-invalid]")) {
+    field.removeAttribute("aria-invalid");
+    field.removeAttribute("aria-describedby");
+  }
+  for (const note of container.querySelectorAll(".field-error")) note.remove();
+  const rest = [];
+  const originals = [];
+  let first = null;
+  for (const error of body.errors || []) {
+    const found = window.studioLib.fieldError(error);
+    const field = found && container.querySelector(`[data-field="${CSS.escape(found.field)}"]`);
+    if (!field) { rest.push(found ? `${found.field || "Input"}: ${found.text}` : error); if (found) originals.push(error); continue; }
+    originals.push(error);
+    const id = `field-error-${++schemaFields}`;
+    const control = field.querySelector("input, select, textarea");
+    control?.setAttribute("aria-invalid", "true");
+    control?.setAttribute("aria-describedby", id);
+    field.append(el("p", { class: "error small field-error", id }, found.text));
+    first ??= control;
+  }
+  fill(message, first && !rest.length ? el("p", { class: "error" }, "Some fields need another look: see above.")
+    : [el("p", { class: "error" }, body.error), rest.length ? el("ul", { class: "errors" }, rest.map((e) => el("li", {}, e))) : null],
+  originals.length ? el("details", { class: "muted small" }, el("summary", {}, "Details"),
+    el("ul", { class: "errors" }, originals.map((e) => el("li", {}, e)))) : null);
+  first?.focus();
+}
+
 function problems(body) {
   return [el("p", { class: "error" }, body.error),
     body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null];
@@ -3576,11 +3606,13 @@ function schemaForm(schema, state, readKey = null) {
     const options = reading ? null : choices(s);
     const itemKey = t === "array" && !choices(s.items) ? keyOf(s.items) : undefined;
     const [note, say] = fieldNote();
+    // Where its value is, as validation errors name it ("a.b"), to show them here
+    const place = reading || depth === 0 ? {} : { "data-field": String(path).split("/").slice(1).join(".") };
     let node; // the field, drawn anew with a pasted value
     const use = async (text) => {
       const allowed = await (t === "array" ? choices(itemKey ? s.items.properties[itemKey] : s.items) : options);
       set(fieldValue(s, text, allowed, itemKey));
-      const next = field(s, get, set, label, required);
+      const next = field(s, get, set, label, required, path, depth);
       node.replaceWith(next);
       next.dispatchEvent(new Event("input", { bubbles: true }));
       next.querySelector("input, select, textarea")?.focus();
@@ -3609,7 +3641,7 @@ function schemaForm(schema, state, readKey = null) {
     // The label names the control beside the buttons; a set of checkboxes has none
     const framed = (control, id = null) => {
       if (id) control.id = id;
-      node = el("div", { class: "field" },
+      node = el("div", { class: "field", ...place },
         el("div", { class: "field-head" },
           el(id ? "label" : "div", id ? { for: id } : {}, label, required ? " *" : "",
             s.description ? el("div", { class: "muted" }, s.description) : null),
@@ -3621,7 +3653,7 @@ function schemaForm(schema, state, readKey = null) {
     const fieldset = (names) => {
       const properties = s.properties || {};
       const value = () => (get() && typeof get() === "object" ? get() : {});
-      node = el("fieldset", { class: "schema-object" },
+      node = el("fieldset", { class: "schema-object", ...place },
         label ? el("legend", { class: "field-head" }, label, actions) : null, note,
         names.map((name) => field(properties[name] ?? {},
           () => value()[name],
@@ -3711,7 +3743,7 @@ function escalationAction(e, message) {
       route();
       return true;
     }
-    fill(message, problems(result));
+    showProblems(message, result, view);
     return false;
   };
 }
