@@ -362,6 +362,8 @@ def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_pat
             await picker.getByRole("button", { name: "Choose this folder" }).click();
             await picker.waitFor({ state: "detached" });
             await page.getByRole("button", { name: "Discard" }).click();
+            // The form is drawn anew: a choice made in the old one would be lost
+            await until(async () => await page.getByLabel(/^Status store/).first().inputValue() !== "new.sqlite");
 
             await page.getByLabel(/^Project assets/).selectOption("store");
             await page.getByRole("button", { name: "Copy the folders' files into the store" }).click();
