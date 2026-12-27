@@ -29,8 +29,14 @@ def script() -> Any:
         ("# Agent Framework", "# Flow Smith"),
         ("Microsoft Agent Framework", "Microsoft Agent Framework"),
         ("~/.agent-framework/studio.json", "~/.agent-framework/studio.json"),
-        ("https://github.com/me/agent-framework/issues", "https://github.com/me/agent-framework/issues"),
-        ('{"server": "agent-framework", "tool": "x"}', '{"server": "agent-framework", "tool": "x"}'),
+        (
+            "https://github.com/me/agent-framework/issues",
+            "https://github.com/me/agent-framework/issues",
+        ),
+        (
+            '{"server": "agent-framework", "tool": "x"}',
+            '{"server": "agent-framework", "tool": "x"}',
+        ),
         ('"mcpServers": {"agent-framework": {', '"mcpServers": {"agent-framework": {'),
         ('OWN_MCP_SERVER = "agent-framework"', 'OWN_MCP_SERVER = "agent-framework"'),
     ],
