@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
+from .. import __version__
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.nosql_engine import resolve_store, store_problem
 
@@ -153,7 +154,11 @@ class StudioSettings:
         if not isinstance(document, dict):
             raise SettingsError({"settings": "must be a JSON object"})
         known = {f.name for f in fields(cls)}
-        errors = {name: "unknown setting" for name in document if name not in known}
+        errors = {
+            name: f"unknown setting: a version newer than {__version__} may have written it"
+            for name in document
+            if name not in known
+        }
         for name, value in document.items():
             if name in ("schemas", "prompts"):
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):

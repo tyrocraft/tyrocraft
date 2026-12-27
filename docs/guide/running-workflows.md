@@ -96,6 +96,8 @@ With `global_config.preserve_intermediate_outputs` (default `true`), `result.met
 
 ## Agent Memory
 
+> **Experimental.** Agent memory may change in any version ([levels](public-api.md#stable-and-experimental)).
+
 Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, one for each rule of the output schema that an output broke (even when a retry fixed it), for example ``` `answer` must be one of: "yes", "no". ``` On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
 
 ```python

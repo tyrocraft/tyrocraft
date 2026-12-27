@@ -1,6 +1,6 @@
 # Agent Framework
 
-A production-ready framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
+A framework (beta) for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery.
 
 ## Overview
 
@@ -28,18 +28,24 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of workflows and their runs that can also start runs
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
+### Stable and experimental
+
+The project is in beta. What is **stable** changes only after a deprecation; what is **experimental** may change or go in any version ([what that covers](docs/guide/public-api.md#stable-and-experimental)).
+
+| Level | Features |
+|---|---|
+| Stable | Engine, node types, schemas, stores, status log, human-in-the-loop, MCP tools, command line |
+| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API |
+
 ## Installation
 
 ### Prerequisites
 
-Python 3.11–3.14. Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
+Python 3.11–3.14, on Linux or macOS. The tests don't run on Windows: use [WSL](https://learn.microsoft.com/windows/wsl/) there. Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
 
 ```bash
 # macOS/Linux
 curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Windows
-powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 
 # Or with pip
 pip install uv
@@ -54,7 +60,7 @@ cd agent-framework
 
 # Create virtual environment and install dependencies
 uv venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+source .venv/bin/activate
 
 # Install the package in development mode
 uv pip install -e .

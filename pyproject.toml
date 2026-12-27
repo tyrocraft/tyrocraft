@@ -1,12 +1,11 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
 name = "agent-framework"
-version = "0.1.0"
-description = "A production-ready framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
-readme = "README.md"
+dynamic = ["version", "readme"]
+description = "A framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
@@ -22,6 +21,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
 ]
 
 dependencies = [
@@ -78,6 +78,21 @@ Homepage = "https://github.com/mn567250/agent-framework"
 Documentation = "https://github.com/mn567250/agent-framework/blob/main/README.md"
 Repository = "https://github.com/mn567250/agent-framework"
 Issues = "https://github.com/mn567250/agent-framework/issues"
+
+[tool.hatch.version]
+path = "agent_framework/__init__.py"
+
+# The package page doesn't resolve links to files of the repository
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)(?:\./)?([^)]+)\)'
+replacement = '](https://github.com/mn567250/agent-framework/blob/main/\1)'
+
+[tool.hatch.build.targets.sdist]
+exclude = ["agent_framework/tests", "HANDOVER.md", ".github"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["agent_framework"]
