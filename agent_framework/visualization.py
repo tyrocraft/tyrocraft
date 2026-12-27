@@ -154,7 +154,7 @@ def input_rejected(node_runs: Iterable[NodeRunRecord]) -> Set[str]:
     }
 
 
-def to_graph(
+def to_graph(  # noqa: C901
     workflow_definition: Dict[str, Any],
     node_status: Optional[Mapping[str, str]] = None,
     input_rejected: Iterable[str] = (),
@@ -332,7 +332,7 @@ def to_graph(
     }
 
 
-def to_mermaid(
+def to_mermaid(  # noqa: C901
     workflow_definition: Dict[str, Any],
     node_status: Optional[Mapping[str, str]] = None,
     input_rejected: Iterable[str] = (),

@@ -11,6 +11,7 @@ import itertools
 import logging
 import time
 import uuid
+import warnings
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -28,7 +29,6 @@ from typing import (
     Tuple,
     TypeVar,
     Union,
-    cast,
 )
 
 from ..dry_run import DryRunClient
@@ -37,16 +37,11 @@ from .agent_memory import NodeMemory
 from .assets import AssetCatalog, used_assets
 from .availability import (
     Available,
-    available_models,
-    available_tools,
-    uses_available,
 )
 from .builder_workflows import (
     MAX_BUILDER_WORKFLOWS,
-    check_offer,
-    has_tools,
-    workflow_record,
 )
+from .building import WorkflowBuilding
 from .checkpoints import CheckpointStore, Restored, current_path, path_key
 from .data_router import DataRouter
 from .dependency_graph import (
@@ -153,6 +148,19 @@ def _check_argument(valid: bool, name: str, got: Any, expected: str) -> None:
         raise AssertionError(f"Invalid {name}: {got}. Must be {expected}.")
 
 
+def _run_limits(limits: Optional[RunLimits], given: Dict[str, int]) -> RunLimits:
+    """``limits``, or one of the deprecated arguments ``given``."""
+    valid = limits is None or isinstance(limits, RunLimits)
+    _check_argument(valid, "limits", type(limits), "RunLimits-instance")
+    if not given:
+        return limits or RunLimits()
+    if limits is not None:
+        raise ValueError(f"Pass limits or {', '.join(given)}, not both")
+    message = f"{', '.join(given)}: pass limits=RunLimits(...) instead"
+    warnings.warn(message, DeprecationWarning, stacklevel=3)
+    return RunLimits(**given)
+
+
 def _is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and value > 0
 
@@ -228,8 +236,13 @@ class WorkflowEngine:
         unattended_tools: Iterable[str] = (),
         builder_workflows: Iterable[str] = (),
         max_builder_workflows: int = MAX_BUILDER_WORKFLOWS,
+        limits: Optional[RunLimits] = None,
     ):
         """Initialize the WorkflowEngine.
+
+        What most need: ``llm_client`` and ``default_model``; ``schema_dirs`` and
+        ``prompt_dirs`` for files of your own, ``status_logger`` to record runs,
+        ``escalations`` for people, ``mcp_servers`` for tools.
 
         Args:
             schema_loader: Optional SchemaLoader instance
@@ -247,21 +260,8 @@ class WorkflowEngine:
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Timeout of workflows that set none
                 (``global_config.workflow_timeout``)
-            default_node_timeout_seconds: Time limit per attempt of task nodes that
-                have none (``timeout`` or an inherited constraint; default: no limit)
-            timeout_override_seconds: Timeout of every workflow, whatever it sets
-                (``execute(timeout_seconds=...)`` still wins)
-            node_timeout_override_seconds: Time limit per attempt of every task
-                node, whatever it or an inherited constraint sets
-            default_max_tokens: ``max_tokens`` of task nodes that end up with none
-                (default: not sent, the server decides)
-            max_tokens_override: ``max_tokens`` of every task node, whatever it
-                sets; lowered to the model's output limit if the model registry
-                or the server gives one
-            default_token_budget: Token budget of runs whose workflow sets no
-                integer ``inherited_constraints.token_budget`` (default: no limit)
-            token_budget_override: Token budget of every run, whatever its
-                workflow sets; a child run has its own
+            limits: The time and token limits of its runs (:class:`RunLimits`). The arguments
+                with the names of its fields are deprecated
             model_registry_path: Optional path to model registry database
             status_logger: Optional WorkflowStatusLogger recording the status of
                 every run and node execution
@@ -335,15 +335,16 @@ class WorkflowEngine:
             ("default_timeout_seconds", default_timeout_seconds),
         ):
             _check_argument(_is_positive_int(number), name, type(number), "positive int-type")
-        limits = RunLimits(
-            default_node_timeout_seconds=default_node_timeout_seconds,
-            timeout_override_seconds=timeout_override_seconds,
-            node_timeout_override_seconds=node_timeout_override_seconds,
-            default_max_tokens=default_max_tokens,
-            max_tokens_override=max_tokens_override,
-            default_token_budget=default_token_budget,
-            token_budget_override=token_budget_override,
-        )
+        given = {
+            "default_node_timeout_seconds": default_node_timeout_seconds,
+            "timeout_override_seconds": timeout_override_seconds,
+            "node_timeout_override_seconds": node_timeout_override_seconds,
+            "default_max_tokens": default_max_tokens,
+            "max_tokens_override": max_tokens_override,
+            "default_token_budget": default_token_budget,
+            "token_budget_override": token_budget_override,
+        }
+        limits = _run_limits(limits, {k: v for k, v in given.items() if v is not None})
         for name, limit in vars(limits).items():
             valid = limit is None or _is_positive_int(limit)
             _check_argument(valid, name, repr(limit), "positive int-type")
@@ -636,133 +637,22 @@ class WorkflowEngine:
                 the MCP tools cannot be discovered, or one of the ``builder_workflows``
                 can't be offered
         """
-        from . import get_workflow_builder_definition
-
-        builder = get_workflow_builder_definition()
-        self._validate_llm_client(builder)
-        if available_models is None:
-            available_models = self._build_models()
-        if not available_models:
-            raise WorkflowError(
-                "No models available for the model recommender: pass available_models "
-                "to build(), configure a non-empty model registry (model_registry_path), "
-                "a server that lists its models or a default_model"
-            )
-        tools = self._discover_tools()
-        result = self.execute(
-            workflow_definition=builder,
-            workflow_input={
-                "task_clarifier_output": task_clarifier_output,
-                **({"execution_plan": execution_plan} if execution_plan else {}),
-                **({"without_model": True} if without_model else {}),
-            },
-            timeout_seconds=timeout_seconds,
-            run_id=run_id,
-            available={
-                "models": available_models,
-                "tools": tools,
-                "workflows": self._discover_workflows(tools),
-            },
+        return self._builder.build(
+            task_clarifier_output,
+            timeout_seconds,
+            available_models,
+            run_id,
+            execution_plan,
+            without_model,
         )
-        assembled = result.node_results.get("assemble")
-        if not result.success and assembled is not None and assembled.output:
-            result.output = assembled.output  # the invalid definition and its errors
-        return result
-
-    def _build_models(self) -> List[Dict[str, Any]]:
-        """The models :meth:`build` chooses from by default (see
-        :func:`~agent_framework.core.availability.available_models`)."""
-        return available_models(self._llm_client, self._model_registry_path, self._default_model)
-
-    def _discover_tools(self) -> List[Dict[str, Any]]:
-        """Every tool of the engine's MCP servers, as tool selector candidates.
-
-        Raises:
-            WorkflowError: If a server cannot be reached or there are too many tools
-        """
-        return available_tools(self._mcp_servers)
-
-    def _discover_workflows(
-        self, tools: Optional[List[Dict[str, Any]]] = None
-    ) -> List[Dict[str, Any]]:
-        """The ``builder_workflows`` as records (see
-        :mod:`~agent_framework.core.builder_workflows`); ``tools``: the available tools, if known.
-
-        Raises:
-            WorkflowError: One can't be offered, there are too many, or the tools they
-                call can't be discovered
-        """
-        if len(self._builder_workflows) > self._max_builder_workflows:
-            raise WorkflowError(
-                f"{len(self._builder_workflows)} workflows are offered to the workflow builder; "
-                f"a run takes at most {self._max_builder_workflows}. Offer fewer, or raise "
-                "max_builder_workflows."
-            )
-        offered = {}
-        for file in self._builder_workflows:
-            if problem := self.offer_problem(file):
-                raise WorkflowError(
-                    f"The workflow '{file}' can't be offered to the workflow builder: {problem}"
-                )
-            offered[file] = self._load_workflow({"workflow": file})
-        if tools is None and any(has_tools(d, self._load_workflow) for d in offered.values()):
-            tools = self._discover_tools()
-        resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
-        return [
-            workflow_record(file, definition, self._load_workflow, resolver, tools)
-            for file, definition in offered.items()
-        ]
 
     def offer_problem(self, file: str) -> Optional[str]:
         """Why the workflow in ``file`` can't be one of the ``builder_workflows`` (None: it can)."""
-        try:
-            definition = self._load_workflow({"workflow": file})
-            valid, errors = self.validate(definition)
-            if not valid:
-                return f"it is invalid: {'; '.join(errors)}"
-            check_offer(definition, SchemaResolver(self._schema_loader, self._prompt_loader))
-        except WorkflowError as e:
-            return str(e)
-        return None
+        return self._builder.offer_problem(file)
 
-    async def _run_available(
-        self, workflow_definition: Dict[str, Any], given: Optional[Available]
-    ) -> Optional[Available]:
-        """The models, tools and workflows a run that uses them chooses from (None for one
-        that doesn't): those it kept when it started, if it resumes; else ``given``, and
-        each other kind it uses determined now, then kept.
-
-        Raises:
-            WorkflowError: The run uses the models and there are none, or the tools or
-                workflows cannot be discovered
-        """
-        kinds = uses_available(workflow_definition, self._schema_resolver.resolve_schema)
-        if not kinds:
-            return None
-        checkpoints = self._checkpoints
-        if checkpoints is not None:
-            kept = await report_status_async(checkpoints.available, self._run_id)
-            if kept is not None and kinds <= kept.keys():
-                return cast(Available, kept)
-            # A changed workflow that resumes a run may use a kind that one didn't
-            given = cast(Available, {**(given or {}), **(kept or {})})
-        result: Available = {kind: list(records) for kind, records in (given or {}).items()}
-        if "models" in kinds and "models" not in result:
-            result["models"] = await asyncio.to_thread(self._build_models)
-        if "tools" in kinds and "tools" not in result:
-            result["tools"] = await asyncio.to_thread(self._discover_tools)
-        if "workflows" in kinds and "workflows" not in result:
-            result["workflows"] = await asyncio.to_thread(
-                self._discover_workflows, result.get("tools")
-            )
-        if "models" in kinds and not result["models"]:
-            raise WorkflowError(
-                "No models available: set a default model, a model registry or a base URL "
-                "that serves models"
-            )
-        if checkpoints is not None:
-            await report_status_async(checkpoints.save_available, self._run_id, result)
-        return result
+    @property
+    def _builder(self) -> WorkflowBuilding:
+        return WorkflowBuilding(self)
 
     def execute(
         self,
@@ -1022,7 +912,7 @@ class WorkflowEngine:
                 raise WorkflowValidationError(workflow_errors, workflow_id)
             self._validate_llm_client(workflow_definition)
             # The models and tools the run chooses from, kept with it (x-available)
-            self._schema_resolver.available = await self._run_available(
+            self._schema_resolver.available = await self._builder.run_available(
                 workflow_definition, available
             )
             # Step 2: Validate workflow input

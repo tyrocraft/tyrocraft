@@ -8,7 +8,7 @@ from agent_framework.core import EscalationStore, WorkflowEngine, WorkflowStatus
 
 | For | Names |
 |---|---|
-| [Running workflows](running-workflows.md) | `WorkflowEngine`, `WorkflowExecutionResult`, `NodeExecutionResult`, `WorkflowValidator`, `execution_plan`, `NodeMemory`, `LessonConflict`, `CheckpointStore` |
+| [Running workflows](running-workflows.md) | `WorkflowEngine`, `RunLimits`, `WorkflowExecutionResult`, `NodeExecutionResult`, `WorkflowValidator`, `execution_plan`, `NodeMemory`, `LessonConflict`, `CheckpointStore` |
 | [Functions as nodes](../../agent_framework/docs/workflow_definition_schema.md#function-node) | `FunctionContext`, `FunctionError` |
 | Workflow errors | `WorkflowError` and its subclasses `WorkflowValidationError`, `WorkflowSchemaResolutionError`, `DependencyCycleError`, `NodeNotFoundError`, `DataRoutingError`, `NodeExecutionError`, `AggregationError`, `ConditionEvaluationError`, `LoopExecutionError`, `WorkflowTimeoutError`, `TokenBudgetExhaustedError`, `WorkflowCancelledError` |
 | [Bundled workflows](building-workflows.md) | `get_workflow_builder_definition`, `PREBUILT_WORKFLOWS_DIR` |

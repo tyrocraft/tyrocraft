@@ -140,7 +140,7 @@ _WRITTEN = str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-
 _PERCENT = re.compile(r"(?<![\w.])(\d[\d_]*(?:\.\d*)?|\.\d+)\s*%(?!\s*[\w(.])")
 
 
-def _evaluate(expression: str) -> Decimal:
+def _evaluate(expression: str) -> Decimal:  # noqa: C901
     """The value of an arithmetic expression: numbers, operators and :data:`FUNCTIONS` only.
 
     Raises:
