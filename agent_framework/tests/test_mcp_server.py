@@ -799,7 +799,8 @@ def test_a_saved_workflow_is_corrected_but_no_change_is_lost(session: Session, a
         assert second["content_version"] != first["content_version"]
         if assets == "store":  # the Studio says who saved a revision
             shown = await _call(client, "get_workflow_definition", file="r.json")
-            assert (shown["revision"], shown["saved_by"]) == (2, "mcp") and shown["saved_at"]
+            assert (shown["revision"], shown["saved_by"]) == (2, "mcp")
+            assert shown["saved_at"].endswith("+00:00")
         refused = await _error(client, "save_workflow", replaces=first["content_version"], **again)
         assert "was changed meanwhile" in refused
         kept = await _call(client, "get_workflow_definition", file="r.json", path="workflow_name")
@@ -912,7 +913,6 @@ def test_no_answer_is_over_the_limit_by_default(session: Session, tmp_path: Path
             ("validate_workflow", {"workflow": {**workflow, "nodes": [{}] * 45}}),
             ("get_execution_status", run),
             ("get_execution_events", run),
-            ("resume_execution", {**run, "preview": True}),
             ("get_workflow_analytics", one),
             ("get_workflow_analytics", {**one, "node_id": "read_1"}),
             *((name, {}) for name in ("get_workflows", "get_runs", "get_recommendations")),
@@ -922,9 +922,42 @@ def test_no_answer_is_over_the_limit_by_default(session: Session, tmp_path: Path
         sizes = {}
         for name, arguments in asked:
             answer = await client.call_tool(name, arguments)
+            assert not answer.is_error, answer.content
             sizes[f"{name} {arguments.get('node_id', '')}"] = len(answer.content[0].text)
         assert {name: size for name, size in sizes.items() if size > 25_000} == {}
         analytics = await _call(client, "get_workflow_analytics", **one)
-        assert analytics["nodes_truncated"] and "read_1" in analytics["nodes_parts"]
+        assert analytics["nodes_truncated"] and len(analytics["node_ids"]) == 45
 
     session(scenario, llm_client=SchemaClient(), default_model="m")
+
+
+@pytest.mark.parametrize("nodes, ways", [(2, 251), (400, 90), (3, 3)])
+def test_a_resume_preview_is_read_on_until_both_lists_end(nodes: int, ways: int) -> None:
+    node = {"node_id": "n", "action": "run", "reason": "It is after the node that failed. " * 4}
+    plan = {
+        "run_id": "r",
+        "nodes": [{**node, "node_id": f"n{i}"} for i in range(nodes)],
+        "from_nodes": [f"review/{i}/draft" for i in range(ways)],
+    }
+
+    class Plans:
+        async def resume_plan(self, *_: Any) -> Any:
+            return SimpleNamespace(model_dump=lambda **_: dict(plan))
+
+    async def scenario() -> Any:
+        found: Any = {"nodes": [], "from_nodes": []}
+        offset = 0
+        server: Any = build_server(Plans())  # type: ignore[arg-type]
+        async with Client(server) as client:
+            while offset is not None:
+                arguments = {"run_id": "r", "preview": True, "offset": offset}
+                answer = await client.call_tool("resume_execution", arguments)
+                assert not answer.is_error, answer.content
+                assert len(answer.content[0].text) < 30_000
+                page: Any = answer.structured_content
+                for key, items in found.items():
+                    items += page[key]
+                offset = page.get("next_offset")
+        return found
+
+    assert asyncio.run(scenario()) == {key: plan[key] for key in ("nodes", "from_nodes")}

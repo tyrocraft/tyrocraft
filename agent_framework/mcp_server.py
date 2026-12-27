@@ -557,6 +557,7 @@ class _Server(MCPServer):
 
 #: The argument that every workflow tool has beside its input
 DRY_RUN_ARGUMENT = "_dry_run"
+_DRY_RUN_FIELD = {"type": "boolean", "description": PARAMETERS["dry_run"]}
 
 
 #: What says that a schema's fields aren't all in its ``properties``
@@ -565,23 +566,39 @@ _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf")
 
 def _wants_dry_run(name: str, schema: Run, arguments: Dict[str, Any]) -> bool:
     """Whether the call asks for a dry run; takes that argument out of ``arguments``, unless it
-    is a field of the workflow itself. Something like it is refused: ignored, it would start a
-    real run."""
-    own = schema["properties"]
-    ours = own.get(DRY_RUN_ARGUMENT, {}).get("description") == PARAMETERS["dry_run"]
-    combined = any(key in schema for key in _COMBINATORS)
-    if not combined:
-        for argument in arguments:
-            meant = argument.lower().replace("_", "").replace("-", "") == "dryrun"
-            if meant and argument not in own:
-                hint = f": use '{DRY_RUN_ARGUMENT}'" if ours else ""
-                raise ToolError(f"{name} has no argument '{argument}'{hint}")
+    is a field of the workflow itself. Something like it is refused: passed on or ignored, it
+    would start a real run."""
+    ours = not _declares(schema, DRY_RUN_ARGUMENT)
+    for argument in arguments:
+        meant = argument.lower().replace("_", "").replace("-", "") == "dryrun"
+        if meant and argument != DRY_RUN_ARGUMENT and not _declares(schema, argument):
+            hint = f": use '{DRY_RUN_ARGUMENT}'" if ours else ""
+            raise ToolError(f"{name} has no argument '{argument}'{hint}")
     if not ours:
         return False
     dry_run = arguments.pop(DRY_RUN_ARGUMENT, False)
     if not isinstance(dry_run, bool):
         raise ToolError(f"'{DRY_RUN_ARGUMENT}' has to be true or false")
     return dry_run
+
+
+def _declares(schema: Run, name: str) -> bool:
+    """Whether an input schema has the field itself, in whichever of its alternatives."""
+    seen: List[Any] = []
+    todo: List[Any] = [schema]
+    while todo:
+        part = todo.pop()
+        if not isinstance(part, dict) or any(part is known for known in seen):
+            continue
+        seen.append(part)
+        field = (part.get("properties") or {}).get(name)
+        if field is not None and field != _DRY_RUN_FIELD:
+            return True
+        todo += [part.get("then"), part.get("else")]
+        todo += [option for key in ("allOf", "anyOf", "oneOf") for option in part.get(key) or []]
+        if isinstance(part.get("$ref"), str):
+            todo.append(_at_pointer(schema, part["$ref"]))
+    return False
 
 
 def _at_pointer(schema: Run, reference: str) -> Any:
@@ -615,8 +632,7 @@ def _arguments(schema: Run) -> Run:
     schema = {**schema, "type": "object", "properties": dict(schema.get("properties") or {})}
     if DRY_RUN_ARGUMENT not in schema["properties"] and not any(k in schema for k in _COMBINATORS):
         # Beside these, an option that allows no other fields would refuse it
-        dry_run = {"type": "boolean", "description": PARAMETERS["dry_run"]}
-        schema["properties"][DRY_RUN_ARGUMENT] = dry_run
+        schema["properties"][DRY_RUN_ARGUMENT] = _DRY_RUN_FIELD
     return schema
 
 
@@ -627,7 +643,8 @@ def _workflow_tool(name: str, workflow: Run) -> MCPTool:
         name=name,
         title=definition.get("workflow_name") or name,
         description=f"{definition.get('description') or 'Runs this workflow.'}\n\nReturns its "
-        "output; a run that takes longer or waits for a person returns its run_id.",
+        "output; a run that takes longer or waits for a person returns its run_id. "
+        f"With {DRY_RUN_ARGUMENT}: true it is only tried.",
         input_schema=schema,
         annotations=ACTS,
     )
@@ -1003,8 +1020,12 @@ def build_server(  # noqa: C901
         """
         if preview:
             plan = await call(client.resume_plan, run_id, file, from_node)
-            ways = plan["from_nodes"][offset : offset + MAX_STATUS_NODES]
-            return {**plan, "from_nodes": ways, **_page("nodes", plan["nodes"], offset)}
+            page = _page("nodes", plan["nodes"], offset)
+            # Both lists go on at the same offset, until both are at their end
+            end = offset + (len(page["nodes"]) or MAX_STATUS_NODES)
+            ways = plan["from_nodes"]
+            more = {"next_offset": end} if end < max(len(ways), len(plan["nodes"])) else {}
+            return {**plan, **page, "from_nodes": ways[offset:end], **more}
         return await call(client.resume_run, run_id, file, from_node, idempotency_key)
 
     @tool("Cancel a run", ACTS_HERE)
@@ -1048,8 +1069,10 @@ def build_server(  # noqa: C901
         if node_id is not None:
             return await call(client.node_analysis, workflow_id, node_id, last)
         found = await call(client.workflow_analytics, workflow_id, None, last)
+        nodes = _limited("nodes", found["nodes"], None)
         # Of a workflow with very many nodes: their names, to ask for one by one
-        return {**found, **_limited("nodes", found["nodes"], None)}
+        names = {"node_ids": list(found["nodes"])} if nodes["nodes_truncated"] else {}
+        return {**found, **nodes, **names}
 
     @tool("List recommendations", READS)
     async def get_recommendations(

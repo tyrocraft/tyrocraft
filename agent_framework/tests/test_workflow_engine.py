@@ -6,6 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import httpx
@@ -5164,3 +5165,20 @@ def test_arguments_by_position_still_work_with_a_warning() -> None:
     assert engine._limits == limits
     with pytest.raises(TypeError, match="at most 30 arguments"):
         WorkflowEngine(*[None] * 40)
+
+
+def test_a_subclass_may_pass_its_arguments_on_by_position() -> None:
+    class Own(WorkflowEngine):
+        def __init__(self, client: Any, loader: Any) -> None:
+            super().__init__(client, loader)
+
+    class Open(WorkflowEngine):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+
+    loader = SchemaLoader()
+    for engine in (Own, Open):
+        with pytest.warns(DeprecationWarning, match="by name"):
+            assert engine(None, loader)._schema_loader is loader
+    with pytest.raises(TypeError, match="multiple values for schema_loader"):
+        WorkflowEngine(None, loader, schema_loader=SchemaLoader())

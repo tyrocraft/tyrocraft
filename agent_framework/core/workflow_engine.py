@@ -7,6 +7,7 @@ import asyncio
 import contextvars
 import copy
 import functools
+import inspect
 import itertools
 import logging
 import time
@@ -160,14 +161,17 @@ _BY_POSITION = (
 )
 
 
-def _positional(values: Tuple[Any, ...]) -> Dict[str, Any]:
-    """Deprecated: the arguments after ``llm_client`` that were given by position."""
+def _positional(values: Tuple[Any, ...], options: Dict[str, Any]) -> Dict[str, Any]:
+    """Deprecated: ``options`` with the arguments after ``llm_client`` given by position."""
     if len(values) > len(_BY_POSITION):
         raise TypeError(f"WorkflowEngine takes at most {len(_BY_POSITION) + 1} arguments")
     given = dict(zip(_BY_POSITION, values, strict=False))
+    defaults = inspect.signature(WorkflowEngine.__init__).parameters
+    if twice := [name for name in given if options[name] is not defaults[name].default]:
+        raise TypeError(f"WorkflowEngine got multiple values for {', '.join(twice)}")
     message = f"{', '.join(given)}: give the arguments after llm_client by name"
     warnings.warn(message, DeprecationWarning, stacklevel=3)
-    return given
+    return {**options, **given}
 
 
 def _run_limits(limits: Optional[RunLimits], given: Dict[str, int]) -> RunLimits:
@@ -348,8 +352,8 @@ class WorkflowEngine:
         """
         if deprecated:
             options = {k: v for k, v in locals().items() if k in _BY_POSITION or k == "limits"}
-            options.update(_positional(deprecated))
-            self.__init__(llm_client, **options)  # type: ignore[misc]
+            # This class's own: a subclass may take other arguments
+            WorkflowEngine.__init__(self, llm_client, **_positional(deprecated, options))
             return
         self.set_llm_client(llm_client)
         for name, value, cls in (

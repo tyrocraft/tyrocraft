@@ -197,6 +197,7 @@ def test_the_dry_run_is_never_mistaken(folder: Path) -> None:
             "properties": {**text, "_dry_run": flag},
             "required": ["_dry_run"],
         },
+        "closed": {"allOf": [{"type": "object", "properties": text}]},
         "either": {"anyOf": [{"type": "object", "properties": {**text, "dry_run": flag}}]},
     }
     for name, schema in schemas.items():
@@ -208,6 +209,11 @@ def test_the_dry_run_is_never_mistaken(folder: Path) -> None:
             assert refused.is_error and "use '_dry_run'" in refused.content[0].text
         refused = await client.call_tool("open", {"text": "x", "_dry_run": "false"})
         assert refused.is_error and "true or false" in refused.content[0].text
+        # Also where the schema can't show the argument
+        tried = await client.call_tool("closed", {"text": "x", "_dry_run": True})
+        assert tried.structured_content["dry_run"] is True
+        refused = await client.call_tool("closed", {"text": "x", "dry_run": True})
+        assert refused.is_error and "use '_dry_run'" in refused.content[0].text
         # A field of the workflow itself goes to the workflow
         own = await client.call_tool("own", {"text": "x", "_dry_run": True})
         assert own.structured_content["dry_run"] is False

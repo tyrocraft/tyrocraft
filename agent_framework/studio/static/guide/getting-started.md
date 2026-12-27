@@ -15,6 +15,8 @@ The Studio runs **workflows**: step-by-step tasks in which an AI model does part
 | **Inbox** | Where runs wait for a person's answer |
 | **Request** | One thing in the Inbox that waits for a person. The API calls it an *escalation* |
 
+A new Studio lists the **First steps** on its Runs page: your name, a model, and a first run. Each one is ticked off when it is done, and the list goes away with the first run.
+
 ## Set your name
 
 Do this first: without a name you can't answer requests or cancel runs.
