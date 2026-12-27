@@ -8,7 +8,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 - **The project is called `tyrocraft`** (before: `agent-framework`): the package, `import tyrocraft`, the command, the environment variables `TYROCRAFT_…` and the MCP server. Old names don't work any more. To move over:
   - Finish or cancel waiting runs, stop the Studio, workers and MCP servers, and uninstall the package `agent-framework`.
-  - `cp -r ~/.agent-framework ~/.tyrocraft`, and replace the old name in your `studio.json`, `mcp.json`, scripts and imports.
+  - Before the first use of `tyrocraft`: `cp -r ~/.agent-framework ~/.tyrocraft`. Then replace the old name in your `studio.json`, `mcp.json`, scripts, service files and imports.
+  - **Two old names are ignored without an error, and switch a protection off:** in `mcp_disabled` in `studio.json`, the framework's own MCP server or its tools are on again. As `AGENT_FRAMEWORK_MCP_TOKEN`, `mcp --http` on a local address (also behind a reverse proxy) asks for no login: it is `TYROCRAFT_MCP_TOKEN` now.
   - Workflows with tools of the framework's own MCP server name it `agent-framework` and don't start: export them with `tyrocraft assets export`, replace the name and import them again.
   - In BPMN files exported with their configuration, replace `urn:agent-framework:workflow` with `urn:tyrocraft:workflow`. Otherwise they are read as a plain drawing, without an error.
   - Register the MCP server in its clients again.

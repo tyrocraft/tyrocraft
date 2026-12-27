@@ -180,7 +180,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 |---|---|
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
 | [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
-| [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `tyrocraft` command. |
+| [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |
 | [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
 | [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
@@ -203,7 +203,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Examples](examples/README.md) | Runnable scripts. |
 | [LLM Components Guide](tyrocraft/docs/README_LLM_COMPONENTS.md) | Guide to `AgentComponent` and `PrebuiltAgentComponent`, the classes that make validated LLM calls, to the `PromptLoader` they read prompts with, and to the bundled components built on them. |
 | [Schema Management Components](tyrocraft/docs/SCHEMA_MANAGEMENT.md) | The schema management classes in `tyrocraft/core` load, validate, compare and describe JSON schemas. |
-| [Workflow Definition Schema](tyrocraft/docs/workflow_definition_schema.md) | The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the tyrocraft. |
+| [Workflow Definition Schema](tyrocraft/docs/workflow_definition_schema.md) | The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in Tyrocraft. |
 | [Common Schema Architecture](tyrocraft/schemas/common/README.md) | This directory contains reusable schema building blocks that eliminate duplication across Tyrocraft's schemas. |
 
 **Project**
@@ -219,7 +219,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | This page shows how the core classes in `tyrocraft/core` fit together and what happens when a workflow runs. |
 | [Tyrocraft Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
-| [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for the Tyrocraft. |
+| [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for Tyrocraft. |
 | [ADR 0001: One application core behind CLI, API and MCP](docs/adr/0001-layered-architecture.md) | The framework has four entry points: the Workflow Studio UI, its JSON API, the MCP server and the CLI. |
 | [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in Tyrocraft. |
 <!-- END GENERATED: docs-index -->

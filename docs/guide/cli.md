@@ -1,6 +1,6 @@
 # Command Line
 
-Every operation of the Studio API and the MCP server is an `tyrocraft` command. By default a command works in-process on the project the [Workflow Studio](studio.md) flags choose (`--settings`, `--store`, `--workflows`, `--base-url`, ...); with `--server URL` it calls a running Studio instead. Results print as text (lists as tables); `--json` prints the API's JSON body.
+Every operation of the Studio API and the MCP server is a `tyrocraft` command. By default a command works in-process on the project the [Workflow Studio](studio.md) flags choose (`--settings`, `--store`, `--workflows`, `--base-url`, ...); with `--server URL` it calls a running Studio instead. Results print as text (lists as tables); `--json` prints the API's JSON body.
 
 The project options, which choose the project (or a running Studio) to work on; the command table says which of them each command takes:
 

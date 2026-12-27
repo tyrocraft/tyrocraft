@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the tyrocraft. It supports sequential, parallel, DAG (Directed Acyclic Graph) and single-task execution, enabling complex multi-step task orchestration with well-defined data contracts between AgentComponents.
+The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in Tyrocraft. It supports sequential, parallel, DAG (Directed Acyclic Graph) and single-task execution, enabling complex multi-step task orchestration with well-defined data contracts between AgentComponents.
 
 **Schema Location:** `tyrocraft/schemas/workflow_definition_schema.json`
 

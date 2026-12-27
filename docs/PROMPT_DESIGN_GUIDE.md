@@ -748,4 +748,4 @@ This guide incorporates best practices from:
 
 ---
 
-*This document is the authoritative source for prompt design decisions in the Tyrocraft.*
+*This document is the authoritative source for prompt design decisions in Tyrocraft.*

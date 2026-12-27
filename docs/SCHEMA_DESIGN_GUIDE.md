@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-This document establishes the authoritative schema architecture for the Tyrocraft. It defines strict dependency rules, composition patterns and evolution guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
+This document establishes the authoritative schema architecture for Tyrocraft. It defines strict dependency rules, composition patterns and evolution guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
 
 **Core Principle**: Schemas reference DOWNWARD only. Higher-level components reference lower-level components, never vice versa.
 
@@ -12,7 +12,7 @@ This document establishes the authoritative schema architecture for the Tyrocraf
 
 ### 1.1 Component Pipeline
 
-The Tyrocraft follows a strict unidirectional data flow:
+Tyrocraft follows a strict unidirectional data flow:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────┐

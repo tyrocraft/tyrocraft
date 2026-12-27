@@ -72,7 +72,7 @@ class SchemaLoader:
         Args:
             schema_directory: Directory, or list of directories, with your
                 schema files. Schemas are looked up in these directories in
-                order, then in the schemas bundled with the tyrocraft
+                order, then in the schemas bundled with Tyrocraft
                 package, so the framework's own schemas always load and yours
                 take precedence over bundled ones of the same name. Each
                 lookup stays inside the directory it is made in. Relative

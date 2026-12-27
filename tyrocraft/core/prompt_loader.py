@@ -48,7 +48,7 @@ class PromptLoader:
         Args:
             prompt_directory: Directory, or list of directories, with your
                 prompt files. Prompts are looked up in these directories in
-                order, then in the prompts bundled with the tyrocraft
+                order, then in the prompts bundled with Tyrocraft
                 package, so the bundled component prompts always load and
                 yours take precedence over bundled ones of the same name. Each
                 lookup stays inside the directory it is made in. The first
