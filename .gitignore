@@ -43,7 +43,6 @@ env/
 .schemathesis/
 .coverage
 htmlcov/
-coverage.xml
 .tox/
 
 # OS

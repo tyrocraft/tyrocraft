@@ -123,10 +123,6 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      code-quality: write # the upload
-      pull-requests: read # it looks for the pull request of a push
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,13 +138,6 @@ jobs:
       - run: uv run --no-sync coverage combine coverage-interfaces coverage-engine
       - name: At least fail_under (pyproject.toml)
         run: uv run --no-sync coverage report
-      - run: uv run --no-sync coverage xml
-      # Skips pull requests from forks: their token can't write
-      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
-        with:
-          file: coverage.xml
-          language: Python
-          label: code-coverage/pytest
 
   browser:
     name: Tests in a browser

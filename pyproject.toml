@@ -153,8 +153,7 @@ module = ["tinydb.*", "jsonpath_ng.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]
-# Not source: the paths in coverage.xml would start below tyrocraft/, and GitHub needs whole ones
-source_pkgs = ["tyrocraft"]
+source = ["tyrocraft"]
 omit = ["*/tests/*", "*/test_*.py"]
 
 [tool.coverage.report]

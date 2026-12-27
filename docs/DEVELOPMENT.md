@@ -17,7 +17,7 @@ python -m tyrocraft.scripts.generate_docs --check   # generated docs current, li
 CI runs in two parts:
 
 - **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; their coverage; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that [branch protection](#the-repositorys-settings) requires.
-  - The tests on 3.11 run in two parts, the *interfaces* (Studio, API, MCP server, command line, clients) and the *engine* (every other file). A job of its own combines their coverage, fails below `fail_under` in `pyproject.toml` and uploads it to GitHub, which shows it in the pull request.
+  - The tests on 3.11 run in two parts, the *interfaces* (Studio, API, MCP server, command line, clients) and the *engine* (every other file). A job of its own combines their coverage and fails below `fail_under` in `pyproject.toml`.
 - **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
 
 A test in a browser takes `@needs_browser` from `tyrocraft/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
@@ -168,11 +168,11 @@ What GitHub has to be set to, so that it can be checked or set up again. *All ch
 
 | Where | Setting |
 |---|---|
-| Rules, `main` | No deletion or force push. Changes only by pull request, with the status check *All checks* (from GitHub Actions) and results of CodeQL, code quality and code coverage. No approval is required as long as there is one maintainer: nobody can approve their own pull request |
+| Rules, `main` | No deletion or force push. Changes only by pull request, with the status check *All checks* (from GitHub Actions) and the results of CodeQL. No approval is required as long as there is one maintainer: nobody can approve their own pull request |
 | Rules, tags `v*` | Only administrators create, change or delete them: pushing one starts a release |
 | Environments, `pypi` | Only for tags `v*`, and a maintainer has to approve |
 | Actions | The token may only read by default, and can't approve pull requests. Workflows of outside contributors wait for approval. Allowed are the actions of GitHub, `astral-sh/setup-uv` and `pypa/gh-action-pypi-publish`, pinned to a commit |
-| Security | CodeQL (default setup), code quality, secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reporting |
+| Security | CodeQL (default setup), secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reporting |
 | Releases | Immutable |
 
-A new action in a workflow has to be allowed there first. The coverage rule doesn't wait for the upload, so it only works together with *All checks*.
+A new action in a workflow has to be allowed there first.
