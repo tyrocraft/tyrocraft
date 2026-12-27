@@ -219,6 +219,22 @@ class TestSuggestion:
         desk.decide([beyond])
         assert _conditions(desk.suggested()) == ["workflow_input.amount > 120"]
 
+    @pytest.mark.parametrize(
+        "rejected, usual, times",
+        [(range(101, 110), 110, 81), ([105] * 9, 150, 81), (range(101, 105), 110, 36)],
+    )
+    def test_a_usual_value_does_not_hide_rejections_before_it(
+        self, desk: Desk, rejected: Any, usual: int, times: int
+    ) -> None:
+        desk.decide(rejected, "reject")
+        desk.decide([usual] * times)
+        assert desk.suggested() == []
+
+    def test_a_single_rejection_before_a_usual_value(self, desk: Desk) -> None:
+        desk.decide([101], "reject")
+        desk.decide([110] * 36)
+        assert _conditions(desk.suggested()) == ["workflow_input.amount > 110"]
+
     def test_cases_of_one_value(self, desk: Desk) -> None:
         desk.decide([150] * 30)
         assert _conditions(desk.suggested()) == ["workflow_input.amount > 150"]

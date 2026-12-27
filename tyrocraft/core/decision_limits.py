@@ -306,6 +306,9 @@ def _new_limit(
     for distance in sorted(set(distances)):
         first, end = bisect_left(distances, distance), bisect_right(distances, distance)
         if end < min_cases:
+            # More exceptions than a stretch may have: a usual value behind them doesn't hide them
+            if end - approvals[end] > (1 - equal_share) * min_cases + _EPSILON:
+                break
             continue
         if not steady(end):
             break
