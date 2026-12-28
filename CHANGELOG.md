@@ -4,7 +4,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
-## 0.2.0 (2026-12-28)
+## 0.2.0 (2026-12-29)
 
 - **Learning without a model** (experimental): when a condition asks a person and they nearly always approve, the recommendations [suggest a new limit](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#decision-limits). They also suggest to stop asking about [a category](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#categories) that people nearly always approve. After the change, a random share of the cases still goes to a person. When people often reject for the same reason, they [suggest to check it first](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#reasons-for-rejection). If a field was empty in these cases, a button lets the step [reject them without asking](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/human-in-the-loop.md#rejecting-without-asking), but for a random share.
 - **Stricter limits** (experimental), off by default: a [project setting](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#stricter-limits) sends a few of the cases that a condition's limit asks nobody about to a person. If people often don't approve them, the recommendations suggest a stricter limit. The setting page estimates how many more questions there will be, and a second setting limits them.
