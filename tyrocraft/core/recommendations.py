@@ -137,12 +137,12 @@ def _gap(
 ) -> Optional[Dict[str, Any]]:
     """How much ``worse`` trails ``better`` (segment KPIs), if by ``delta`` or more and by
     more than chance."""
-    if worse["executions"] < min_executions or better["executions"] < min_executions:
-        return None
     found = None
     for metric, sign in (("first_pass_rate", 1), ("failure_rate", -1)):
         a, b = worse.get(metric), better.get(metric)
         if a is None or b is None:
+            continue
+        if min(_size(metric, worse), _size(metric, better)) < min_executions:
             continue
         difference = (b - a) * sign
         if difference < delta - _EPSILON or not _significant(metric, worse, better, min_z):
@@ -150,6 +150,12 @@ def _gap(
         if found is None or difference > found["value"]:
             found = {"metric": metric, "value": difference}
     return found
+
+
+def _size(metric: str, segment: Record) -> int:
+    """How many executions a rate is of: a first-pass rate leaves out those without an answer."""
+    size: int = segment["executions"]
+    return size if metric != "first_pass_rate" else segment.get("answered", size)
 
 
 def _kpis(segment: Record) -> Dict[str, Any]:
@@ -357,7 +363,7 @@ def _lessons_rule(
 
 def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
     """Whether two segments' rates differ by more than chance (two-proportion z-test)."""
-    n, m = a["executions"], b["executions"]
+    n, m = _size(metric, a), _size(metric, b)
     pooled = (a[metric] * n + b[metric] * m) / (n + m)
     error = math.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m))
     return bool(abs(a[metric] - b[metric]) > min_z * error)
@@ -800,6 +806,8 @@ def recommendations(
     cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
     A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
+    if not 0 <= certainty < 1:  # a percentage, for example
+        raise ValueError("certainty is a fraction from 0 to below 1, such as 0.95")
     min_z = NormalDist().inv_cdf((1 + certainty) / 2)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
@@ -853,7 +861,9 @@ def recommendations(
             tools = tool_findings(definition, by_node, calls, min_executions, error_share)
         found += [_rec(**finding) for finding in [*moved, *spared, *reasons, *tools]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
-    beyond_chance = f"{compared}, by more than chance ({certainty * 100:g}% certain)"
+    beyond_chance = compared
+    if certainty:
+        beyond_chance += f", by more than chance ({certainty * 100:g}% certain)"
     same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
         **dict.fromkeys(("model", "capping", "change"), beyond_chance),
@@ -896,7 +906,8 @@ def _version_segments(executions: List[Record], versions: Dict[str, str]) -> Lis
     segments = []
     for version, records in by_version.items():  # insertion order: first seen
         kpis = execution_kpis(records, [], 1)
-        segments.append({"value": version, "label": version, **kpis})
+        answered = sum(n.get("llm_attempts") is not None for n in records)
+        segments.append({"value": version, "label": version, **kpis, "answered": answered})
     return [{"segments": segments, "latest": versions.get(executions[-1]["run_id"], "?")}]
 
 

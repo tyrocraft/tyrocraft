@@ -172,6 +172,26 @@ class TestRules:
         [found] = _kinds(rec)  # 53%: hardly chance
         assert found.startswith(expected)
 
+    def test_executions_without_an_answer_prove_nothing(self, rec: Recorder) -> None:
+        for version, bad in (("1.0.0", 0), ("2.0.0", 2)):
+            _runs(rec, 60, version, status="skipped", llm_attempts=None)
+            _runs(rec, 10 - bad, version)
+            _runs(rec, bad, version, **BAD)
+        assert _kinds(rec) == []  # 80% against 100%, of 10 answers each
+        assert _kinds(rec, certainty=0) == ["change:a:version:2.0.0"]
+        assert _kinds(rec, certainty=0, min_executions=11) == []
+
+    @pytest.mark.parametrize("certainty", [95, 1, -0.5, float("nan")])
+    def test_certainty_is_a_fraction(self, rec: Recorder, certainty: float) -> None:
+        with pytest.raises(ValueError, match="fraction from 0 to below 1"):
+            recommendations(rec.status, "flow", certainty=certainty)
+
+    def test_without_certainty_the_needs_do_not_name_it(self, rec: Recorder) -> None:
+        _runs(rec, 10)
+        _runs(rec, 10, version="2.0.0", **BAD)
+        [found] = recommendations(rec.status, "flow", certainty=0)
+        assert "chance" not in found["evidence"]["needs"]
+
     def test_same_rate_is_rarely_recommended(self) -> None:
         """Two versions that are equally good: a difference between them is chance."""
         chance = random.Random(39)
