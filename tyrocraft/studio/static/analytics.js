@@ -369,11 +369,12 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", reason: "Reason for rejection", prompt: "Prompt", schema: "Output schema" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", category: "Decisions on a category", reason: "Reason for rejection", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named): sets "value"; "scale" multiplies a number, rounded up to the next hundred;
-// "add" adds to a list, "remove" takes the part with this field out of it
+// "add" adds to a list, "remove" takes the part with this field out of it; "merge" sets
+// entries of an object, or takes out those that are null
 function applyChanges(definition, changes) {
   const copy = structuredClone(definition);
   const problems = [];
@@ -396,6 +397,9 @@ function applyChanges(definition, changes) {
     if ("scale" in change) {
       if (typeof target[last] !== "number") { problems.push(`${change.path} is not a number to raise`); continue; }
       target[last] = Math.ceil((target[last] * change.scale) / 100) * 100;
+    } else if ("merge" in change) {
+      const merged = Object.entries({ ...target[last], ...change.merge });
+      target[last] = Object.fromEntries(merged.filter(([, value]) => value !== null));
     } else if ("add" in change) {
       target[last] = [...(target[last] || []), change.add];
     } else if ("remove" in change) {
@@ -411,10 +415,10 @@ function applyChanges(definition, changes) {
 }
 
 // Opens an Edit copy of the workflow (next version) with the recommendation's changes made
-async function prepareEdit(workflowId, file, recommendation, message) {
+async function prepareEdit(workflowId, file, recommendation, changes, message) {
   try {
     const detail = await fetchJson(`api/workflows/${workflowPath(file)}`);
-    const { definition, problems } = applyChanges(detail.definition, recommendation.action.changes);
+    const { definition, problems } = applyChanges(detail.definition, changes);
     if (problems.length) {
       fill(message, el("span", { class: "error" }, `Can't prepare it: ${problems.join("; ")}. Change it on the Create page yourself.`));
       return;
@@ -525,6 +529,17 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     refresh();
   };
   const action = recommendation.action;
+  // Where a person has to choose, the first entry is none, so that nobody applies one unseen
+  const choice = action?.options ? el("select", {}, el("option", { value: "" }, "Choose…"),
+    action.options.map((option, i) => el("option", { value: String(i) }, option.label))) : null;
+  const prepare = () => {
+    if (choice && !choice.value) { choice.focus(); return fill(message, el("span", { class: "error" }, "Choose where these cases go instead.")); }
+    fill(message);
+    return prepareEdit(workflowId, file, recommendation, (choice ? action.options[Number(choice.value)] : action).changes, message);
+  };
+  const requests = (records) => el("ul", {}, records.map((e) =>
+    el("li", {}, el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, `Request in run ${e.run_id.slice(0, 8)}`))));
+  const { examples, categories } = recommendation.evidence || {};
   return el("div", { class: `recommendation ${recommendation.kind}` },
     el("div", { class: "recommendation-head" },
       el("span", { class: "status skipped" }, RECOMMENDATION_KINDS[recommendation.kind] || recommendation.kind),
@@ -543,12 +558,15 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
     recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
     recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `${recommendation.kind !== "reason" ? "Not simply approved" : recommendation.id.split(":")[2] === "ask" ? "Not rejected" : "Rejected"}: ${recommendation.evidence.exceptions.length}`),
-      el("ul", {}, recommendation.evidence.exceptions.map((e) =>
-        el("li", {}, el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, `Request in run ${e.run_id.slice(0, 8)}`))))) : null,
+      requests(recommendation.evidence.exceptions)) : null,
+    examples?.length ? el("details", {}, el("summary", {}, examples.length < categories
+      ? `The latest request of ${examples.length} of the ${categories} categories, the most frequent first` : "The latest request of each category"),
+      requests(examples)) : null,
     el("div", { class: "recommendation-actions" },
+      choice && file ? el("label", {}, "Send them to ", choice) : null,
       action && file
         ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
-          onclick: () => prepareEdit(workflowId, file, recommendation, message) }, icon("edit"), action.label)
+          onclick: prepare }, icon("edit"), action.label)
         : null,
       el("button", { title: "You made this change: hide it unless later runs show the same", onclick: () => decide("accept") }, icon("check"), "Mark as applied"),
       el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: () => decide("dismiss") }, icon("close"), "Dismiss"),

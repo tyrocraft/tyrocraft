@@ -29,6 +29,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from .dependency_graph import asks_person
 from .escalations import PATH, RESOLVED, EscalationStore
 from .mappings import copied_path
 from .nosql_engine import NoSQLEngine
@@ -70,7 +71,7 @@ class _Limit(NamedTuple):
         match = _LIMIT.match(condition) if isinstance(condition, str) else None
         if match is None:
             return None
-        return cls(condition, _plain_path(match[1]), match[2], Decimal(match[3]), asks_if)
+        return cls(condition, plain_path(match[1]), match[2], Decimal(match[3]), asks_if)
 
     def asks(self, value: Decimal) -> bool:
         return _COMPARE[self.operator](value, self.limit) is self.asks_if
@@ -168,6 +169,9 @@ def _finding(
             return _restored(node["node_id"], person, limit, earlier, checks, wrong, equal_share)
     if person["human_config"].get("auto_reject"):
         return None  # beyond a new limit nobody, nor the node itself, would reject such cases
+    config = node["conditional_config"]
+    if asks_person(config.get("if_false" if limit.asks_if else "if_true"), nodes):
+        return None  # another person would decide them, and no random check spares that one
     new = _new_limit(limit, cases, min_cases, equal_share)
     if new is None:
         return None
@@ -241,8 +245,8 @@ def _cases(
 ) -> List[_Case]:
     """What people decided at the node on the values at ``path``, of its last decisions: those
     that this conditional asked for. A run (as in a loop) speaks for a value only once, but
-    each decision against it counts."""
-    shown = _shown_as(person, path)
+    each decision against it counts (:func:`same_case`)."""
+    shown = shown_as(person, path)
     asked = [node_id, person["node_id"]]
     cases: Dict[Tuple[Any, ...], _Case] = {}
     for record in decisions_at(store, workflow_id, person, last, since):
@@ -250,19 +254,24 @@ def _cases(
             continue
         value = _number(get_value_by_path(record.get("context"), shown))
         if value is not None:
-            case = _Case(value, _approved(record["resolution"], person), record)
-            repeated = record.get("run_id") if case.approved else record["escalation_id"]
-            cases.setdefault((case.approved, value, repeated), case)
+            case = _Case(value, approved(record["resolution"], person), record)
+            cases.setdefault((case.approved, value, *same_case(record, case.approved)), case)
     return list(cases.values())
 
 
-def _shown_as(person: Record, path: str) -> Optional[str]:
+def same_case(record: Record, is_approval: bool) -> Tuple[Any, ...]:
+    """What decisions of the same case have in common: the run, and, for one against it, also
+    the place in it. There a retry of the nodes around may ask again."""
+    return (record.get("run_id"), None if is_approval else record.get(PATH))
+
+
+def shown_as(person: Record, path: str) -> Optional[str]:
     """Where the human node's input has the value at ``path``, None if it doesn't."""
     for name, entry in (person.get("input_mapping") or {}).items():
         source = copied_path(entry)
         if source is None:
             continue
-        source = _plain_path(source)
+        source = plain_path(source)
         if path == source:
             return str(name)
         if path.startswith(f"{source}."):
@@ -270,7 +279,7 @@ def _shown_as(person: Record, path: str) -> Optional[str]:
     return None
 
 
-def _plain_path(path: str) -> str:
+def plain_path(path: str) -> str:
     """A simple JSONPath (``$.a.b[0]``) as the dot path that reads the same."""
     return re.sub(r"\[(\d+)\]", r".\1", path.removeprefix("$."))
 
@@ -282,7 +291,7 @@ def _number(value: Any) -> Optional[Decimal]:
     return number if number.is_finite() else None
 
 
-def _approved(resolution: Record, person: Record) -> bool:
+def approved(resolution: Record, person: Record) -> bool:
     """Whether the run goes on as if nobody had been asked."""
     return (
         resolution["action"] == person["human_config"]["actions"][0]["id"]
@@ -390,7 +399,7 @@ def _moved(
     settings = person["human_config"]
     approve = settings["actions"][0]
     detail = (
-        f"{evidence['approved']} of {_counted(evidence)} between {before} and {after} got "
+        f"{evidence['approved']} of {counted(evidence)} between {before} and {after} got "
         f"the answer “{approve.get('label', approve['id'])}” at {person['node_id']}. With the new "
         f"limit nobody is asked about such cases, but for {percent(control['share'])} of them, "
         "picked at random, to check the limit."
@@ -436,7 +445,7 @@ def _restored(
         "key": f"restore:{before}",
         "title": f"Set the limit of {node_id} back from {before} to {after}",
         "detail": (
-            f"{len(wrong)} of {_counted(evidence)} between {after} and {before} that were "
+            f"{len(wrong)} of {counted(evidence)} between {after} and {before} that were "
             f"picked at random to check the limit were not simply approved at "
             f"{person['node_id']}. Without the check, nobody would have been asked."
         ),
@@ -478,7 +487,7 @@ def links(records: List[Record]) -> List[Record]:
     return [{key: record[key] for key in ("run_id", "escalation_id")} for record in records]
 
 
-def _counted(evidence: Record) -> str:
+def counted(evidence: Record) -> str:
     return f"{evidence['cases']} cases (decided by {people_and_period(evidence)})"
 
 
@@ -500,12 +509,17 @@ def _text(number: Decimal) -> str:
 
 
 __all__ = [
+    "approved",
+    "counted",
     "decided_by",
     "decisions_at",
     "limit_findings",
     "links",
     "people_and_period",
     "percent",
+    "plain_path",
+    "same_case",
+    "shown_as",
     "takes_part",
     "too_many_wrong",
 ]

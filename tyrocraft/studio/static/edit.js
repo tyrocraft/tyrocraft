@@ -160,6 +160,8 @@
     if (switchConfig) {
       for (const [key, target] of Object.entries(switchConfig.cases || {})) if (!has(target)) delete switchConfig.cases[key];
       if (switchConfig.default && !has(switchConfig.default)) switchConfig.default = "";
+      const checked = switchConfig.control?.cases || {};
+      for (const [key, target] of Object.entries(checked)) if (!has(target)) delete checked[key];
     }
     if (Array.isArray(copy.output_mapping?.consumed_by)) {
       copy.output_mapping.consumed_by = copy.output_mapping.consumed_by.filter(has);
@@ -256,7 +258,9 @@
       }
       const switchConfig = node.switch_config;
       if (switchConfig) {
-        for (const key of Object.keys(switchConfig.cases || {})) switchConfig.cases[key] = swap(switchConfig.cases[key]);
+        for (const cases of [switchConfig.cases, switchConfig.control?.cases]) {
+          for (const key of Object.keys(cases || {})) cases[key] = swap(cases[key]);
+        }
         switchConfig.default = swap(switchConfig.default);
         switchConfig.switch_field = swapPath(switchConfig.switch_field);
       }

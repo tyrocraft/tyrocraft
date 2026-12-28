@@ -967,6 +967,24 @@ def test_a_change_adds_to_a_list_or_removes_from_it() -> None:
         assert applied["problems"] == problems
 
 
+@needs_node
+def test_a_change_merges_entries_into_an_object() -> None:
+    """A category may have a dot in its name."""
+    config = {"cases": {"a.b": "ask", "c": "ask"}}
+    definition: Dict[str, Any] = {"nodes": [{"node_id": "check", "switch_config": config}]}
+    changes = [
+        {"path": "switch_config.cases", "merge": {"a.b": "pay", "c": None}},
+        {"path": "switch_config.control.cases", "merge": {"a.b": "ask"}},
+        {"path": "switch_config.control.share", "value": 0.2},
+    ]
+    applied = _applied(definition, [{"node_id": "check", **change} for change in changes])
+    assert applied["problems"] == []
+    assert applied["definition"]["nodes"][0]["switch_config"] == {
+        "cases": {"a.b": "pay"},
+        "control": {"cases": {"a.b": "ask"}, "share": 0.2},
+    }
+
+
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")

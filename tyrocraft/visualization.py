@@ -454,7 +454,15 @@ def _branches(node: Dict[str, Any]) -> List[tuple[str, Any]]:
     if node.get("node_type") == "switch":
         config = node.get("switch_config", {})
         branches = [(str(case), target) for case, target in config.get("cases", {}).items()]
-        return branches + [("default", config.get("default"))]
+        branches.append(("default", config.get("default")))
+        # A person who is only asked at random, to check a change
+        checked = (config.get("control") or {}).get("cases", {})
+        others = {target for _, target in branches}
+        return branches + [
+            (f"{case} (random check)", target)
+            for case, target in checked.items()
+            if target not in others
+        ]
     return []
 
 

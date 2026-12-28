@@ -14,13 +14,16 @@ class SwitchNodes(ConditionBase):
         """Execute a switch/case node for multi-way routing.
 
         Evaluates a switch field and routes execution to the matching case node.
-        Falls back to default case if no match is found.
+        Falls back to default case if no match is found. With a ``control``, a random share
+        of the cases that it names go to its human node instead of theirs; then the output has
+        ``control: true``.
 
         Args:
             node: Switch node definition with switch_config containing:
                 - switch_field: JSONPath to field containing switch value
                 - cases: Mapping of case values to node IDs
                 - default: Optional default node ID
+                - control: Optional random checks of cases that no longer go to a person
         Returns:
             NodeExecutionResult from the selected case branch
         """
@@ -29,6 +32,9 @@ class SwitchNodes(ConditionBase):
         switch_field = switch_config.get("switch_field", "")
         cases = switch_config.get("cases", {})
         default_case = switch_config.get("default")
+        control = switch_config.get("control") or {}
+        checked = control.get("cases", {})
+        asked = await self._asked_before(checked.values())
 
         def decide() -> Dict[str, Any]:
             switch_value = self._evaluate_switch_field(switch_field, node_id)
@@ -40,7 +46,15 @@ class SwitchNodes(ConditionBase):
                 branch, matched_case = default_case, "default"
             else:
                 branch, matched_case = None, None
-            return {"branch": branch, "switch_value": switch_value, "matched_case": matched_case}
+            decision = {
+                "branch": branch,
+                "switch_value": switch_value,
+                "matched_case": matched_case,
+            }
+            person = checked.get(switch_value_str)
+            if person and self._is_check(person, branch, control["share"], asked):
+                return {**decision, "branch": person, "control": True}
+            return decision
 
         decision, branch_result = await self._choose_branch(node_id, "switch", decide)
         switch_value, matched_case = decision["switch_value"], decision["matched_case"]
@@ -71,6 +85,7 @@ class SwitchNodes(ConditionBase):
                 "matched_case": matched_case,
                 "branch_executed": target_node_id,
                 "branch_output": branch_result.output,
+                **({"control": True} if decision.get("control") else {}),
             },
             success=branch_result.success,
             error=branch_result.error,

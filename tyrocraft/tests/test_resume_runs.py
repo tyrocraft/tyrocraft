@@ -336,6 +336,32 @@ def test_a_person_who_answered_is_not_asked_again_for_a_new_auto_reject(
     assert _actions(ctx, run_id, "fixed.json")["ask"] == "reuse"
 
 
+def test_random_checks_of_a_switch_do_not_run_it_again(
+    ctx: AppContext, model: Model, tmp_path: Path
+) -> None:
+    config: Dict[str, Any] = {"switch_field": "workflow_input.type", "cases": {"travel": "ask"}}
+    route = {
+        "node_id": "route",
+        "node_type": "switch",
+        "dependencies": ["first"],
+        "switch_config": config,
+    }
+    path = tmp_path / "workflows" / "w.json"
+    workflow = json.loads(path.read_text())
+    first, _, last = workflow["nodes"]
+    workflow["nodes"] = [first, route, {**ASK, "dependencies": []}, {**last}]
+    workflow["nodes"][-1]["dependencies"] = ["route"]
+    path.write_text(json.dumps(workflow))
+    run_id = uc.start_run(ctx, "w.json", {"type": "travel"})
+    _status(ctx, run_id, "suspended")
+    model.down = True
+    _answer(ctx, run_id)
+    _status(ctx, run_id, "failed")
+    config["control"] = {"cases": {"gift": "ask"}, "share": 0.2}
+    path.with_name("fixed.json").write_text(json.dumps(workflow))
+    assert _actions(ctx, run_id, "fixed.json")["route"] == "reuse"
+
+
 def test_an_edited_prompt_file_changes_the_node(
     ctx: AppContext, model: Model, tmp_path: Path
 ) -> None:

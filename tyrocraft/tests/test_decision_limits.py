@@ -380,6 +380,23 @@ class TestSuggestion:
         assert desk.suggested(_workflow(human={"auto_reject": [entry]})) == []
         assert desk.suggested(_workflow(human={"auto_reject": []}))
 
+    def test_not_past_another_person(self, desk: Desk) -> None:
+        """Whom no random check may spare the question."""
+        desk.decide(range(101, 151))
+        definition = _workflow(if_false="team")
+        boss = {**definition["nodes"][1], "node_id": "boss"}
+        team = {
+            "node_id": "team",
+            "node_type": "group",
+            "name": "Team",
+            "dependencies": [],
+            "group_nodes": ["boss"],
+        }
+        definition["nodes"] += [team, boss]
+        assert desk.suggested(definition) == []
+        team["group_nodes"] = []
+        assert len(desk.suggested(definition)) == 1
+
     def test_approvals_of_tool_calls_if_chosen(self, desk: Desk) -> None:
         desk.decide(range(110, 150))
         actions = [{**ACTIONS[0], "approves": ["book"]}, *ACTIONS[1:]]

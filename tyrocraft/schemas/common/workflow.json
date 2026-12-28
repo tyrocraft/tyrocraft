@@ -397,6 +397,28 @@
         "default": {
           "type": "string",
           "description": "Node ID for default case when no match is found"
+        },
+        "control": {
+          "type": "object",
+          "description": "Random checks after cases were changed so that they no longer go to a person: a share of them still does.",
+          "required": ["cases", "share"],
+          "properties": {
+            "cases": {
+              "type": "object",
+              "description": "Mapping of case values to the human node that they went to before",
+              "additionalProperties": {
+                "type": "string",
+                "description": "Node ID of the human node"
+              }
+            },
+            "share": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Share of these cases that still go to a person, picked at random (0: none)"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
