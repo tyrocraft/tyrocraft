@@ -8,6 +8,7 @@ import pytest
 
 from tyrocraft.core import PREBUILT_WORKFLOWS_DIR, WorkflowStatusLogger
 from tyrocraft.core.decisions import decisions
+from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.recommendations import (
     RecommendationConflict,
     acknowledge_recommendations,
@@ -185,6 +186,121 @@ class TestRules:
                 alarms[certainty] += bool(_kinds(rec, certainty=certainty))
         assert alarms[0.95] <= 5
         assert alarms[0.01] >= 20  # as before there was a test for chance
+
+
+class TestPeople:
+    """What people did with the answers counts beside whether they were valid (#40)."""
+
+    ACTIONS = [
+        {"id": "approve", "label": "Approve", "outcome": "continue"},
+        {"id": "reject", "label": "Reject", "outcome": "fail"},
+    ]
+
+    def _definition(self, **human: Any) -> Dict[str, Any]:
+        mapping = human.pop("input_mapping", {"text": {"from": "a.text"}})
+        person = _node("ask", "a", node_type="human", input_mapping=mapping)
+        person["human_config"] = {"title": "Send it?", "actions": self.ACTIONS, **human}
+        return {"workflow_id": "flow", "nodes": [_node("a"), person]}
+
+    def _models(self, rec: Recorder, **options: Any) -> List[str]:
+        return [i for i in _kinds(rec, **options) if i.startswith("model:")]
+
+    def _answered(
+        self, rec: Recorder, count: int, action: str = "approve", response: Any = None, **task: Any
+    ) -> None:
+        """Runs whose draft a person decided on."""
+        desk = EscalationStore(rec.status.store)
+        for _ in range(count):
+            run_id = rec.run([_task(**task)])
+            asked = desk.create(
+                "human_task",
+                "Send it?",
+                self.ACTIONS
+                if response is None
+                else [{**a, "response_schema": {}} for a in self.ACTIONS],
+                workflow_id="flow",
+                node_id="ask",
+                run_id=run_id,
+                context={"text": "Dear Ada", "note": "[redacted]"},
+            )
+            desk.resolve(asked.escalation_id, action, response, "ada")
+
+    def _m2_is_valid_more_often(self, rec: Recorder, **corrected: Any) -> None:
+        """People change the drafts of m2 in half of the cases, and never those of m1."""
+        m2 = {"llm_parameters": {"model": "m2", "temperature": 0.2}}
+        self._answered(rec, 10, **m2)
+        self._answered(rec, 10, **m2, **corrected)
+        self._answered(rec, 20, **BAD)  # m1, now in use
+
+    @pytest.mark.parametrize(
+        "corrected",
+        [{"action": "reject"}, {"response": {"text": "Hello Ada"}}],
+        ids=["rejected", "edited"],
+    )
+    def test_no_switch_to_a_model_whose_answers_people_correct(
+        self, rec: Recorder, corrected: Dict[str, Any]
+    ) -> None:
+        self._m2_is_valid_more_often(rec, **corrected)
+        assert self._models(rec, definition=self._definition()) == []
+        assert self._models(rec) == ["model:a:m1->m2"]  # nobody is known to be asked
+
+    @pytest.mark.parametrize(
+        "human",
+        [
+            {"suggest_changes": False},
+            {"input_mapping": {"text": {"from": "a.text"}, "more": {"from": "b.text"}}},
+        ],
+        ids=["not to be learned from", "several nodes shown"],
+    )
+    def test_decisions_that_do_not_count(self, rec: Recorder, human: Dict[str, Any]) -> None:
+        self._m2_is_valid_more_often(rec, action="reject")
+        assert self._models(rec, definition=self._definition(**human)) == ["model:a:m1->m2"]
+
+    def test_an_answer_that_changes_nothing_is_no_edit(self, rec: Recorder) -> None:
+        self._m2_is_valid_more_often(rec, response={"text": "Dear Ada", "note": "mine"})
+        mapping = {"text": {"from": "a.text"}, "note": {"from": "a.note"}}
+        [found] = recommendations(
+            rec.status, "flow", definition=self._definition(input_mapping=mapping)
+        )
+        assert found["evidence"]["people"]["m2"] == {"executions": 20, "corrected_rate": 0}
+
+    def test_a_node_that_ran_twice_in_a_run_does_not_count(self, rec: Recorder) -> None:
+        self._m2_is_valid_more_often(rec, action="reject")
+        for number in range(40):
+            again = {**_task(), "node_run_id": f"again{number}", "run_id": f"run{number}"}
+            again |= {"workflow_id": "flow", "node_id": "a", "status": "succeeded", "attempts": 1}
+            again |= {"node_type": "task", "llm_attempts": 2, "started_at": "2026-01-01T09:00:00"}
+            again["llm_parameters"] = {"model": "m3"}
+            rec.status.store.insert(rec.status.nodes_collection, again)
+        assert "model:a:m1->m2" in self._models(rec, definition=self._definition())
+
+    def test_too_few_decisions_do_not_prevent_it_but_are_named(self, rec: Recorder) -> None:
+        m2 = {"llm_parameters": {"model": "m2", "temperature": 0.2}}
+        _runs(rec, 10, **m2)
+        self._answered(rec, 5, "reject", **m2)
+        self._answered(rec, 15, **BAD)
+        [found] = recommendations(rec.status, "flow", definition=self._definition())
+        assert found["evidence"]["people"] == {
+            "m1": {"executions": 15, "corrected_rate": 0},
+            "m2": {"executions": 5, "corrected_rate": 1},
+        }
+        assert "people rejected or edited 0% of 15 by m1 and 100% of 5 by m2" in found["detail"]
+
+    def test_the_text_says_what_was_compared(self, rec: Recorder) -> None:
+        _runs(rec, 10, llm_parameters={"model": "m2", "temperature": 0.2})
+        _runs(rec, 10, **BAD)
+        [found] = recommendations(rec.status, "flow", definition=self._definition())
+        assert found["detail"].endswith(
+            "This says how often the answers were valid, not how good they were. "
+            "Read some answers of both before you switch."
+        )
+        assert "people" not in found["evidence"]
+
+    def test_the_next_best_model_is_recommended_instead(self, rec: Recorder) -> None:
+        self._answered(rec, 5, **BAD, llm_parameters={"model": "m3", "temperature": 0.2})
+        self._answered(rec, 15, llm_parameters={"model": "m3", "temperature": 0.2})
+        self._m2_is_valid_more_often(rec, action="reject")
+        assert self._models(rec, definition=self._definition()) == ["model:a:m1->m3"]
 
 
 def _node(node_id: str, *dependencies: str, **config: Any) -> Dict[str, Any]:

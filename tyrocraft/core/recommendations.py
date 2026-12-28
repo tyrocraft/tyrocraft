@@ -7,7 +7,10 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   ``error_share`` (20%) of the node's executions, and in ``min_executions``
   of them: tighten the system prompt or the output schema for that field.
 - ``model``: under otherwise equal settings, another model has a first-pass or
-  failure rate better by ``delta`` than the model in use: switch to it.
+  failure rate better by ``delta`` than the model in use: switch to it. These rates say
+  whether answers were valid, not whether they were good. With the ``definition``, it isn't
+  recommended if people rejected or edited its answers more often, by ``delta`` and more
+  than chance.
 - ``capping``: executions whose ``max_tokens`` the token budget lowered do worse
   by ``delta`` than the others: raise the budget.
 - ``lessons``: executions with lessons in their prompt do worse by ``delta``
@@ -61,13 +64,20 @@ until the runs since then speak for it again. Both go to the decision log
 """
 
 import json
+import logging
 import math
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from statistics import NormalDist
 from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
-from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
+from .agent_memory import (
+    CONTROL_GROUP,
+    LESSONS_GROUP,
+    checked_lesson,
+    lessons_from_edits,
+    source_nodes,
+)
 from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
@@ -77,6 +87,7 @@ from .analytics import (
     _percentile,
     _segments,
     _settings,
+    _short,
     _waited,
     _whole_executions,
     analyze_node,
@@ -91,14 +102,18 @@ from .decision_limits import (
     DEFAULT_EXTRA_CHECKS,
     DEFAULT_LIMIT_CASES,
     DEFAULT_LIMIT_SHARE,
+    decisions_at,
     limit_findings,
+    takes_part,
 )
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, Recommendation, RecommendationItem
 from .rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE, reason_findings
-from .status_logger import SUCCEEDED, WorkflowStatusLogger
+from .status_logger import REDACTED, SUCCEEDED, WorkflowStatusLogger
 from .tool_failures import tool_findings
+
+logger = logging.getLogger(__name__)
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
@@ -132,15 +147,25 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+#: Rates that are compared, and whether higher is better (1) or worse (-1)
+OUTCOMES = (("first_pass_rate", 1), ("failure_rate", -1))
+PEOPLE = (("corrected_rate", -1),)
+
+
 def _gap(
-    worse: Record, better: Record, delta: float, min_executions: int, min_z: float
+    worse: Record,
+    better: Record,
+    delta: float,
+    min_executions: int,
+    min_z: float,
+    metrics: Sequence[Tuple[str, int]] = OUTCOMES,
 ) -> Optional[Dict[str, Any]]:
     """How much ``worse`` trails ``better`` (segment KPIs), if by ``delta`` or more and by
     more than chance."""
     if worse["executions"] < min_executions or better["executions"] < min_executions:
         return None
     found = None
-    for metric, sign in (("first_pass_rate", 1), ("failure_rate", -1)):
+    for metric, sign in metrics:
         a, b = worse.get(metric), better.get(metric)
         if a is None or b is None:
             continue
@@ -233,8 +258,72 @@ def _error_rules(
     return found
 
 
+def _corrections(
+    status: WorkflowStatusLogger,
+    definition: Dict[str, Any],
+    by_node: Dict[str, List[Record]],
+    last: Optional[int],
+    since: str,
+) -> Dict[str, bool]:
+    """Whether people rejected or edited what a node execution wrote, by ``node_run_id``.
+
+    Only what a human node showed them of that node alone, and only for nodes that ran once
+    in the run: else it isn't clear which execution it is about."""
+    found: Dict[str, bool] = {}
+    for person in definition.get("nodes", []):
+        if person.get("node_type") != "human":
+            continue
+        try:
+            mapping = person.get("input_mapping") or {}
+            sources = source_nodes(mapping)
+            if len(sources) != 1 or not takes_part(person):
+                continue
+            ran: Dict[str, List[str]] = defaultdict(list)
+            for node in by_node.get(sources.pop(), []):
+                ran[node["run_id"]].append(node["node_run_id"])
+            asked = decisions_at(status.store, definition.get("workflow_id"), person, last, since)
+            for record in asked:
+                if len(ran.get(record["run_id"], [])) != 1:
+                    continue
+                [node_run_id] = ran[record["run_id"]]
+                shown = {k: v for k, v in (record.get("context") or {}).items() if v != REDACTED}
+                answer = record["resolution"]
+                corrected = answer.get("outcome") != "continue" or bool(
+                    lessons_from_edits(mapping, shown, answer.get("response"))
+                )
+                found[node_run_id] = found.get(node_run_id, False) or corrected
+        except Exception:  # an invalid node of a file nobody ran yet
+            logger.warning(f"Node {person.get('node_id')}: reading decisions failed", exc_info=True)
+    return found
+
+
+def _corrected(
+    comparison: Record, executions: List[Record], corrections: Dict[str, bool]
+) -> Dict[str, Record]:
+    """How often people rejected or edited the answers of each model in a comparison."""
+    decided: Dict[str, List[bool]] = defaultdict(list)
+    for node in executions:
+        if node["node_run_id"] in corrections and isinstance(node.get("llm_parameters"), dict):
+            settings = _settings(node)
+            if all(_short(name, settings[name]) == v for name, v in comparison["held"].items()):
+                decided[settings["model"]].append(corrections[node["node_run_id"]])
+    return {
+        segment["value"]: {
+            "executions": len(answers := decided[segment["value"]]),
+            "corrected_rate": sum(answers) / len(answers) if answers else None,
+        }
+        for segment in comparison["segments"]
+    }
+
+
 def _model_rule(
-    node_id: str, comparisons: List[Record], delta: float, min_executions: int, min_z: float
+    node_id: str,
+    comparisons: List[Record],
+    delta: float,
+    min_executions: int,
+    min_z: float,
+    executions: List[Record],
+    corrections: Dict[str, bool],
 ) -> List[Dict[str, Any]]:
     found = []
     for comparison in comparisons:
@@ -242,10 +331,14 @@ def _model_rule(
         current = segments.get(comparison["latest"])
         if current is None:
             continue
+        people = _corrected(comparison, executions, corrections)
         best = None
         for candidate in comparison["segments"]:
             if candidate is current:
                 continue
+            liked, new = people[current["value"]], people[candidate["value"]]
+            if _gap(new, liked, delta, min_executions, min_z, PEOPLE):
+                continue  # valid more often perhaps, but people like it less
             gap = _gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
                 best = (candidate, gap)
@@ -253,6 +346,10 @@ def _model_rule(
             continue
         candidate, gap = best
         metric = gap["metric"]
+        # What people think of one model says little without the other
+        compared = {s["value"]: people[s["value"]] for s in (current, candidate)}
+        if not all(k["executions"] for k in compared.values()):
+            compared = {}
         found.append(
             _rec(
                 "model",
@@ -262,7 +359,18 @@ def _model_rule(
                 f"With the same prompt, parameters and tools, {candidate['value']} has a "
                 f"{_metric_text(metric)} of {_percent(candidate[metric])} against "
                 f"{_percent(current[metric])}; tokens p50 {candidate['tokens']['p50']} "
-                f"against {current['tokens']['p50']}.",
+                f"against {current['tokens']['p50']}. This says how often the answers were "
+                "valid, not how good they were"
+                + (
+                    ": people rejected or edited "
+                    + " and ".join(
+                        f"{_percent(k['corrected_rate'])} of {k['executions']} by {model}"
+                        for model, k in compared.items()
+                    )
+                    if compared
+                    else ""
+                )
+                + ". Read some answers of both before you switch.",
                 gap["value"],
                 {
                     "metric": metric,
@@ -270,6 +378,7 @@ def _model_rule(
                     "better": candidate[metric],
                     "held": comparison["held"],
                     "segments": {s["value"]: _kpis(s) for s in (current, candidate)},
+                    **({"people": compared} if compared else {}),
                 },
                 {
                     "label": f"Try {candidate['value']}",
@@ -809,13 +918,18 @@ def recommendations(
     for node in sorted(_finished(records), key=lambda n: n.get("started_at") or ""):
         by_node[node["node_id"]].append(node)
 
+    corrections = {}
+    if definition is not None:
+        named = {**definition, "workflow_id": workflow_id}
+        corrections = _corrections(status, named, by_node, last, since)
     found: List[Dict[str, Any]] = []
     for node_id, executions in by_node.items():
         analysis = analyze_node(executions, versions, 1, top=50)
         segments = analysis["segments"]
         found += _error_rules(node_id, analysis, min_executions, error_share)
         compared_by = (delta, min_executions, min_z)
-        found += _model_rule(node_id, segments["model"]["comparisons"], *compared_by)
+        models = segments["model"]["comparisons"]
+        found += _model_rule(node_id, models, *compared_by, executions, corrections)
         found += _capping_rule(node_id, segments["capped"]["comparisons"], *compared_by)
         found += _lessons_rule(node_id, segments["lessons"]["comparisons"], delta, min_executions)
         found += _change_rule(
