@@ -2,7 +2,7 @@
 
 import asyncio
 import uuid
-from typing import Any, Dict, Optional, Set
+from typing import Any, Awaitable, Dict, Optional, Set, Union
 
 from ...dry_run import DryRunClient
 from ..agent_memory import in_control_group
@@ -36,16 +36,22 @@ class ConditionalNodes(ConditionBase):
         control = conditional_config.get("control")
         asked = await self._asked_before(filter(None, branches)) if control else set()
 
-        async def decide() -> Dict[str, Any]:
-            condition_result = self._evaluate_condition(condition, node_id)
-            if checked := (
-                self._is_checked(conditional_config, condition_result, node_id, asked)
-                or await self._is_extra_check(node)
-            ):
+        def decided(condition_result: bool, checked: bool) -> Dict[str, Any]:
+            if checked:
                 condition_result = not condition_result
             branch = conditional_config.get("if_true" if condition_result else "if_false")
             decision = {"branch": branch, "condition_result": condition_result}
             return {**decision, "control": True} if checked else decision
+
+        async def with_extra_check(condition_result: bool) -> Dict[str, Any]:
+            return decided(condition_result, await self._is_extra_check(node))
+
+        def decide() -> Union[Dict[str, Any], Awaitable[Dict[str, Any]]]:
+            result = self._evaluate_condition(condition, node_id)
+            checked = self._is_checked(conditional_config, result, node_id, asked)
+            if checked or self._extra_checks is None:
+                return decided(result, checked)
+            return with_extra_check(result)
 
         decision, branch_result = await self._choose_branch(node_id, "conditional", decide)
         condition_result, branch_id = decision["condition_result"], decision["branch"]
@@ -105,14 +111,17 @@ class ConditionalNodes(ConditionBase):
                 result = by and self._evaluate_condition(by["condition"], node_id)
                 if by and config.get("if_true" if result else "if_false") == person:
                     return False
-            if person in await self._asked_before([person]):
+            case = "/".join((self._run_id, *current_path.get()))
+            if case in self._extra_asked or person in await self._asked_before([person]):
                 return True
             if not in_control_group(current_node_run_id.get() or uuid.uuid4().hex, extra.share):
                 return False
             # A field that only the usual cases have would fail the person's node
             self._data_router.route_input(nodes[person].get("input_mapping", {}), person)
-            case = "/".join((self._run_id, *current_path.get()))
-            return await asyncio.to_thread(store.reserve_check, extra.per_week, case)
+            if await asyncio.to_thread(store.reserve_check, extra.per_week, case):
+                self._extra_asked.add(case)
+                return True
+            return False
         except Exception:
             logger.warning("Node %s: an extra check failed", node_id, exc_info=True)
             return False

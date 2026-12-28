@@ -290,6 +290,7 @@ class NodeBase:
             extra_checks: Random checks of the cases that a limit asks nobody about
         """
         self._extra_checks = extra_checks
+        self._extra_asked: Set[str] = set()  # the cases that they sent to a person
         self._unattended_tools = frozenset(unattended_tools)
         self._definition = definition or {}
         self._resumed_runs = resumed_runs

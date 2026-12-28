@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -24,6 +24,7 @@ from tyrocraft.core.recommendations import (
     recommendation_item,
     refresh_recommendations,
 )
+from tyrocraft.core.run import Run
 from tyrocraft.dry_run import DryRunClient
 from tyrocraft.tests.test_decision_limits import (
     ACTIONS,
@@ -217,24 +218,46 @@ class TestRule:
     def test_newer_approvals_outweigh_more_old_rejections(self, desk: Desk) -> None:
         _checks(desk, range(10, 69, 5), range(71, 101))
         [found] = desk.suggested(**ON)
-        desk.decide(range(75, 79))
+        desk.decide([99] * 4)
         [still] = desk.suggested(**ON)  # not yet, but only the checks are the evidence
         assert still["evidence"] == found["evidence"]
-        desk.decide(range(81, 83))
+        desk.decide([98] * 2)
         assert desk.suggested(**ON) == []
+
+    def test_newer_rejections_outweigh_more_old_approvals(self, desk: Desk) -> None:
+        """Such as those of a time with a stricter limit."""
+        desk.decide(range(51, 101))
+        _checks(desk, range(10, 69, 5), range(75, 100, 5))
+        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 70"]
+
+    def test_older_checks_make_it_more_precise(self, desk: Desk) -> None:
+        _checks(desk, (68, 69), (72, 73, 74))
+        _checks(desk, range(10, 60, 5), range(80, 100, 4))
+        [found] = desk.suggested(**ON)
+        assert _conditions([found]) == ["workflow_input.amount > 70"]
+        assert found["evidence"]["cases"] == 20
+
+    def test_the_place_is_where_people_stop_now(self, desk: Desk) -> None:
+        """Not where they did before, even if more decisions say so."""
+        _checks(desk, range(10, 82, 2), range(85, 100, 2))
+        desk.decide(range(52, 81))
+        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 80"]
+        _checks(desk, (10, 20, 30, 40, 45, 50), (60, 70, 90, 95))
+        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 50"]
+
+    def test_a_change_of_mind_has_to_outweigh_older_checks(self, desk: Desk) -> None:
+        """A few checks look like a limit by chance too often."""
+        _checks(desk, range(10, 90, 5), (95, 96, 97))
+        _checks(desk, range(10, 50, 5), range(55, 100, 5))
+        assert desk.suggested(**ON) == []
+        _checks(desk, range(10, 50, 5), range(55, 100, 5))
+        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 50"]
 
     def test_newer_rejections_of_a_value_that_most_approved(self, desk: Desk) -> None:
         desk.decide([50] * 20, control=True)
         desk.decide([99] * 12)
         desk.decide([99] * 10, "reject", control=True)
         assert desk.suggested(**ON) == []
-
-    def test_stricter_again_after_newer_rejections(self, desk: Desk) -> None:
-        desk.decide(range(71, 101))
-        _checks(desk, range(10, 69, 5), range(75, 100, 5))
-        assert desk.suggested(**ON) == []  # the 30 approvals weigh more
-        _checks(desk, (), [*range(71, 101)] * 2)
-        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 70"]
 
     def test_the_new_limit_is_not_raised_past_its_evidence(self, desk: Desk) -> None:
         _checks(desk, range(10, 69, 5), range(75, 100, 5))
@@ -277,6 +300,15 @@ class TestInBetween:
             "if_true": "ask",
             "control": CONTROL,
         }
+
+    @pytest.mark.parametrize("times", [10, 38, 100, 200])
+    def test_after_the_approvals_that_raised_it(self, desk: Desk, times: int) -> None:
+        """They are the usual reason for a raised limit, and older than its checks."""
+        desk.decide([101 + i * 50 // times for i in range(times)])
+        [found] = desk.suggested(**ON)
+        raised = _applied(_workflow(), found)
+        _checks(desk, range(105, 131, 5), (134, 136, 138, 139))
+        assert _conditions(desk.suggested(raised, **ON)) == ["workflow_input.amount > 130"]
 
     def test_the_old_one_without_the_setting(self, desk: Desk) -> None:
         _checks(desk, range(101, 130, 3), range(134, 150, 4))
@@ -338,6 +370,40 @@ class TestExtraChecks:
         )
         return runs
 
+    @staticmethod
+    def _flaky(runs: Runs) -> Tuple[Dict[str, Any], List[int]]:
+        """A group that is retried once, after the person answered; and its calls."""
+        calls: List[int] = []
+
+        def flaky(_: Any, __: Any) -> Dict[str, Any]:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("the first time")
+            return {}
+
+        definition = _workflow()
+        definition["nodes"] += [
+            {
+                "node_id": "flaky",
+                "node_type": "function",
+                "name": "Flaky",
+                "dependencies": [],
+                "input_mapping": {},
+                "function_config": {"function": "flaky"},
+                "error_handling": {"strategy": "fail"},
+            },
+            {
+                "node_id": "both",
+                "node_type": "group",
+                "name": "Both",
+                "dependencies": [],
+                "group_nodes": ["check", "flaky"],
+                "error_handling": {"strategy": "retry", "max_retries": 1},
+            },
+        ]
+        runs.engine.register_function("flaky", flaky)
+        return definition, calls
+
     def test_off_by_default(self) -> None:
         with self._runs(None) as runs:
             assert runs.asked(_workflow(), [50] * 5 + [120]) == [(120, False)]
@@ -388,36 +454,8 @@ class TestExtraChecks:
 
     def test_a_retry_asks_again_whatever_the_number(self) -> None:
         """The group around fails after the answer: its retry must not drop the answer."""
-        calls: List[int] = []
-
-        def flaky(_: Any, __: Any) -> Dict[str, Any]:
-            calls.append(1)
-            if len(calls) == 1:
-                raise RuntimeError("the first time")
-            return {}
-
-        definition = _workflow()
-        definition["nodes"] += [
-            {
-                "node_id": "flaky",
-                "node_type": "function",
-                "name": "Flaky",
-                "dependencies": [],
-                "input_mapping": {},
-                "function_config": {"function": "flaky"},
-                "error_handling": {"strategy": "fail"},
-            },
-            {
-                "node_id": "both",
-                "node_type": "group",
-                "name": "Both",
-                "dependencies": [],
-                "group_nodes": ["check", "flaky"],
-                "error_handling": {"strategy": "retry", "max_retries": 1},
-            },
-        ]
         with self._runs(ExtraChecks(1, 1)) as runs:
-            runs.engine.register_function("flaky", flaky)
+            definition, calls = self._flaky(runs)
             assert runs.asked(definition, [50]) == [(50, True)] * 2
             assert len(calls) == 2
 
@@ -473,6 +511,35 @@ class TestExtraChecks:
         definition["nodes"][0]["error_handling"] = {"strategy": "retry", "max_retries": 1}
         with self._runs(ExtraChecks(1, 1)) as runs:
             assert runs.asked(definition, [50]) == [(50, True)] and len(calls) == 2
+
+    def test_the_answer_of_a_retried_case_survives_a_failing_store(self) -> None:
+        with self._runs(ExtraChecks(1)) as runs:
+            definition, calls = self._flaky(runs)
+            was_asked, reads = runs.escalations.was_asked, []
+
+            def fail(*args: Any) -> bool:
+                reads.append(args)
+                if len(reads) > 1:
+                    raise OSError("locked")
+                return was_asked(*args)
+
+            runs.escalations.was_asked = fail  # type: ignore[method-assign]
+            assert runs.asked(definition, [50]) == [(50, True)] * 2
+
+    def test_a_branch_runner_of_before_still_works(self) -> None:
+        """It calls ``decide`` and takes the decision."""
+        with self._runs(None) as runs:
+            seen = []
+            before = Run._run_branch
+
+            async def run_branch(self: Any, decide: Any) -> Any:
+                seen.append(decide()["branch"])
+                return await before(self, decide)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Run, "_run_branch", run_branch)
+                assert runs.asked(_workflow(), [120]) == [(120, False)]
+            assert seen == ["ask"]
 
     def test_a_case_is_reserved_once(self) -> None:
         store = EscalationStore(TinyDBEngine(":memory:"))
@@ -601,6 +668,8 @@ class TestEstimate:
             entry["definition"]["nodes"][0]["conditional_config"]["if_true"] = ["ask"]
         else:
             entry["definition"]["nodes"] = nodes
+        [other] = [e for f, e in listed.items() if f.endswith("b.json")]
+        other["definition"]["workflow_name"] = 5
         store = context.run_store()
         WorkflowEngine(
             status_logger=WorkflowStatusLogger(store=store), escalations=EscalationStore(store)

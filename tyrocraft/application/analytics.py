@@ -179,7 +179,8 @@ def extra_checks(ctx: AppContext) -> ExtraCheckEstimate:
                 key = (definition["workflow_id"], node_id)
                 if person is not None and key not in found:  # else of another version
                     cases = _unasked(logger, *key, person, since, dry)
-                    found[key] = (definition.get("workflow_name"), cases)
+                    name = definition.get("workflow_name")
+                    found[key] = (name if isinstance(name, str) else None, cases)
     first = min((run["started_at"] for run in runs), default=since)
     days = min(ESTIMATE_DAYS, max(7, (now - datetime.fromisoformat(first)).days + 1))
     steps = [

@@ -215,8 +215,7 @@ def _finding(
                     f"{min_cases} random checks, {MIN_WRONG_CHECKS} of them and more than "
                     f"{percent(1 - equal_share)} not approved"
                 )
-                checks = [c for c in some if c.record.get("control")]
-                return _tightened(node["node_id"], person, limit, tighter, checks, needs)
+                return _tightened(node["node_id"], person, limit, *tighter, needs)
     cases = _cases(*place, last, since)
     if earlier:
         checks = [c for c in cases if earlier.asks(c.value) and not limit.asks(c.value)]
@@ -438,20 +437,49 @@ def _new_limit(
 
 def _stricter_limit(
     limit: _Limit, cases: List[_Case], min_cases: int, equal_share: float
-) -> Optional[_Limit]:
+) -> Optional[Tuple[_Limit, List[_Case]]]:
     """The limit from which on people stop approving, by ``cases`` (newest first) that the
-    present one asks nobody about; None without a clear one:
+    present one asks nobody about, and the random checks it rests on; None without a clear one.
 
-    - ``min_cases`` random checks, and too many of them not approved (:func:`too_many_wrong`).
-    - Of all places to divide the cases, also those that an earlier limit asked for, it leaves
-      the fewest approvals beyond it plus others within.
-    - Beyond it, most aren't approved, also of the newest ``min_cases``: what people decided
-      since then outweighs old checks. At least :data:`MIN_WRONG_CHECKS` are checks.
+    All the checks together must show a place where people stop (:func:`_divided`): the newest
+    alone would do so by chance too often. To find where it is now, it takes the newest ``min_cases`` checks and all that people decided since, then twice as
+    many as long as they only narrow down the place found (:func:`_divided`). So old checks
+    don't outweigh newer decisions, nor the approvals for which a limit was raised newer checks.
+    """
+    ends = [i for i, case in enumerate(cases, 1) if case.record.get("control")]
+    checks = [case for case in cases if case.record.get("control")]
+    if not _divided(limit, checks, min_cases, equal_share):
+        return None
+    found, seen, count = None, 0, min_cases
+    while seen < len(ends) >= min_cases:
+        seen = min(count, len(ends))
+        newest = cases[: ends[seen - 1]]
+        place = _divided(limit, newest, min_cases, equal_share)
+        if found and not (place and min(found[0]) <= min(place) <= max(place) <= max(found[0])):
+            break
+        if place:
+            found = (place, newest)
+        count *= 2
+    if found is None:
+        return None
+    (within, beyond), newest = found
+    return _between(limit, within, beyond), [c for c in newest if c.record.get("control")]
+
+
+def _divided(
+    limit: _Limit, cases: List[_Case], min_cases: int, equal_share: float
+) -> Optional[Tuple[Decimal, Decimal]]:
+    """The last value that people approve and the first that they don't:
+
+    - Too many of the random checks weren't approved (:func:`too_many_wrong`).
+    - Of all places to divide the cases, it leaves the fewest approvals beyond it plus others
+      within.
+    - Beyond it, most aren't approved, also of the newest ``min_cases``, and at least
+      :data:`MIN_WRONG_CHECKS` checks.
     - Within it are half of ``min_cases``, ``equal_share`` of them approved: so mixed decisions
       don't pass for a limit.
     """
-    checks = [case for case in cases if case.record.get("control")]
-    if len(checks) < min_cases or not _wrong_checks(checks, equal_share):
+    if not _wrong_checks(cases, equal_share):
         return None
     # From the cases furthest within the limit to those next to it
     ordered = sorted(cases, key=lambda case: case.value, reverse=not limit.above)
@@ -466,18 +494,17 @@ def _stricter_limit(
     if best is None:
         return None
     end = best[1]
-    new = _between(limit, ordered[end - 1].value, ordered[end].value)
-    beyond = [case for case in cases if new.asks(case.value)]
-    wrong_checks = [c for c in beyond if c.record.get("control") and not c.approved]
+    within, first = ordered[end - 1].value, ordered[end].value
+    beyond = [c for c in cases if (c.value >= first if limit.above else c.value <= first)]
     if (
-        len(wrong_checks) < MIN_WRONG_CHECKS
+        sum(not c.approved for c in beyond if c.record.get("control")) < MIN_WRONG_CHECKS
         or not _mostly_wrong(beyond)
         or not _mostly_wrong(beyond[:min_cases])
         or 2 * end < min_cases
         or approvals[end] < equal_share * end - _EPSILON
     ):
         return None
-    return new
+    return within, first
 
 
 def _mostly_wrong(cases: List[_Case]) -> bool:
