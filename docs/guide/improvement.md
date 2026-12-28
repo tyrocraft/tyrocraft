@@ -2,7 +2,7 @@
 
 > **Experimental.** Scheduled improvement may change in any version ([levels](public-api.md#stable-and-experimental)).
 
-The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people decide on. This page covers what is reviewed, how to change or switch it off, and the workflows and tools behind it.
+The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people decide on. It is one part of [how workflows learn](learning.md). This page covers what is reviewed, how to change or switch it off, and the workflows and tools behind it.
 
 It needs nothing to set up: the [Workflow Studio](studio.md) ships the schedules, and the reviews run with the project's model. Nothing changes by itself. Every suggestion waits in the Studio's Inbox.
 

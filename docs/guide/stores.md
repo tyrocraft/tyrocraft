@@ -25,7 +25,7 @@ status = WorkflowStatusLogger(store=store)
 
 For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data; [copy it](#moving-to-another-store).
 
-**Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics and lessons, and a worker takes the queued jobs of every project.
+**Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics, recommendations and lessons, and a worker takes the queued jobs of every project. Copies of one template have the same `workflow_id`, so a lesson that a person approved for one project, perhaps with business data, would be in the prompts of the other. If projects have to share a store, give their workflows different IDs.
 
 ## The NoSQLEngine interface
 

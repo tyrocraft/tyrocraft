@@ -186,7 +186,7 @@ function extraChecksEstimate(share, most) {
 // estimate: extraChecksEstimate follows the row
 // servers: the control is mcpSwitches, which also has the setting that servers names
 const PROJECT_FIELDS = [
-  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
+  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Use one per project: projects that share one mix the lessons and numbers of workflows with the same ID. Read at start: a new store applies after a restart." },
   { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. Copy them between files and a store with tyrocraft assets import / export." },
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },

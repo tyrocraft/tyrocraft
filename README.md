@@ -2,13 +2,13 @@
 
 **Workflows for AI, tools and people. They learn from experience, you stay in control.**
 
-A Python framework (beta) for building, validating and running workflows, with intelligent model selection and automatic error recovery.
+A Python framework (beta) for workflows that learn from their mistakes and from people's decisions. They suggest what to change, you decide, and the numbers show whether it helped: [how that works](docs/guide/learning.md).
 
 ## Overview
 
 Tyrocraft runs workflows of language models, tools, rules and people on-premise, also [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
 
-- **Learning Under Human Control**: Steps learn from their mistakes, and from people once a person has approved the lesson
+- **Learning Under Human Control**: Runs lead to suggestions, people decide on them, and the results are checked ([how workflows learn](docs/guide/learning.md))
 - **Validation-First Design**: All inputs/outputs validated against JSON schemas with automatic correction
 - **Token Efficiency**: Optimized for local LLM deployments with schema-guided generation
 - **Modular Architecture**: Components can be used independently or composed into workflows
@@ -181,12 +181,13 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
-| [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
+| [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |
-| [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
+| [Running it as a service](docs/guide/deployment.md) | How to run the Studio and its workers for a team or all the time, who can reach them, and how to back up, upgrade and go back. |
 | [Glossary](docs/guide/glossary.md) | What the framework calls the improvements that it, a person or an AI assistant thinks of, and that a person decides on. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
-| [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
+| [Scheduled Improvement](docs/guide/improvement.md) | The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people decide on. |
+| [How Workflows Learn](docs/guide/learning.md) | Workflows learn from their own runs and from the people who work with them, and people decide what changes. |
 | [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `tyrocraft mcp`) serves the framework to MCP clients. |
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
