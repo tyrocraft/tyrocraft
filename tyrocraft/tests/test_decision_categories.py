@@ -419,11 +419,13 @@ class TestEngine:
         ]
         assert runs.on(definition, "travel") == [("travel", False)]
 
+    @pytest.mark.parametrize("around", ["group", "loop"])
     @pytest.mark.parametrize("kind", ["switch", "conditional"])
     def test_a_retry_around_it_does_not_drop_an_answer(
-        self, runs: CategoryRuns, monkeypatch: Any, kind: str
+        self, runs: CategoryRuns, monkeypatch: Any, kind: str, around: str
     ) -> None:
-        """First picked at random, then a member after it fails."""
+        """First picked at random, then a member after it fails: a group keeps the answer, an
+        ``until_success`` loop starts over and asks again instead of drawing again."""
         draws = iter([True, False])
         monkeypatch.setattr(
             "tyrocraft.core.nodes.conditions.in_control_group", lambda *_: next(draws, False)
@@ -448,6 +450,20 @@ class TestEngine:
                 "if_false": "pay",
                 "control": {"condition": "workflow_input.type == 'travel'", "share": 0.2},
             }
+        both: Dict[str, Any] = {
+            **_group("both", ["check", "flaky"]),
+            "group_execution": "sequential",
+            "error_handling": {"strategy": "retry", "max_retries": 1},
+        }
+        if around == "loop":
+            for key in ("group_nodes", "group_execution"):
+                del both[key]
+            both["node_type"] = "loop"
+            both["loop_config"] = {
+                "condition_type": "until_success",
+                "loop_body": ["check", "flaky"],
+                "max_iterations": 1,
+            }
         definition["nodes"] += [
             {
                 "node_id": "flaky",
@@ -458,13 +474,10 @@ class TestEngine:
                 "function_config": {"function": "flaky"},
                 "error_handling": {"strategy": "fail"},
             },
-            {
-                **_group("both", ["check", "flaky"]),
-                "group_execution": "sequential",
-                "error_handling": {"strategy": "retry", "max_retries": 1},
-            },
+            both,
         ]
-        assert runs.on(definition, "travel") == [("travel", True)] * 2 and len(calls) == 2
+        asked = 1 if around == "group" else 2
+        assert runs.on(definition, "travel") == [("travel", True)] * asked and len(calls) == 2
 
     def test_the_output_says_so(self, runs: CategoryRuns) -> None:
         changed = _workflow({"travel": "pay"}, control={**CONTROL, "share": 1})
