@@ -168,7 +168,7 @@ A store says which format it has, in the collection `store_format`. A newer vers
 
 ## Moving to another store
 
-`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source stays as it is, except that opening it upgrades it to the current [format](#format-version). In Python, open both with `open_store`, which does that. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
+`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the copy has the current [format](#format-version). The source is left as it is, except that `open_store` and the command line upgrade a store when they open it. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
 
 ```bash
 tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite

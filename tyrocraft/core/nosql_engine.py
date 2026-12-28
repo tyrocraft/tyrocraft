@@ -31,10 +31,12 @@ Example:
     ... })
 """
 
+import contextlib
 import hashlib
 import json
 import math
 import sqlite3
+import sys
 import threading
 import time
 import weakref
@@ -1062,15 +1064,14 @@ def _lesson_changes(store: NoSQLEngine) -> None:
     """A lesson's ``suggestion`` is its ``proposed_change``, and decisions are about a
     ``lesson_change`` (#41)."""
     names = {"suggestion_id": "change_id", "suggested_at": "proposed_at"}  # former names
-    collections = store.list_collections()
-    # A NodeMemory of another collection has one named after it for its nodes, too. It may
-    # also be one of the user's own, with documents that are no lessons
-    memories = {"agent_memories", *(c for c in collections if f"{c}_nodes" in collections)}
-    for collection in sorted(memories & set(collections)):
-        lessons = store.find(collection, {"lesson_id": {"$exists": True}})
-        old = [lesson for lesson in lessons if "suggestion" in lesson]
+    # Lessons, in whatever collection a NodeMemory has them, and nothing else that looks similar
+    fields = ("lesson_id", "fingerprint", "suggestion")
+    former: Dict[str, Any] = {field: {"$exists": True} for field in fields}
+    for collection in store.list_collections():
+        old = store.find(collection, former)
         if not old:
             continue
+        lessons = store.find(collection, {"lesson_id": {"$exists": True}})
         # TinyDB can't roll back: whenever this stops, each lesson is there in one of its forms,
         # and those that have the new one already are left out the next time
         done = {lesson["lesson_id"] for lesson in lessons if "suggestion" not in lesson}
@@ -1085,13 +1086,14 @@ def _lesson_changes(store: NoSQLEngine) -> None:
                 renamed.append(lesson)
         if renamed:
             store.insert_many(collection, renamed, keep_metadata=True)
-        store.delete(collection, {"lesson_id": {"$exists": True}, "suggestion": {"$exists": True}})
+        store.delete(collection, former)
     for collection in ("workflow_decisions", "workflow_sources_shown_again"):
         store.update(collection, {"about": "suggestion"}, {"about": "lesson_change"})
 
 
 #: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``. A step names what
-#: it changes itself, not by constants that may change after it
+#: it changes itself, not by constants that may change after it, and leaves alone what has the
+#: new form already
 UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {1: _lesson_changes}
 
 
@@ -1172,7 +1174,7 @@ def check_empty(store: NoSQLEngine) -> None:
 
 
 #: Collections of process state (the scheduler's lease, the event log), not copied with a store,
-#: nor is its format: the new one has its own, and what is copied was upgraded when it was opened
+#: nor is its format: the new one has its own
 NOT_COPIED = frozenset({"leases", "events", "events_seq", FORMAT_COLLECTION})
 
 
@@ -1186,15 +1188,24 @@ def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
     ``StoreNotEmpty`` names the collections that hold documents. The source
     is read in one transaction, the target written in one. Returns the
     number of documents copied per collection. ``NOT_COPIED`` collections
-    are left out.
+    are left out. If the source has an older format, the copy is upgraded and the source isn't.
+
+    Raises:
+        StoreNotEmpty: ``target`` holds documents
+        StoreFormatError: A newer version of the framework wrote the source
     """
+    check_not_newer(source)
     with source.transaction():
+        found = source.find_one(FORMAT_COLLECTION, {})
         documents = {c: source.find(c) for c in source.list_collections() if c not in NOT_COPIED}
     with target.transaction():
         check_empty(target)
         for collection, docs in documents.items():
             if docs:
                 target.insert_many(collection, [dict(d) for d in docs], keep_metadata=True)
+        # A source without a format may also be a new one in memory: a step finds nothing then
+        for step in range(found["format"] if found else 1, STORE_FORMAT):
+            UPGRADES[step](target)
     return {c: len(docs) for c, docs in documents.items() if docs}
 
 
@@ -1286,11 +1297,29 @@ def open_store(
         StoreFormatError: A newer version of the framework wrote it, or it is an older one that
             can only be read (:func:`check_format`)
     """
-    store = open_engine(location, auto_create_dir)
-    if store_file(location) != ":memory:":
-        try:
-            check_format(store)
-        except BaseException:
-            store.close()
-            raise
+    with _one_at_a_time(location):
+        store = open_engine(location, auto_create_dir)
+        if store_file(location) != ":memory:":
+            try:
+                check_format(store)
+            except BaseException:
+                store.close()
+                raise
     return store
+
+
+@contextmanager
+def _one_at_a_time(location: Union[str, Path]) -> Iterator[None]:
+    """Processes that open the same TinyDB file wait for each other: one that upgrades it
+    rewrites it, and another one mustn't read half of it. SQLite has its own locks."""
+    path = Path(store_file(location))
+    # Windows isn't supported; without a lock there
+    if sys.platform == "win32" or not path.is_file() or is_sqlite_store(location):
+        yield
+        return
+    import fcntl
+
+    with path.open("rb") as file:
+        with contextlib.suppress(OSError):  # a file system without locks: as before
+            fcntl.flock(file, fcntl.LOCK_EX)
+        yield  # closing the file unlocks it

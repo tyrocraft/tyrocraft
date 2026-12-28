@@ -5,6 +5,7 @@ make these files again. If a stored field is renamed without a step in ``UPGRADE
 tests fail.
 """
 
+import multiprocessing
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,10 +24,12 @@ from tyrocraft.core.nosql_engine import (
     FORMAT_COLLECTION,
     STORE_FORMAT,
     NoSQLEngine,
+    StoreFormatError,
     check_format,
     open_engine,
     open_store,
 )
+from tyrocraft.core.nosql_engine import copy_store as copy_documents
 from tyrocraft.core.recommendations import (
     mark_applied,
     recommendation_item,
@@ -202,16 +205,58 @@ def test_an_interrupted_upgrade_loses_nothing(location: Path, tmp_path: Path) ->
     assert stops >= 4
 
 
-def test_lessons_of_another_collection_are_upgraded(location: Path) -> None:
+@pytest.mark.parametrize("nodes", [True, False], ids=["a node ran", "only proposed"])
+def test_lessons_of_another_collection_are_upgraded(location: Path, nodes: bool) -> None:
     with open_engine(location) as store:
         for name in ("agent_memories", "agent_memories_nodes"):
             documents = store.find(name)
             store.drop_collection(name)
-            store.insert_many(name.replace("agent_memories", "mine"), documents)
+            if nodes or name == "agent_memories":
+                store.insert_many(name.replace("agent_memories", "mine"), documents)
     with open_store(location) as store:
         found = NodeMemory(store=store, collection="mine").lessons()
         assert len(found) == 6 and all("suggestion" not in lesson for lesson in found)
         assert sum(bool(lesson.get("proposed_change")) for lesson in found) == 3
+
+
+def test_a_copy_of_an_old_store_is_upgraded_and_the_source_is_not(
+    location: Path, tmp_path: Path
+) -> None:
+    with open_engine(location) as source, open_store(tmp_path / "new.sqlite") as target:
+        assert copy_documents(source, target)["agent_memories"] == 6
+        assert source.find(FORMAT_COLLECTION)[0]["format"] == 1
+        assert source.count("agent_memories", {"suggestion": {"$exists": True}})
+        assert _lessons(target)["Answer is required"]["proposed_change"]["status"] == "open"
+        assert not target.count("workflow_decisions", {"about": "suggestion"})
+        assert target.find(FORMAT_COLLECTION)[0]["format"] == STORE_FORMAT
+        source.update(FORMAT_COLLECTION, {}, {"format": 99, "version": "9.0.0"})
+        with pytest.raises(StoreFormatError, match="format 99"):
+            copy_documents(source, target)
+
+
+def _open_together(location: str, start: Any, left: Any) -> None:
+    start.wait()
+    with open_store(location) as store:
+        if store.count("agent_memories") == 6 and store.count("workflow_runs") >= 20:
+            left.put(True)
+
+
+def test_several_processes_open_an_old_store_at_once(location: Path) -> None:
+    with open_engine(location) as store:  # large enough that a write takes a while
+        store.insert_many(
+            "workflow_runs", [{"run_id": f"r{n}", "x": "x" * 999} for n in range(3000)]
+        )
+    context = multiprocessing.get_context("spawn")
+    start, left = context.Barrier(6), context.Queue()
+    processes = [
+        context.Process(target=_open_together, args=(str(location), start, left)) for _ in range(6)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(60)
+    assert [process.exitcode for process in processes] == [0] * 6
+    assert [left.get(timeout=5) for _ in processes] == [True] * 6
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -263,7 +308,7 @@ def test_a_dry_run_says_that_the_target_is_newer(tmp_path: Path) -> None:
 @pytest.mark.parametrize("suggestion", ["try it", {"a": 1}, None])
 def test_collections_of_the_user_are_left_alone(location: Path, suggestion: Any) -> None:
     with open_engine(location) as store:
-        store.insert("graphs", {"title": "x", "suggestion": suggestion})
+        store.insert("graphs", {"title": "x", "suggestion": suggestion, "lesson_id": "mine"})
         store.insert("graphs_nodes", {"title": "y"})
     with open_store(location) as store:
         [own] = store.find("graphs")
