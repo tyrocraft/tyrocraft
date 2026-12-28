@@ -17,6 +17,7 @@ from ..core.nosql_engine import (
     StoreFormatError,
     StoreNotEmpty,
     check_empty,
+    check_not_newer,
     open_engine,
     open_store,
     resolve_store,
@@ -160,6 +161,7 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
         if Path(store_file(location)).is_file():
             with open_engine(location, auto_create_dir=False) as existing:
                 check_empty(existing)
+                check_not_newer(existing)
         if not dry_run:
             with open_store(location, auto_create_dir=False) as new:
                 copied = _copy_store(source, new)

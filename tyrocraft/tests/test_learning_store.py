@@ -246,3 +246,26 @@ def test_a_command_on_a_newer_store_says_so(
         with pytest.raises(SystemExit) as ended:
             cli.main(["store", "copy", *command])
         assert ended.value.code != 0 and "error" in capsys.readouterr().err
+
+
+def test_a_dry_run_says_that_the_target_is_newer(tmp_path: Path) -> None:
+    with open_store(tmp_path / "target.json") as store:
+        store.update(FORMAT_COLLECTION, {}, {"format": 99, "version": "9.0.0"})
+    ctx = AppContext.from_store(tmp_path / "source.json")
+    try:
+        for dry_run in (True, False):
+            with pytest.raises(Invalid, match="format 99"):
+                copy_store(ctx, str(tmp_path / "target.json"), dry_run)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("suggestion", ["try it", {"a": 1}, None])
+def test_collections_of_the_user_are_left_alone(location: Path, suggestion: Any) -> None:
+    with open_engine(location) as store:
+        store.insert("graphs", {"title": "x", "suggestion": suggestion})
+        store.insert("graphs_nodes", {"title": "y"})
+    with open_store(location) as store:
+        [own] = store.find("graphs")
+        assert (own["title"], own["suggestion"]) == ("x", suggestion)
+        assert _lessons(store)["Answer is required"]["proposed_change"]["status"] == "open"

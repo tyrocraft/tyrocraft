@@ -1063,16 +1063,17 @@ def _lesson_changes(store: NoSQLEngine) -> None:
     ``lesson_change`` (#41)."""
     names = {"suggestion_id": "change_id", "suggested_at": "proposed_at"}  # former names
     collections = store.list_collections()
-    # A NodeMemory of another collection has one named after it for its nodes, too
+    # A NodeMemory of another collection has one named after it for its nodes, too. It may
+    # also be one of the user's own, with documents that are no lessons
     memories = {"agent_memories", *(c for c in collections if f"{c}_nodes" in collections)}
     for collection in sorted(memories & set(collections)):
-        lessons = store.find(collection)
+        lessons = store.find(collection, {"lesson_id": {"$exists": True}})
         old = [lesson for lesson in lessons if "suggestion" in lesson]
         if not old:
             continue
         # TinyDB can't roll back: whenever this stops, each lesson is there in one of its forms,
         # and those that have the new one already are left out the next time
-        done = {lesson.get("lesson_id") for lesson in lessons if "suggestion" not in lesson}
+        done = {lesson["lesson_id"] for lesson in lessons if "suggestion" not in lesson}
         renamed = []
         for lesson in old:
             change = lesson.pop("suggestion")
@@ -1084,7 +1085,7 @@ def _lesson_changes(store: NoSQLEngine) -> None:
                 renamed.append(lesson)
         if renamed:
             store.insert_many(collection, renamed, keep_metadata=True)
-        store.delete(collection, {"suggestion": {"$exists": True}})
+        store.delete(collection, {"lesson_id": {"$exists": True}, "suggestion": {"$exists": True}})
     for collection in ("workflow_decisions", "workflow_sources_shown_again"):
         store.update(collection, {"about": "suggestion"}, {"about": "lesson_change"})
 
@@ -1111,8 +1112,7 @@ def check_format(store: NoSQLEngine) -> None:
     found = store.find_one(FORMAT_COLLECTION, {})
     if found is not None and found["format"] == STORE_FORMAT:
         return
-    if found is not None and found["format"] > STORE_FORMAT:
-        raise _newer(found, __version__)
+    check_not_newer(store)
     try:
         _set_format(store, __version__)
     except (sqlite3.OperationalError, OSError) as e:
@@ -1124,6 +1124,15 @@ def check_format(store: NoSQLEngine) -> None:
             f"version {__version__} can't upgrade it to format {STORE_FORMAT}: make it "
             "writable, or open a copy"
         ) from e
+
+
+def check_not_newer(store: NoSQLEngine) -> None:
+    """Raise ``StoreFormatError`` if a newer version wrote ``store``, without upgrading it."""
+    from tyrocraft import __version__
+
+    found = store.find_one(FORMAT_COLLECTION, {})
+    if found is not None and found["format"] > STORE_FORMAT:
+        raise _newer(found, __version__)
 
 
 def _newer(found: Dict[str, Any], version: str) -> StoreFormatError:
