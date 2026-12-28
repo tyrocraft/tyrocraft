@@ -180,11 +180,12 @@ class Resumption:
         self, run_id: str, path: str, definition: Definition, workflow_input: Any = None
     ) -> Optional[str]:
         children, attempt = [], 1
+        recorded = self.checkpoints.children(run_id).get(path, [])
         while True:
             child = child_run_id(run_id, path, attempt)
             if self.ran_same(child, definition, workflow_input):
                 children.append(child)
-            if not self.checkpoints.started(child) and (
+            if not (child in recorded or self.checkpoints.started(child)) and (
                 self.status is None or self.status.get_run(child, include_nodes=False) is None
             ):
                 break
@@ -294,6 +295,8 @@ class _Walk:
         self.resumption, self.run_id, self.changes = resumption, run_id, changes
         self.edits = changes  # without the node chosen to run again
         self.nodes = {n["node_id"]: n for n in definition["nodes"]}
+        settings = definition.get("global_config") or {}
+        self.default_handling = settings.get("default_error_handling") or {}
         docs = resumption.checkpoints.documents(run_id)
         self.docs = [
             d
@@ -383,6 +386,9 @@ class _Walk:
             entry.update(action=REUSE, reason="finished")
         else:
             self._go_on(node_id, path, entry)
+            fallback = self._fallback(node_id)
+            if fallback and self.started(fallback, f"{path}/{fallback}"):
+                self.visit(fallback, f"{path}/{fallback}", node_id)
         if rerun is not None or changed is not None:
             origin = self.tainted[source] if source is not None else changed or node_id
             for n in inside:
@@ -440,14 +446,9 @@ class _Walk:
 
     def _last_iteration(self, path: str) -> int:
         """The last iteration of the loop at ``path`` that a checkpoint is from, -1 without."""
-        return max(
-            (
-                int(key[len(path) + 1 :].split("/", 1)[0])
-                for d in self.docs
-                if (key := d.get("path") or d.get("choice_path") or "").startswith(f"{path}/")
-            ),
-            default=-1,
-        )
+        keys = [d.get("path") or d.get("choice_path") or "" for d in self.docs]
+        below = [k[len(path) + 1 :].split("/", 1)[0] for k in keys if k.startswith(f"{path}/")]
+        return max((int(at) for at in below if at.isdigit()), default=-1)  # else its fallback
 
     def _chosen_in(self, path: str) -> bool:
         """Whether the run resumes from a node in the container at ``path``."""
@@ -497,6 +498,12 @@ class _Walk:
                 found.append(current)
                 pending += self._children(self.nodes[current])
         return found
+
+    def _fallback(self, node_id: str) -> Optional[str]:
+        """The node that runs in place of this one if it fails."""
+        handling = {**self.default_handling, **(self.nodes[node_id].get("error_handling") or {})}
+        fallback = handling.get("fallback_node") if handling.get("strategy") == "fallback" else None
+        return fallback if fallback in self.nodes else None
 
     def _fallbacks(self, path: str) -> List[str]:
         """The fallback node whose output the finished node at ``path`` has, if any."""

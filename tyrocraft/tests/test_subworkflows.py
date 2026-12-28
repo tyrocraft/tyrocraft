@@ -1,6 +1,7 @@
 """Workflow nodes: a workflow that runs another workflow as a node (#256)."""
 
 import asyncio
+import itertools
 import json
 import threading
 import time
@@ -629,6 +630,88 @@ def test_a_retried_workflow_node_starts_another_workflow_over(
     result = setup.run(parent)
     assert result.success, result.error
     assert calls == ["first", "second"] * 2
+
+
+@pytest.mark.parametrize("store", [True, False])
+@pytest.mark.parametrize("status", [True, False])
+def test_a_child_run_that_could_not_start_does_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: bool, store: bool
+) -> None:
+    """The next one goes on from the last that did."""
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
+    parent["nodes"][0]["error_handling"]["max_retries"] = 2
+    if not status:
+        setup.engine._status_logger = None
+    if not store:
+        setup.engine._checkpoints = None
+    file = setup.dir / "child.json"
+    good = file.read_text()
+    invalid = json.loads(good)
+    invalid["workflow_input"] = _schema({"type": "object", "required": ["who"]})
+    load, attempts = WorkflowEngine._load_workflow, itertools.count(1)
+
+    def edited(self: Any, config: Any, *args: Any) -> Any:
+        if args:  # to run it, not to check the parent
+            attempt = next(attempts)
+            file.write_text(json.dumps(invalid) if attempt == 2 else good)
+            down[0] = attempt == 1
+        return load(self, config, *args)
+
+    monkeypatch.setattr(WorkflowEngine, "_load_workflow", edited)
+    result = setup.run(parent)
+    assert result.success, result.error
+    assert next(attempts) == 4 and calls == ["first", "second", "second"]
+
+
+def test_a_child_run_does_not_go_on_from_the_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, [])
+
+    def step(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if calls in (["first", "second"], ["first", "second", "third"]):
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    setup.engine.register_function("step", step)
+    third = _double(node_id="third", function_config={"function": "step"})
+    third["error_handling"] = {"strategy": "fail"}
+    setup.save(_workflow("plan_b", third))
+    [call] = parent["nodes"]
+    call["error_handling"] = {"strategy": "fallback", "fallback_node": "other", "max_retries": 0}
+    other = {**_call("plan_b.json"), "node_id": "other", "error_handling": {"strategy": "fail"}}
+    group = {"node_id": "group", "node_type": "group", "dependencies": [], "group_nodes": ["call"]}
+    group["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    result = setup.run(_workflow("parent", group, call, other))
+    assert result.success, result.error
+    assert calls == ["first", "second", "third", "second"]
+
+
+def test_a_used_up_loop_forgets_the_child_runs_of_a_lost_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup, calls, parent = _resumable_setup(tmp_path, [True])
+    [call] = parent["nodes"]
+    config = {"condition_type": "until_success", "max_iterations": 1, "loop_body": ["call"]}
+    loop = {"node_id": "loop", "node_type": "loop", "dependencies": [], "loop_config": config}
+    parent = _workflow("parent", loop, call)
+
+    async def lost(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("tyrocraft.core.node_executor.asyncio.sleep", lost)
+    with pytest.raises(asyncio.CancelledError):
+        setup.run(parent)
+    monkeypatch.undo()
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    assert not setup.run(parent).success
+    CheckpointStore(setup.store).resume("parent", "again")
+    calls.clear()
+    assert not setup.run(parent, run_id="again").success
+    assert calls == ["first", "second", "second"]
 
 
 def test_a_retry_after_a_lost_worker_resumes_the_child_run(

@@ -34,8 +34,15 @@ runs: ``{"run_id", "choice_path" (the container's path), "choice" (the decision,
 instead of evaluating its condition again; the branch itself is checkpointed
 under the container's path plus its node ID (e.g. ``"route/escalate"``).
 
+A fallback node's children are below the node it stands in for and its own ID
+(``"main/other/first"``).
+
+The child runs a workflow node started are in documents of their own, ``{"run_id",
+"child_path" (the node's path), "child_run_id", "saved_at"}``: a retry goes on from the last
+that has something to go on from.
+
 If a container is retried, what finished in it stays, in the run's memory and here. Only an
-``until_success`` loop that failed starts over: :meth:`CheckpointStore.forget`.
+``until_success`` loop starts over: :meth:`CheckpointStore.forget`.
 
 A run that resumes another one has ``{"run_id", "resumed_from", "fresh",
 "repeated"}`` (see :meth:`CheckpointStore.resume`); :mod:`~tyrocraft.core.resume` decides what a
@@ -65,9 +72,9 @@ def path_key(path: Tuple[str, ...]) -> str:
 
 
 def belongs_to(doc: Dict[str, Any], path: str) -> bool:
-    """Whether a document belongs to the container at ``path``: a checkpoint or decision
-    below it, or its own decision."""
-    key = doc.get("path") or doc.get("choice_path") or ""
+    """Whether a document belongs to the container at ``path``: a checkpoint, decision or
+    child run below it, or its own decision."""
+    key = doc.get("path") or doc.get("choice_path") or doc.get("child_path") or ""
     return key.startswith(f"{path}/") or doc.get("choice_path") == path
 
 
@@ -175,7 +182,7 @@ class CheckpointStore:
             tokens = self.tokens_used(run_id)
             for doc in self.store.find(self.collection, {"run_id": run_id}):
                 if belongs_to(doc, path):
-                    name = "path" if "path" in doc else "choice_path"
+                    name = next(n for n in ("path", "choice_path", "child_path") if n in doc)
                     self.store.delete(self.collection, {"run_id": run_id, name: doc[name]})
             self.store.update(
                 self.collection, {"run_id": run_id, "started": True}, {"tokens_used": tokens}
@@ -278,6 +285,24 @@ class CheckpointStore:
             for doc in self.store.find(self.collection, {"run_id": run_id})
             if "choice_path" in doc
         }
+
+    def save_child(self, run_id: str, path: str, child: str) -> None:
+        """Record a child run of the workflow node at ``path``."""
+        document = {
+            "run_id": run_id,
+            "child_path": path,
+            "child_run_id": child,
+            "saved_at": datetime.now(UTC).isoformat(),
+        }
+        self.store.insert(self.collection, document)
+
+    def children(self, run_id: str) -> Dict[str, List[str]]:
+        """The child runs of the run's workflow nodes by path, oldest first."""
+        found: Dict[str, List[str]] = {}
+        docs = self.store.find(self.collection, {"run_id": run_id})
+        for doc in sorted((d for d in docs if "child_path" in d), key=lambda d: d["saved_at"]):
+            found.setdefault(doc["child_path"], []).append(doc["child_run_id"])
+        return found
 
     def _checkpoints(self, run_id: str) -> List[Dict[str, Any]]:
         return [d for d in self.store.find(self.collection, {"run_id": run_id}) if "node_id" in d]

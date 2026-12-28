@@ -168,6 +168,17 @@ class RunClock:
 
 
 @dataclass
+class LoopProgress:
+    """What a loop decided, so that a retry of it or of a node around it decides the same."""
+
+    #: A for_each loop's items
+    items: Optional[List[Any]] = None
+    #: By item index: whether it passed the filter. Of an until_condition loop: the
+    #: iterations that started
+    runs: Dict[int, bool] = field(default_factory=dict)
+
+
+@dataclass
 class NodeExecutionResult:
     """Result of executing a single node.
 
@@ -350,8 +361,8 @@ class NodeBase:
         self._workflow_runner: Optional[WorkflowRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
         self._forget_callback: Optional[Callable[[], Awaitable[None]]] = None
-        # The iterations of until_condition loops whose condition was checked, by path
-        self._entered: Set[Tuple[str, ...]] = set()
+        # What the loops that started decided, by path
+        self._loops: Dict[Tuple[str, ...], LoopProgress] = {}
 
     def _current_deadline(self) -> Optional[float]:
         """The earliest of the workflow deadline and the enclosing node attempt's."""

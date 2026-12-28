@@ -40,7 +40,6 @@ class RunCheckpoints:
         # The child runs of each workflow node by path
         self._children: Dict[str, List[str]] = {}
         self._memory: Optional[CheckpointStore] = None  # see for_children
-        self._resumes = False  # this run is executed again before it ended
 
     async def start_over(self) -> None:
         """Delete the checkpoints of a run that is executed again after it ended."""
@@ -57,16 +56,17 @@ class RunCheckpoints:
             return False
         self._finished = await report_status_async(store.load, self._run_id) or {}
         self._choices = await report_status_async(store.choices, self._run_id) or {}
+        self._children = await report_status_async(store.children, self._run_id) or {}
         tokens = await report_status_async(store.tokens_used, self._run_id)
         executor.count_tokens(tokens or 0)
-        self._resumes = bool(await report_status_async(store.started, self._run_id))
-        if self._resumes:
+        resumes = bool(await report_status_async(store.started, self._run_id))
+        if resumes:
             logger.info(
                 "Run %s resumes: %d finished node(s) restored from checkpoints",
                 self._run_id,
                 len(self._finished),
             )
-        return self._resumes
+        return resumes
 
     async def mark_started(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -133,8 +133,8 @@ class RunCheckpoints:
             )
 
     async def forget(self) -> None:
-        """Forget what finished below the running node, an ``until_success`` loop that
-        failed: if it runs again, all its nodes do, and its child runs start over."""
+        """Forget what finished below the running node, an ``until_success`` loop that starts
+        over: all its nodes run again, and its child runs start over."""
         path = path_key(current_path.get())
         kept: Dict[str, Any]
         for kept in (self._finished, self._choices):
@@ -183,15 +183,17 @@ class RunCheckpoints:
         path: str,
         definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
-        earlier: Optional[str] = None,
     ) -> None:
         """Let the child run ``run_id`` of the workflow node at ``path`` resume a failed one
-        with the same input, as ``resumption`` (:mod:`~tyrocraft.core.resume`) plans it:
-        ``earlier``, the node's last one if it is retried, else that which got furthest in the
-        run that this one resumes."""
-        if not (self._resumes or path in self._children):
-            earlier = None  # of an execution of this run that ended: it starts over
-        self._children.setdefault(path, []).append(run_id)
+        with the same input, as ``resumption`` (:mod:`~tyrocraft.core.resume`) plans it: the
+        node's last such one if it is retried, else that which got furthest in the run that
+        this one resumes."""
+        children = self._children.setdefault(path, [])
+        earlier = [child for child in reversed(children) if child != run_id]
+        if run_id not in children:
+            children.append(run_id)
+            if self._store is not None:
+                await report_status_async(self._store.save_child, self._run_id, path, run_id)
         await report_status_async(
             self._resume_child, resumption, run_id, path, definition, workflow_input, earlier
         )
@@ -203,16 +205,16 @@ class RunCheckpoints:
         path: str,
         definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
-        earlier: Optional[str],
+        earlier: List[str],
     ) -> None:
         store = self.for_children()
         if store.started(run_id) or store.resumes(run_id):
             return
         planner = resumption(store)
-        child = (
-            earlier
-            if earlier and planner.ran_same(earlier, definition, workflow_input)
-            else planner.child_to_resume(self._run_id, path, definition, workflow_input)
+        # One that failed before it started has nothing to go on from
+        same = (c for c in earlier if planner.ran_same(c, definition, workflow_input))
+        child = next(same, None) or planner.child_to_resume(
+            self._run_id, path, definition, workflow_input
         )
         if child is not None:
             plan = planner.plan(child, definition)

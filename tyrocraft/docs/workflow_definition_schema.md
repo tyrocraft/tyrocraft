@@ -536,7 +536,7 @@ So with the hashes, a workflow can be improved without touching those that call 
 
 The workflow runs as its own run (`tyrocraft/core/subworkflows.py`):
 
-- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too, as does a new run that [resumes](../../docs/guide/studio.md) a failed one; a node run again (a retry) starts a new child run, which goes on where the failed one stopped if it gets the same input (`resumed_from`).
+- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too, as does a new run that [resumes](../../docs/guide/studio.md) a failed one; a node run again (a retry) starts a new child run, which goes on where the failed one stopped if it gets the same input (`resumed_from`). The outputs it restores went through JSON, as in every resumed run: a function that returned a `date` finds a string.
 - It uses the engine's settings (models, MCP servers, registered functions and hooks, escalation store) and its own timeout; the parent run's clock stops while it runs.
 - While a human node of the child waits for a person, the parent run is `suspended` too; the answer resumes both.
 - A failed child run fails the node (`Workflow '<file>' (run <id>) failed: ...`), keeping the child's output; cancelling the parent run cancels the child run.
@@ -749,7 +749,7 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 
 `max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. For an `until_success` loop the default is 0, because its iterations are its attempts.
 
-**A retry keeps what worked.** If a group, a loop, a branch or a [workflow node](#workflow-node) is retried, it goes on at the node that failed: nodes that finished keep their output, so a booking isn't made twice because the mail after it failed. It doesn't matter how far out the retry is, or whether a person chose it. The node that failed itself runs again, with all it does.
+**A retry keeps what worked.** If a group, a loop, a branch or a [workflow node](#workflow-node) is retried, it goes on at the node that failed: nodes that finished keep their output, so a booking isn't made twice because the mail after it failed. It doesn't matter how far out the retry is, or whether a person chose it. The node that failed itself runs again, with all it does. A `for_each` loop keeps its items and what its filter chose.
 
 To run all steps again, for example so that a model writes a new draft when the check after it fails, put them into an [`until_success`](#loop-node) loop. Each of its iterations runs its whole body, also what worked; if the loop itself is retried, or a node around it, it starts over. So a tool that changes something is better placed after such a loop than in it.
 

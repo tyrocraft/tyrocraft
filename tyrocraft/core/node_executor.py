@@ -48,6 +48,7 @@ from .status_logger import (
     WorkflowStatusLogger,
     current_node_run_id,
     current_parent_node,
+    current_path,
 )
 from .status_logger import report_status_async as _status
 from .workflow_exceptions import (
@@ -243,8 +244,8 @@ class NodeExecutor(
         self._workflow_runner = runner
 
     def set_forget_callback(self, callback: Callable[[], Awaitable[None]]) -> None:
-        """Set the callback awaited before an ``until_success`` loop fails, as the running
-        node: what its nodes returned must not be kept for a retry."""
+        """Set the callback awaited when the running node, an ``until_success`` loop, starts
+        over or used up its iterations: what its nodes returned must not be used again."""
         self._forget_callback = callback
 
     def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
@@ -769,7 +770,8 @@ class NodeExecutor(
         primary_error: Exception,
         start_time: float,
     ) -> NodeExecutionResult:
-        """Run the configured fallback node in place of a failed node."""
+        """Run the configured fallback node in place of a failed node, under a path of its
+        own: what either keeps for a retry isn't the other's."""
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
         fallback_node_id = error_handling.get("fallback_node")
@@ -778,6 +780,7 @@ class NodeExecutor(
         if not self._node_executor_callback:
             error = ValueError("Node executor callback not configured for fallback")
             raise await self._fail(node, error, start_time) from primary_error
+        path_token = current_path.set((*current_path.get(), fallback_node_id))
         try:
             fallback_result = await _awaited(
                 self._node_executor_callback({"node_id": fallback_node_id})
@@ -795,6 +798,8 @@ class NodeExecutor(
                 original_error=combined,
                 workflow_id=self._workflow_id,
             ) from fallback_error
+        finally:
+            current_path.reset(path_token)
 
         result = NodeExecutionResult(
             node_id=node_id,

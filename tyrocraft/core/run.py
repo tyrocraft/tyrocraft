@@ -800,14 +800,13 @@ class Run:
         checkpoints = self._checkpoints.for_children()
         definition = await asyncio.to_thread(self._engine._load_workflow, config, True)
         path = path_key(current_path.get()) or node_id
-        run_id, earlier = await asyncio.to_thread(self._child_run_id, path)
+        run_id = await asyncio.to_thread(self._child_run_id, path)
         await self._checkpoints.resume_child(
             functools.partial(self._engine.resumption, status=self._engine._status_logger),
             run_id,
             path,
             definition,
             workflow_input,
-            earlier,
         )
         status = self._engine._status_logger
         node_run_id = current_node_run_id.get()
@@ -841,21 +840,21 @@ class Run:
             )
         return result.output, run_id
 
-    def _child_run_id(self, path: str) -> Tuple[str, Optional[str]]:
+    def _child_run_id(self, path: str) -> str:
         """The run ID for the workflow node at ``path``: derived from this run's, so a
         resumed run resumes its child run; the next one if that run already finished
-        (e.g. the node is retried), with the finished one's."""
+        (e.g. the node is retried)."""
         checkpoints = self._checkpoints.for_children()
-        run_id, earlier = "", None
+        run_id = ""
         for attempt in itertools.count(1):
-            earlier, run_id = run_id or None, child_run_id(self._run_id, path, attempt)
+            run_id = child_run_id(self._run_id, path, attempt)
             if (checkpoints.start(run_id) or {}).get("finished"):
                 continue
             status = self._engine._status_logger
             record = status.get_run(run_id, include_nodes=False) if status is not None else None
             if record is None or record.status in (QUEUED, RUNNING, SUSPENDED):
                 break
-        return run_id, earlier
+        return run_id
 
     async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
         """Run _execute_top_level_node (in this task).
