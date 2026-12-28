@@ -117,12 +117,12 @@ The first-pass and failure rates say how often a model's answers were valid: the
 
 For `model`, people's decisions count as well, if you pass the `definition` and a human node shows people what the task node wrote:
 
-- An answer counts as corrected if a person's action didn't continue the run (`outcome` other than `continue`) or if they edited a field that they were shown.
-- A model isn't recommended if people corrected its answers more often than those of the model in use, by the [thresholds](#thresholds) of the other comparisons. So it takes enough decisions on both models.
-- With fewer decisions, the recommendation names both shares, also in `evidence["people"]` (`executions` and `corrected_rate` by model). A model is never recommended because of them.
+- An answer counts as corrected if a person rejected it (an action with the ID `reject`, or an `outcome` other than `continue`) or edited a field that they were shown, under the same name. An action of your own such as `revise` with the outcome `continue` isn't recognized as a rejection.
+- A model isn't recommended if people corrected its answers more often than those of the model in use, by the [thresholds](#thresholds) of the other comparisons. So it takes enough decisions on both models. A `certainty` above 95% doesn't apply here: it would weaken the objection.
+- If there are decisions on both models, the recommendation names both shares, also in `evidence["people"]` (`executions` and `corrected_rate` by model). A model is never recommended because of them.
 - Decisions don't count if the human node shows the output of several nodes, if the task node ran more than once in the run (as in a loop), or if the human node has `suggest_changes: false` or approves tool calls. Without such a human node, only the valid answers are compared.
 
-The comparison isn't an experiment: the models may have had other inputs or another time.
+The comparison isn't an experiment: the models may have had other inputs or another time, and a person may have rejected the request itself, such as an expense, not the answer.
 
 ### Speed
 

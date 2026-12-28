@@ -75,7 +75,6 @@ from .agent_memory import (
     CONTROL_GROUP,
     LESSONS_GROUP,
     checked_lesson,
-    lessons_from_edits,
     source_nodes,
 )
 from .analytics import (
@@ -96,6 +95,7 @@ from .analytics import (
     node_durations,
 )
 from .assets import content_hash
+from .auto_reject import rejects
 from .decision_categories import category_findings
 from .decision_limits import (
     DEFAULT_CHECK_SHARE,
@@ -162,12 +162,12 @@ def _gap(
 ) -> Optional[Dict[str, Any]]:
     """How much ``worse`` trails ``better`` (segment KPIs), if by ``delta`` or more and by
     more than chance."""
-    if worse["executions"] < min_executions or better["executions"] < min_executions:
-        return None
     found = None
     for metric, sign in metrics:
         a, b = worse.get(metric), better.get(metric)
         if a is None or b is None:
+            continue
+        if min(_size(metric, worse), _size(metric, better)) < min_executions:
             continue
         difference = (b - a) * sign
         if difference < delta - _EPSILON or not _significant(metric, worse, better, min_z):
@@ -175,6 +175,12 @@ def _gap(
         if found is None or difference > found["value"]:
             found = {"metric": metric, "value": difference}
     return found
+
+
+def _size(metric: str, segment: Record) -> int:
+    """How many executions a rate is of: a first-pass rate leaves out those without an answer."""
+    size: int = segment["executions"]
+    return size if metric != "first_pass_rate" else segment.get("answered", size)
 
 
 def _kpis(segment: Record) -> Dict[str, Any]:
@@ -286,15 +292,27 @@ def _corrections(
                 if len(ran.get(record["run_id"], [])) != 1:
                     continue
                 [node_run_id] = ran[record["run_id"]]
-                shown = {k: v for k, v in (record.get("context") or {}).items() if v != REDACTED}
+                shown = record.get("context") or {}
+                if not shown.keys() & mapping.keys():
+                    continue  # an earlier version of the node showed something else
                 answer = record["resolution"]
-                corrected = answer.get("outcome") != "continue" or bool(
-                    lessons_from_edits(mapping, shown, answer.get("response"))
+                corrected = (
+                    rejects(answer)
+                    or answer.get("outcome") != "continue"
+                    or _edited(mapping, shown, answer.get("response"))
                 )
                 found[node_run_id] = found.get(node_run_id, False) or corrected
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(f"Node {person.get('node_id')}: reading decisions failed", exc_info=True)
     return found
+
+
+def _edited(mapping: Record, shown: Record, response: Any) -> bool:
+    """Whether a response changes a field that was shown; filling an empty one is no edit."""
+    return isinstance(response, dict) and any(
+        name in response and shown.get(name) not in (None, "", [], {}, REDACTED, response[name])
+        for name in mapping
+    )
 
 
 def _corrected(
@@ -337,7 +355,9 @@ def _model_rule(
             if candidate is current:
                 continue
             liked, new = people[current["value"]], people[candidate["value"]]
-            if _gap(new, liked, delta, min_executions, min_z, PEOPLE):
+            # Who asks for more certainty wants fewer recommendations, not fewer objections
+            veto_z = min(min_z, _z_score(DEFAULT_CERTAINTY))
+            if _gap(new, liked, delta, min_executions, veto_z, PEOPLE):
                 continue  # valid more often perhaps, but people like it less
             gap = _gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
@@ -464,9 +484,13 @@ def _lessons_rule(
     return []
 
 
+def _z_score(certainty: float) -> float:
+    return NormalDist().inv_cdf((1 + certainty) / 2)
+
+
 def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
     """Whether two segments' rates differ by more than chance (two-proportion z-test)."""
-    n, m = a["executions"], b["executions"]
+    n, m = _size(metric, a), _size(metric, b)
     pooled = (a[metric] * n + b[metric] * m) / (n + m)
     error = math.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m))
     return bool(abs(a[metric] - b[metric]) > min_z * error)
@@ -909,7 +933,9 @@ def recommendations(
     cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
     A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
-    min_z = NormalDist().inv_cdf((1 + certainty) / 2)
+    if not 0 <= certainty < 1:  # a percentage, for example
+        raise ValueError("certainty is a fraction from 0 to below 1, such as 0.95")
+    min_z = _z_score(certainty)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -967,7 +993,9 @@ def recommendations(
             tools = tool_findings(definition, by_node, calls, min_executions, error_share)
         found += [_rec(**finding) for finding in [*moved, *spared, *reasons, *tools]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
-    beyond_chance = f"{compared}, by more than chance ({certainty * 100:g}% certain)"
+    beyond_chance = compared
+    if certainty:
+        beyond_chance += f", by more than chance ({certainty * 100:g}% certain)"
     same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
         **dict.fromkeys(("model", "capping", "change"), beyond_chance),
@@ -1010,7 +1038,8 @@ def _version_segments(executions: List[Record], versions: Dict[str, str]) -> Lis
     segments = []
     for version, records in by_version.items():  # insertion order: first seen
         kpis = execution_kpis(records, [], 1)
-        segments.append({"value": version, "label": version, **kpis})
+        answered = sum(n.get("llm_attempts") is not None for n in records)
+        segments.append({"value": version, "label": version, **kpis, "answered": answered})
     return [{"segments": segments, "latest": versions.get(executions[-1]["run_id"], "?")}]
 
 
