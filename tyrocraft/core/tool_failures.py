@@ -24,7 +24,6 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from .analytics import _percentile
 from .decision_limits import percent
 from .dependency_graph import DependencyGraph
-from .mcp_tools import TOOL_DENIED
 from .node_executor import DEFAULT_MAX_RETRIES, timeout_to_seconds
 from .status_logger import FAILED, SKIPPED, SUCCEEDED
 
@@ -191,7 +190,6 @@ def _errors(
 ) -> Dict[str, List[Record]]:
     """The kinds of error that an execution's attempts ended with, each with its calls."""
     found: Dict[str, List[Record]] = {}
-    calls = [c for c in calls if c.get("status") != TOOL_DENIED]
     failed = record.get("status") in (FAILED, SKIPPED) and not record.get("rejected")
     cause = record.get("error_cause")
     for position, call in enumerate(calls):
@@ -262,31 +260,26 @@ def _option(node: Dict[str, Any], label: str, path: str, value: Any) -> Dict[str
     }
 
 
-def _with(handling: _Handling, **values: Any) -> Dict[str, Any]:
-    """The node's error handling with other values, without what only its strategy now uses."""
-    kept = {k: v for k, v in handling.config.items() if k in ("max_retries", "escalation")}
-    if values.get("strategy") != "escalate":
-        kept.pop("escalation", None)
-    return {**kept, **values}
+def _with(handling: _Handling, *kept: str, **values: Any) -> Dict[str, Any]:
+    """The node's error handling with other values: of the rest, only its retries and ``kept``."""
+    config = {k: v for k, v in handling.config.items() if k in ("max_retries", *kept)}
+    if handling.config.get("strategy") == "fail":
+        config["max_retries"] = 0  # it doesn't retry now, whatever it says
+    return {**config, **values}
 
 
 def _ask(
     node: Dict[str, Any], handling: _Handling, label: str, retries: Optional[int] = None
 ) -> Dict[str, Any]:
-    value = _with(handling, strategy="escalate", wait_for_human=True)
+    kept = ("escalation", "escalation_handler")
+    value = _with(handling, *kept, strategy="escalate", wait_for_human=True)
     if retries is not None:
         value["max_retries"] = retries
-    elif handling.config.get("strategy") == "fail":
-        value["max_retries"] = 0  # it doesn't retry now, whatever it says
-    if handling.config.get("escalation_handler"):
-        value["escalation_handler"] = handling.config["escalation_handler"]
     return _option(node, label, "error_handling", value)
 
 
 def _skip(node: Dict[str, Any], handling: _Handling) -> Dict[str, Any]:
     value = _with(handling, strategy="skip")
-    if handling.config.get("strategy") == "fail":
-        value["max_retries"] = 0
     return _option(node, "Go on without the result", "error_handling", value)
 
 
@@ -342,7 +335,7 @@ def _server_limit(server: Any, calls: List[Record], durations: List[float]) -> s
     if not durations:
         return f"{text} No call succeeded, so a longer one may not help."
     usual = _percentile(durations, 0.95)
-    text += f" Of the calls that succeeded, 95% took at most {round(usual, 1):g} seconds"
+    text += f" Of the calls that succeeded, 95% took at most {round(usual, 1 if usual >= 1 else 3):g} seconds"
     if limit and usual < limit / 2:
         return f"{text}, so a longer one would hardly help."
     return f"{text}: a longer one may help."

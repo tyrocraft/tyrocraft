@@ -249,9 +249,10 @@ class TestSideEffects:
             "wait_for_human": True,
             "max_retries": 0,
         }
-        [found] = tools.found(_definition(**{"error_handling": node["error_handling"]})) or [None]
-        assert (found is None) == (error is LOST)  # of a timeout, the limit is still a hint
-        assert found is None or found["action"] is None
+        for around in ([], [_group(["call"])]):  # a person decided: a node around it won't retry
+            after = tools.found(_definition(*around, error_handling=node["error_handling"]))
+            assert len(after) == (error is TIMEOUT)  # the limit is still a hint
+            assert not any(r["action"] for r in after)
 
     def test_also_if_a_failure_is_dealt_with_after_the_retries(self, tools: Tools) -> None:
         tools.add(12, {**LOST, **ALONE})
@@ -283,6 +284,13 @@ class TestSideEffects:
         assert _choices(tools.found()[0]) == [ASK, SKIP]
         never = _definition(error_handling={"strategy": "fail"})
         assert _choices(tools.found(never)[0]) == [ASK, SKIP]  # but no retry
+
+    def test_a_late_result_before_a_retry_that_a_person_rejected(self, tools: Tools) -> None:
+        """The person didn't know that the first call went through."""
+        denied = {**ALONE, "status": "denied", "error_type": "not_approved"}
+        tools.add(12, {**DONE, **ALONE}, denied, rejected=True, error_cause="ToolNotApprovedError")
+        [found] = tools.found(_definition(timeout={"value": 30}))
+        assert found["evidence"]["error"] == "step_timeout"
 
 
 class TestTimeLimits:
@@ -321,7 +329,7 @@ class TestTimeLimits:
         tools.add(5, {**DONE, "duration_ms": 1000.0})
         definition = _definition(timeout=limit)
         if most:
-            words = {k: "any" for k in ("domain", "tone", "audience", "token_budget")}
+            words = {"domain": "any", "tone": "any", "audience": "any", "token_budget": 1000}
             constraints = {"max_node_execution_time_seconds": most, "other_constraints": []}
             definition["inherited_constraints"] = {**words, **constraints}
         [found] = tools.found(definition)

@@ -2239,6 +2239,7 @@ const [url, shots] = process.argv.slice(1);
   await box("basic-tools").waitFor();
   out.servers = await page.locator(".mcp-server > label code").allTextContents();
   out.broken = await page.locator(".mcp-server", { hasText: "broken" }).locator(".error").textContent();
+  out.limits = (await page.locator(".mcp-server > label").allTextContents()).map((t) => t.match(/may take (\S+) s/)[1]);
   const tools = page.locator(".mcp-server", { hasText: "basic-tools" });
   await tools.locator("summary").click();
   await box("basic-tools/convert_units").uncheck();
@@ -2263,7 +2264,9 @@ const [url, shots] = process.argv.slice(1);
 @needs_browser
 def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> None:
     config = tmp_path / "mcp.json"
-    config.write_text(json.dumps({"mcpServers": {"broken": {"command": "/no/such/tool"}}}))
+    config.write_text(
+        json.dumps({"mcpServers": {"broken": {"command": "/no/such/tool", "timeout_seconds": 7}}})
+    )
     settings = tmp_path / "studio.json"
     settings.write_text(json.dumps({"mcp": "mcp.json", "mcp_disabled": ["gone"]}))
     app = create_app(tmp_path / "status.json", settings_path=settings)
@@ -2279,11 +2282,67 @@ def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> N
     out = json.loads(done.stdout)
     assert out["servers"] == [OWN_MCP_SERVER, "basic-tools", "broken"]
     assert "Cannot connect to MCP server 'broken'" in out["broken"]
+    assert out["limits"] == ["60", "60", "7"]
     assert out["summary"] == "7 of 8 tools on"
     assert out["saved"] == ["gone", "basic-tools/convert_units", "broken"]
     assert out["kept"] == [True, False, False]
     assert "Switch it on and save" in out["off"]
     assert out["restored"] == ["gone"]
+    assert out["errors"] == []
+
+
+_TOOL_CARD_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  await page.goto(`${url}/#/analytics/flow`);
+  const card = page.locator(".recommendation.tool");
+  const change = card.getByRole("button", { name: "Change the step" });
+  await change.click();
+  out.unchosen = await card.locator(".error").textContent();
+  out.text = await card.textContent();
+  if (shots) await card.screenshot({ path: `${shots}/tool-card.png` });
+  await card.getByLabel("Change it to").selectOption({ label: "Go on without the result" });
+  await change.click();
+  await page.waitForURL(/#\/create/);
+  out.definition = JSON.parse(await (await page.waitForFunction(() =>
+    [...document.querySelectorAll("textarea")].map((t) => t.value).find((v) => v.includes("tool_config")))).jsonValue());
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@needs_browser
+def test_a_person_chooses_what_an_unreliable_tool_does(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    from tyrocraft.core import TinyDBEngine
+    from tyrocraft.tests.test_tool_failures import TIMEOUT, Tools, _definition
+
+    flows = tmp_path / "flows"
+    flows.mkdir()
+    (flows / "flow.json").write_text(json.dumps(_definition()))
+    tools = Tools(TinyDBEngine(str(tmp_path / "status.json")))
+    tools.add(12, TIMEOUT)
+    app = create_app(tmp_path / "status.json", workflows_dir=flows)
+    with _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _TOOL_CARD_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["unchosen"] == "Choose what the step does instead."
+    assert "Unreliable tool" in out["text"] and "set timeout_seconds of the server" in out["text"]
+    assert out["definition"]["nodes"][0]["error_handling"] == {"strategy": "skip"}
     assert out["errors"] == []
 
 

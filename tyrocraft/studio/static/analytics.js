@@ -556,7 +556,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.kind === "tool" && recommendation.evidence.error === "timeout"
-      ? el("p", {}, "The limit is ", el("code", {}, "timeout_seconds"), " of the server in mcp.json: see ", el("a", { href: "#/settings/project" }, "Settings"), " → MCP servers and ", el("a", { href: "#/help/mcp" }, "MCP tools"), ".") : null,
+      ? el("p", {}, "To change the limit, set ", el("code", {}, "timeout_seconds"), " of the server in your mcp.json: see ", el("a", { href: "#/settings/project" }, "Settings"), " → MCP servers.") : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
     recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
     recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `${recommendation.kind !== "reason" ? "Not simply approved" : recommendation.id.split(":")[2] === "ask" ? "Not rejected" : "Rejected"}: ${recommendation.evidence.exceptions.length}`),
