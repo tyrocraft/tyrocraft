@@ -14,6 +14,9 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   and by more than chance, than the control group without: none for the node.
 - ``change``: the node's newest system prompt, workflow version or tool
   definitions do worse by ``delta`` than the ones before: review or revert it.
+- ``tool`` (only with the ``definition``): a tool node often gets the same kind of error,
+  such as a timeout, by the thresholds of ``error``: decide what happens then
+  (:mod:`~tyrocraft.core.tool_failures`).
 - ``speed`` (only with the workflow's ``definition``): a run would take less time, by
   ``delta`` of it and :data:`MIN_GAIN_MS`, if nodes that don't depend on each other ran at
   the same time, a node on the critical path didn't wait for one whose output it never
@@ -90,6 +93,7 @@ from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, Recommendation, RecommendationItem
 from .rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE, reason_findings
 from .status_logger import SUCCEEDED, WorkflowStatusLogger
+from .tool_failures import tool_findings
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
@@ -766,8 +770,8 @@ def recommendations(
     reason_share: float = DEFAULT_REASON_SHARE,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
-    or those of them started ``since`` a time. ``speed``, ``limit`` and ``reason`` need the
-    workflow's ``definition``.
+    or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
+    and ``reason`` need the workflow's ``definition``.
 
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
@@ -818,11 +822,18 @@ def recommendations(
             limit_share,
             check_share,
         )
-        found += [_rec(**finding) for finding in [*moved, *spared, *reasons]]
+        tools = []
+        if any(node.get("node_type") == "tool" for node in definition["nodes"]):
+            in_runs = {"run_id": {"$in": list(versions)}}
+            calls = status.store.find(status.tool_calls_collection, in_runs)
+            tools = tool_findings(definition, by_node, calls, min_executions, error_share)
+        found += [_rec(**finding) for finding in [*moved, *spared, *reasons, *tools]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
+    same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
         "lessons": f"{compared}, by more than chance",
-        "error": f"{min_executions} executions with the error and {error_share * 100:g}% of all",
+        "error": same_error,
+        "tool": same_error,
         "speed": f"{min_executions} executions of each step, and {delta * 100:g}% and "
         f"{_seconds(MIN_GAIN_MS)} of the run time to gain",
     }

@@ -216,7 +216,7 @@ class StudioSettings:
     recommendation_error_share: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from validation errors: the percentage of a node's executions that must get the same error",
+            "help": "Recommendations from validation errors and failed tool calls: the percentage of a node's executions that must get the same error",
             "default_text": f"{DEFAULT_ERROR_SHARE * 100:.0f}",
         },
     )

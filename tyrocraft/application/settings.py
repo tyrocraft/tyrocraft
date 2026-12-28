@@ -140,6 +140,7 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
             server=config.name,
             source="yours" if config.name in own else "bundled",
             builder=config.builder,
+            timeout_seconds=config.timeout_seconds,
             enabled=not config.disabled,
             tools=tools,
             error=error,

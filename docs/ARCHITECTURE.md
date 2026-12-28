@@ -116,6 +116,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
   - `status_logger.py`: Workflow status logging.
   - `subworkflows.py`: Workflow nodes: a node that runs another workflow (#256).
+  - `tool_failures.py`: Unreliable tools: tool nodes whose calls often fail with the same kind of error.
   - `workflow_assembly.py`: Deterministic assembly of a workflow definition from the workflow builder's outputs.
   - `workflow_engine.py`: WorkflowEngine: validates, builds and executes workflows.
   - `workflow_exceptions.py`: Exceptions of the workflow engine.

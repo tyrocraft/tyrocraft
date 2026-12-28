@@ -369,7 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", category: "Decisions on a category", reason: "Reason for rejection", prompt: "Prompt", schema: "Output schema" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", category: "Decisions on a category", reason: "Reason for rejection", tool: "Unreliable tool", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named): sets "value"; "scale" multiplies a number, rounded up to the next hundred;
@@ -533,7 +533,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
   const choice = action?.options ? el("select", {}, el("option", { value: "" }, "Choose…"),
     action.options.map((option, i) => el("option", { value: String(i) }, option.label))) : null;
   const prepare = () => {
-    if (choice && !choice.value) { choice.focus(); return fill(message, el("span", { class: "error" }, "Choose where these cases go instead.")); }
+    if (choice && !choice.value) { choice.focus(); return fill(message, el("span", { class: "error" }, recommendation.kind === "tool" ? "Choose what the step does instead." : "Choose where these cases go instead.")); }
     fill(message);
     return prepareEdit(workflowId, file, recommendation, (choice ? action.options[Number(choice.value)] : action).changes, message);
   };
@@ -555,6 +555,8 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     promptUses(workflowId, recommendation, refresh),
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
+    recommendation.kind === "tool" && recommendation.evidence.error === "timeout"
+      ? el("p", {}, "The limit is ", el("code", {}, "timeout_seconds"), " of the server in mcp.json: see ", el("a", { href: "#/settings/project" }, "Settings"), " → MCP servers and ", el("a", { href: "#/help/mcp" }, "MCP tools"), ".") : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
     recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
     recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `${recommendation.kind !== "reason" ? "Not simply approved" : recommendation.id.split(":")[2] === "ask" ? "Not rejected" : "Rejected"}: ${recommendation.evidence.exceptions.length}`),
@@ -563,7 +565,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
       ? `The latest request of ${examples.length} of the ${categories} categories, the most frequent first` : "The latest request of each category"),
       requests(examples)) : null,
     el("div", { class: "recommendation-actions" },
-      choice && file ? el("label", {}, "Send them to ", choice) : null,
+      choice && file ? el("label", {}, recommendation.kind === "tool" ? "Change it to " : "Send them to ", choice) : null,
       action && file
         ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
           onclick: prepare }, icon("edit"), action.label)

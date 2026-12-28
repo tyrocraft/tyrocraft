@@ -62,6 +62,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 | `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
 | `category` | People nearly always approve a category of cases that a switch sends them, or don't approve the random checks since that changed, see [below](#categories) | Send it to another route, ask about it again, or add it to the cases | the switch's `cases` and `control` set; with several routes, a person chooses one |
+| `tool` | The calls of a tool node often fail with the same kind of error, such as a timeout, see [below](#unreliable-tools) | Decide what happens then, or allow more time | the node's `error_handling` or `timeout` set; if there are several ways, a person chooses one |
 | `reason` | People often reject at a human node for the same reason, or often reject without a list of reasons, see [below](#reasons-for-rejection) | Check it before a person is asked, always ask again, or offer a list | an entry of the human node's `auto_reject` added or removed; for a list, the `response_schema` of the action set |
 
 Each rule needs enough evidence, by [thresholds](#thresholds) that you can set.
@@ -85,8 +86,8 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | From | Rules | Option | Project setting | Default | Meaning |
 |---|---|---|---|---|---|
 | Comparisons | `model`, `capping`, `lessons`, `change`, `speed` | `delta` | `degradation_delta` | 10 points | Difference in first-pass or failure rate, or the share of the run time to gain; also of a [trend](#workflow-analytics) |
-| | the same, and `error` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
-| Validation errors | `error` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error |
+| | the same, `error` and `tool` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
+| Errors | `error`, `tool` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error, from the validation of a model's answer or from a tool |
 | People's decisions | `limit`, `category` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit, or on the category |
 | | `limit`, `category`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
 | | `limit`, `category`, `reason` | `check_share` | `recommendation_check_share` | 20% | Share of the cases that nobody needs to decide any more which still goes to a person: not a threshold, but what the suggested change sets |
@@ -112,6 +113,27 @@ The run time is that of the critical path: the chain of nodes with the largest s
 - **Inside nodes.** Loops and groups inside groups, branches and loop bodies count too, by their share of the time of the top-level node that runs them, over all its runs. So a branch that rarely runs promises little, and so does a member of a parallel group that isn't its longest. They need `min_executions` runs as well.
 - **What is measured.** Top-level nodes, each with at least `min_executions` executions; otherwise there is no `speed` recommendation. Time spent waiting for people is left out, as are dry runs and nodes that a resumed run restored in part.
 - **Side effects.** At the same time also means in another order. Check nodes that write or send something before you apply a change.
+
+### Unreliable tools
+
+If the calls of a [tool node](../../tyrocraft/docs/workflow_definition_schema.md#tool-node) often fail with the same kind of error, the `tool` rule says so and suggests what to change:
+
+> 15 of 40 executions (37.5%) got an error from the tool. 12 of them failed in the end, 3 went on, for example after a retry.
+
+It needs no model, and like `speed` the `definition`. Tools that a model calls in a task node don't count: the model sees the error and can react.
+
+| Error | Meaning |
+|---|---|
+| `timeout` | The call reached the `timeout_seconds` of its [server](mcp.md) |
+| `connection` | The server couldn't be reached, or the connection was lost |
+| `tool_error` | The tool answered with an error |
+| `step_timeout` | The call succeeded, but took longer than the node's own `timeout` |
+| `invalid_output` | The result doesn't match the node's `output_schema` |
+
+- **Enough evidence.** At least `min_executions` executions got the same kind of error, `error_share` of all ([thresholds](#thresholds)), whether or not a retry then succeeded. Calls that a person rejected don't count. Records of version 0.1.1 and before have timeouts as `tool_error`.
+- **When it fails in the end.** If that is as frequent, and the workflow does nothing about it yet, you choose: [ask a person](human-in-the-loop.md#when-a-node-fails) (the run then waits, also a scheduled one), go on without the result, or retry, if neither the node nor one around it does. Going on is only offered if no other node needs the result: one that reads it has a `default` or `optional` for it. A `fallback` node is a choice too, but yours to add ([error handling](../../tyrocraft/docs/workflow_definition_schema.md#error-handling)).
+- **Side effects.** After a timeout, a lost connection, or a result that came too late or is invalid, the call may have gone through all the same, and a retry does it twice. So for tools with [side effects](mcp.md#mcp-tools) no retry is ever suggested. If such calls are retried without a person who approves each, the suggestion is to stop that and ask a person instead.
+- **Time limits.** The server's limit is for all workflows, so there is only a hint: how often it was reached, and how long 95% of the successful calls took, which shows whether a longer one may help. A node's own `timeout` can be raised with a button, to one and a half times the longest successful call, at most to the workflow's `max_node_execution_time_seconds`.
 
 ### Decision limits
 
