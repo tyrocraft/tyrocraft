@@ -57,6 +57,7 @@ def get_child_node_ids(node: Dict[str, Any]) -> List[str]:
         children.extend(config.get("cases", {}).values())
         if config.get("default"):
             children.append(config["default"])
+        children.extend((config.get("control") or {}).get("cases", {}).values())
     children.append(node.get("error_handling", {}).get("fallback_node"))
     return [child for child in children if isinstance(child, str)]
 

@@ -80,6 +80,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `control_flow.py`: Control flow of a generated workflow: branches, people, loops and combined results.
   - `core_exceptions.py`: Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
   - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
+  - `decision_categories.py`: Decisions on categories: when a switch asks a person who nearly always decides the same way.
   - `decision_limits.py`: Decision limits: when a condition asks a person who nearly always decides the same way.
   - `decisions.py`: The decision log: what people decided on proposals to improve a workflow.
   - `dependency_graph.py`: DependencyGraph: execution order, parallel groups and critical path of a workflow.

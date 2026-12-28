@@ -24,6 +24,8 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   people nearly always approve up to another one: move it there. Or they don't approve too
   many of the random checks since then: move it back
   (:mod:`~tyrocraft.core.decision_limits`).
+- ``category`` (only with the ``definition``): the same for a switch that sends a category
+  to a person (:mod:`~tyrocraft.core.decision_categories`).
 
 A comparison needs ``min_executions`` on both sides. ``delta`` and
 ``min_executions`` are the trend thresholds of
@@ -33,7 +35,9 @@ difference, an error's share, the share of the run time to gain, or how far a li
 moves, as a share of it) and, where the change is clear, an
 ``action``: ``changes`` to a copy of the workflow definition (``path`` from the
 definition or, with ``node_id``, from that node; ``value`` to set, ``scale``
-to multiply a number by, or what to ``add`` to a list or ``remove`` from it).
+to multiply a number by, what to ``add`` to a list or ``remove`` from it, or the entries
+to ``merge`` into an object, None to take one out). Where a person has to choose, it has
+``options`` instead, each with a ``label`` and its ``changes``.
 
 People and MCP clients can add their own (:func:`propose_recommendation`): a change of
 a node's system prompt (kind ``prompt``) or output schema (``schema``), which stays
@@ -74,6 +78,7 @@ from .analytics import (
     node_durations,
 )
 from .assets import content_hash
+from .decision_categories import category_findings
 from .decision_limits import (
     DEFAULT_CHECK_SHARE,
     DEFAULT_LIMIT_CASES,
@@ -800,15 +805,9 @@ def recommendations(
     if definition is not None:
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
         definition = {**definition, "workflow_id": workflow_id}
-        moved = limit_findings(
-            status.store,
-            definition,
-            last,
-            since,
-            limit_cases,
-            limit_share,
-            check_share,
-        )
+        limits = (last, since, limit_cases, limit_share, check_share)
+        moved = limit_findings(status.store, definition, *limits)
+        spared = category_findings(status.store, definition, *limits)
         reasons = reason_findings(
             status.store,
             definition,
@@ -819,7 +818,7 @@ def recommendations(
             limit_share,
             check_share,
         )
-        found += [_rec(**finding) for finding in [*moved, *reasons]]
+        found += [_rec(**finding) for finding in [*moved, *spared, *reasons]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
     needs = {
         "lessons": f"{compared}, by more than chance",

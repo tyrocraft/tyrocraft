@@ -1,12 +1,16 @@
 """Conditions and branches: what conditional, switch and loop nodes share."""
 
 import re
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 
+from ...dry_run import DryRunClient
+from ..agent_memory import in_control_group
 from ..schema_utils import get_value_by_path
+from ..status_logger import current_node_run_id
 from ..workflow_exceptions import ConditionEvaluationError, NodeExecutionError
 from .base import NodeBase, NodeExecutionResult, _awaited, asked_as_check
 
@@ -186,6 +190,17 @@ class ConditionBase(NodeBase):
             return cast("bool", left <= right)
         else:
             raise ValueError(f"Unknown operator: {operator}")
+
+    def _is_drawn(self, share: float) -> bool:
+        """Whether this case is among the ``share`` that a ``control`` still sends to a person:
+        at random, but the same for the node's own retries. Never in a dry run."""
+        if isinstance(self._llm_client, DryRunClient):
+            return False
+        return in_control_group(current_node_run_id.get() or uuid.uuid4().hex, share)
+
+    def _is_human(self, node_id: Optional[str]) -> bool:
+        nodes = self._definition.get("nodes", [])
+        return any(n["node_id"] == node_id and n.get("node_type") == "human" for n in nodes)
 
     async def _choose_branch(
         self, node_id: str, node_type: str, decide: Callable[[], Dict[str, Any]]

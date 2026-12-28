@@ -318,6 +318,20 @@ class WorkflowValidator:
             return cast(str, error_handling["fallback_node"])
         return None
 
+    @staticmethod
+    def _control_errors(
+        node_id: str, switch_config: Dict[str, Any], nodes: List[Dict[str, Any]]
+    ) -> List[str]:
+        """The cases that a switch's control doesn't send to a human node."""
+        people = {n.get("node_id") for n in nodes if n.get("node_type") == "human"}
+        checked = (switch_config.get("control") or {}).get("cases", {})
+        return [
+            f"Switch node '{node_id}' has a control for case '{case}', so '{target}' must be a "
+            "human node"
+            for case, target in checked.items()
+            if target not in people
+        ]
+
     def validate_node_references(
         self, workflow_definition: Dict[str, Any]
     ) -> Tuple[bool, List[str]]:
@@ -403,6 +417,7 @@ class WorkflowValidator:
                     errors.append(
                         f"Switch node '{node_id}' default references non-existent node '{default_case}'"
                     )
+                errors += self._control_errors(node_id, switch_config, nodes)
             # Check the fallback node of the node's error handling
             fallback = self._fallback_node(node.get("error_handling"))
             if fallback == node_id:
@@ -915,7 +930,11 @@ class WorkflowValidator:
                 errors.append(f"Switch node '{node_id}' switch_config is missing 'cases'")
             elif not isinstance(cases, dict):
                 errors.append(f"Switch node '{node_id}' switch_config 'cases' must be an object")
-            elif len(cases) == 0 and not switch_config.get("default"):
+            elif (
+                len(cases) == 0
+                and not switch_config.get("default")
+                and not (switch_config.get("control") or {}).get("cases")
+            ):
                 errors.append(f"Switch node '{node_id}' must have at least one case or a default")
         is_valid = len(errors) == 0
         return is_valid, errors

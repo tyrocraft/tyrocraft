@@ -58,6 +58,7 @@ _IGNORED = (
     "human_config.suggest_changes",
     "human_config.auto_reject",
     "conditional_config.control",
+    "switch_config.control",
     "loop_config.max_parallel_iterations",
 )
 # When a loop ends and its output: worked out again after its finished iterations

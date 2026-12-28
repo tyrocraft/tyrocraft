@@ -1,11 +1,8 @@
 """Conditional nodes: one of two branches."""
 
-import uuid
 from typing import Any, Dict
 
 from ...dry_run import DryRunClient
-from ..agent_memory import in_control_group
-from ..status_logger import current_node_run_id
 from .base import NodeExecutionResult
 from .conditions import ConditionBase
 
@@ -69,10 +66,9 @@ class ConditionalNodes(ConditionBase):
         control = config.get("control")
         if not control or isinstance(self._llm_client, DryRunClient):
             return False
-        types = {n["node_id"]: n.get("node_type") for n in self._definition.get("nodes", [])}
         taken, other = ("if_true", "if_false") if result else ("if_false", "if_true")
-        if types.get(config.get(taken)) == "human" or types.get(config.get(other)) != "human":
+        if self._is_human(config.get(taken)) or not self._is_human(config.get(other)):
             return False
         if self._evaluate_condition(control["condition"], node_id) is result:
             return False
-        return in_control_group(current_node_run_id.get() or uuid.uuid4().hex, control["share"])
+        return self._is_drawn(control["share"])

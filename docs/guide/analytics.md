@@ -61,6 +61,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 | `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
+| `category` | People nearly always approve a category of cases that a switch sends them, or don't approve the random checks since that changed, see [below](#categories) | Send it to another route, ask about it again, or add it to the cases | the switch's `cases` and `control` set; with several routes, a person chooses one |
 | `reason` | People often reject at a human node for the same reason, or often reject without a list of reasons, see [below](#reasons-for-rejection) | Check it before a person is asked, always ask again, or offer a list | an entry of the human node's `auto_reject` added or removed; for a list, the `response_schema` of the action set |
 
 Each rule needs enough evidence, by [thresholds](#thresholds) that you can set.
@@ -86,9 +87,9 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | Comparisons | `model`, `capping`, `lessons`, `change`, `speed` | `delta` | `degradation_delta` | 10 points | Difference in first-pass or failure rate, or the share of the run time to gain; also of a [trend](#workflow-analytics) |
 | | the same, and `error` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
 | Validation errors | `error` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error |
-| People's decisions | `limit` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit |
-| | `limit`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
-| | `limit`, `reason` | `check_share` | `recommendation_check_share` | 20% | Share of the cases that nobody needs to decide any more which still goes to a person: not a threshold, but what the suggested change sets |
+| People's decisions | `limit`, `category` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit, or on the category |
+| | `limit`, `category`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
+| | `limit`, `category`, `reason` | `check_share` | `recommendation_check_share` | 20% | Share of the cases that nobody needs to decide any more which still goes to a person: not a threshold, but what the suggested change sets |
 | | `reason` | `reason_cases` | `recommendation_reason_cases` | 10 | Rejections for the same reason; for a list of reasons, all rejections |
 | | `reason` | `reason_share` | `recommendation_reason_share` | 20% | Share of all decisions at the node that these must be |
 
@@ -124,9 +125,22 @@ It counts decisions, so it needs no model, and like `speed` it needs the `defini
 - **Which conditions.** Those that compare one value with a number (`>`, `>=`, `<`, `<=`) and have exactly one human node as a branch, whose `input_mapping` shows people that value or an object it is in.
 - **Which decisions.** Of the last 200 at the human node (`last`), those that this condition asked for: if other nodes ask at the same human node, they share the 200. Several approvals of the same value in one run, as in a loop, count once, but every exception counts. Decisions by timeout don't count. An approval is the node's **first** action, if its outcome is `continue`: the one a dry run takes too. So put the approval first. Every other action is an exception, and so is an approval with an edit or a note, since the run would miss it. Decisions under earlier versions of the workflow count too.
 - **Values.** The suggestion names the old and the new limit, which may be the value of a case, and how many people decided when. Exceptions are only links to their requests (`evidence["exceptions"]`), without values or names.
-- **Switching it off or on.** `human_config.suggest_changes: false` leaves a human node out, here and for [reasons](#reasons-for-rejection). One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
+- **Switching it off or on.** `human_config.suggest_changes: false` leaves a human node out, here, for [categories](#categories) and for [reasons](#reasons-for-rejection). One that [approves tool calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) (`approves`) is left out unless it is `true`.
 - **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, aren't approved, the rule suggests to set the limit back, and suggests none again that exempts too many of these checks while they are among the last decisions.
 - **Not past a check.** A human node that [rejects cases itself](human-in-the-loop.md#rejecting-without-asking) gets no new limit: beyond it, these cases would pass.
+
+### Categories
+
+A [switch node](../../tyrocraft/docs/workflow_definition_schema.md#switch-node) sends some of its cases to a [human node](human-in-the-loop.md). If people nearly always approve one category, the `category` rule suggests to stop asking about it:
+
+> The answer “Approve” was given at approve in 38 of 38 cases (decided by 3 people from 2026-10-01 to 2026-12-20, UTC) with “travel”.
+
+Which decisions count, what an approval is, and switching it off or on are as for [limits](#decision-limits). Each category is counted on its own: at least `limit_cases` decisions, `limit_share` of them approvals. The human node's `input_mapping` has to show people the value of `switch_field`, or an object it is in.
+
+- **Where the cases go.** To another route of the switch that asks nobody, also not in a node inside it. If there are several, the Studio lets you choose: the `action` then has `options`, each with a `label` and its `changes`. For a switch without a `default`, one of them is to run no step. If every route asks a person, there is no button.
+- **Names.** A category can be a real name, such as a customer. The suggestion only names one that the workflow itself has: in the switch's `cases`, or as an allowed value (`enum`, `const`) of an inline schema. If others are nearly always approved, a hint says how many, with a link to the latest request of up to 10 of them (`evidence["examples"]`), and you can add them to the `cases`.
+- **Random checks.** The suggestion sets the switch's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#switch-node): `check_share` of the category still goes to the person. If at least 2 of these checks, and more than `limit_share` allows, aren't approved, the rule suggests to ask again. It doesn't suggest the same change again while they are among the last decisions.
+- **Not past a check.** As for limits, nothing is suggested for a human node that [rejects cases itself](human-in-the-loop.md#rejecting-without-asking).
 
 ### Reasons for rejection
 
