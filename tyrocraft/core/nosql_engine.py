@@ -1053,25 +1053,46 @@ _open_sqlite_lock = threading.Lock()
 
 #: The format of what the framework stores. A change that older versions of it can't read, or
 #: that needs what is stored to be changed, raises it, with a step in ``UPGRADES``
-STORE_FORMAT = 1
+STORE_FORMAT = 2
 #: The collection whose one document names a store's format
 FORMAT_COLLECTION = "store_format"
-#: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``
-UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {}
+
+
+def _lesson_changes(store: NoSQLEngine) -> None:
+    """A lesson's ``suggestion`` is its ``proposed_change``, and decisions are about a
+    ``lesson_change`` (#41)."""
+    names = {"suggestion_id": "change_id", "suggested_at": "proposed_at"}  # former names
+    for lesson in store.find("agent_memories"):
+        if "suggestion" not in lesson:
+            continue
+        change = lesson.pop("suggestion")
+        if change is not None:
+            change = {names.get(key, key): value for key, value in change.items()}
+        # One that was renamed already was changed since, by a version between the releases
+        lesson.setdefault("proposed_change", change)
+        # An update can't take a field away
+        store.delete("agent_memories", {"lesson_id": lesson["lesson_id"]})
+        store.insert_many("agent_memories", [lesson], keep_metadata=True)
+    for collection in ("workflow_decisions", "workflow_sources_shown_again"):
+        store.update(collection, {"about": "suggestion"}, {"about": "lesson_change"})
+
+
+#: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``. A step names what
+#: it changes itself, not by constants that may change after it
+UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {1: _lesson_changes}
 
 
 class StoreFormatError(ValueError):
-    """The store was written by a newer version of the framework."""
+    """The store was written by a newer version of the framework, or can't be upgraded."""
 
 
 def check_format(store: NoSQLEngine) -> None:
     """Upgrade ``store`` to :data:`STORE_FORMAT`, or give a new one its format.
 
-    A store without a format is of the first one: it was written before formats were. One that
-    can only be read stays without.
+    A store without a format is of the first one: it was written before formats were.
 
     Raises:
-        StoreFormatError: Its format is newer
+        StoreFormatError: Its format is newer, or older and the store can only be read
     """
     from tyrocraft import __version__
 
@@ -1082,8 +1103,13 @@ def check_format(store: NoSQLEngine) -> None:
         _set_format(store, __version__)
     except (sqlite3.OperationalError, OSError) as e:
         read_only = isinstance(e, PermissionError) or "readonly" in str(e)
-        if not read_only or found is not None or STORE_FORMAT > 1:
+        if not read_only:
             raise
+        raise StoreFormatError(
+            f"This store has format {found['format'] if found else 1} and can only be read, so "
+            f"version {__version__} can't upgrade it to format {STORE_FORMAT}: make it "
+            "writable, or open a copy"
+        ) from e
 
 
 def _set_format(store: NoSQLEngine, version: str) -> None:

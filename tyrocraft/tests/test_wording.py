@@ -18,8 +18,10 @@ RETIRED = re.compile(
     r"|recommendations/\S*/accept\b|acknowledge\|accept\b|\.suggestion\b"
     r"|(?i:suggested (changes? of )?lessons?\b|suggested changes? (of|to) (a )?lessons?\b)"
 )
-#: The history keeps the old names
-LEFT_OUT = {"CHANGELOG.md", "test_wording.py"}
+#: The history keeps the old names, and so do stores of old versions
+LEFT_OUT = {"CHANGELOG.md", "test_wording.py", "test_learning_store.py", "learning_v1.json"}
+#: At the end of a line that has to name them, to read what an old version stored
+FORMER = "# former names"
 
 
 def _files():
@@ -49,7 +51,7 @@ def test_no_retired_name_comes_back():
         f"{path.relative_to(ROOT)}:{number}: {match.group()}"
         for path in files
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if (match := RETIRED.search(line))
+        if (match := RETIRED.search(line)) and not line.endswith(FORMER)
     ]
     assert not found, "See docs/guide/glossary.md:\n" + "\n".join(found)
 

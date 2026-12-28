@@ -164,7 +164,7 @@ models = engine.find("model_registry", {...})
 
 ## Format version
 
-A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `tyrocraft.core.nosql_engine`.
+A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message, and so is an older one that can only be read, since it can't be upgraded: open a copy. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `tyrocraft.core.nosql_engine`.
 
 ## Moving to another store
 
