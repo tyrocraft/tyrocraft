@@ -7,11 +7,11 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 | Location | Engine |
 |---|---|
 | `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
-| an existing file | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
-| a new or empty file ending in `.sqlite` or `.sqlite3` | `SQLiteEngine` |
-| anything else, and `":memory:"` | `TinyDBEngine` |
+| an existing file, whatever its name | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
+| a new or empty file ending in `.json`, and `":memory:"` | `TinyDBEngine` |
+| any other new or empty file | `SQLiteEngine` |
 
-So existing `.json` and `.db` TinyDB files keep working, and a `.db` file made by SQLite opens as SQLite.
+So a new store is SQLite unless you ask for TinyDB, and existing TinyDB files keep working.
 
 ```python
 from tyrocraft.core import WorkflowStatusLogger, open_store
@@ -20,8 +20,8 @@ store = open_store("./data/status.sqlite")  # or "sqlite:///data/status.db"
 status = WorkflowStatusLogger(store=store)
 ```
 
-- **`TinyDBEngine`** (the default): one JSON file, readable by hand. Each write rewrites the whole file and each query reads every document, so it slows down as the history grows. Atomic within one process only.
 - **`SQLiteEngine`**: SQLite from Python's standard library, in WAL mode. Documents are stored as JSON, and a field you look up by equality (or `$in`), such as `run_id`, gets an index with the next write. Several processes can share the file: readers never wait, and `store.transaction()` (which escalation claims use) is atomic across processes. Keep the file on a local disk, as WAL doesn't work on network file systems. Queries return what TinyDB returns, except that comparing values of different types (a string with a number) matches nothing instead of raising, and `$contains` matches array elements only.
+- **`TinyDBEngine`**: one JSON file, readable by hand. Each write rewrites the whole file and each query reads every document, so it slows down as the history grows. **Only one process may use the file:** a second one that writes, such as a command while the Studio is open, can destroy it, and everything in it is lost. A [copy](#moving-to-another-store) in SQLite has no such limit.
 
 For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data; [copy it](#moving-to-another-store).
 
@@ -64,12 +64,12 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `$exists`: Field exists (true/false)
 
 ```python
-from tyrocraft.core import TinyDBEngine
-# Create file-based engine
-engine = TinyDBEngine(db_path="./data/agent.db")
+from tyrocraft.core import open_store
+# Open or create a file
+engine = open_store("./data/agent.sqlite")
 
 # Or use in-memory for testing
-engine = TinyDBEngine(db_path=":memory:")
+engine = open_store(":memory:")
 
 # Insert documents
 model_id = engine.insert("model_registry", {
@@ -107,7 +107,7 @@ reasoning_count = engine.count("model_registry", {
 })
 
 # Use as context manager
-with TinyDBEngine(db_path="./data/agent.db") as engine:
+with open_store("./data/agent.sqlite") as engine:
     engine.insert("workflows", {"name": "test"})
     workflows = engine.find("workflows")
 # Automatically closed
@@ -150,8 +150,8 @@ class MongoDBEngine(NoSQLEngine):
 Then use it identically:
 
 ```python
-# Swap from TinyDB to MongoDB - no code changes!
-# engine = TinyDBEngine(db_path="./data/agent.db")
+# Swap from SQLite to MongoDB - no code changes!
+# engine = open_store("./data/agent.sqlite")
 engine = MongoDBEngine(
     connection_string="mongodb://localhost:27017",
     database="tyrocraft"
@@ -188,10 +188,10 @@ To store whole definitions with your own fields (tags, status) for querying:
 ```python
 from datetime import datetime, timezone
 
-from tyrocraft.core import TinyDBEngine
+from tyrocraft.core import open_store
 
 # Initialize NoSQL engine
-engine = TinyDBEngine(db_path="./data/workflows.db")
+engine = open_store("./data/workflows.sqlite")
 
 # Store workflow definition
 workflow_id = engine.insert("workflows", {

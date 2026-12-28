@@ -7,9 +7,9 @@ The node's fields (`human_config`: title, message, severity, timeout, actions an
 The engine needs an **escalation store**, where the question waits and anyone sharing the store can answer it:
 
 ```python
-from tyrocraft.core import EscalationStore, TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import EscalationStore, WorkflowEngine, WorkflowStatusLogger, open_store
 
-store = TinyDBEngine("./data/workflow_status.json")
+store = open_store("./data/workflow_status.sqlite")
 escalations = EscalationStore(store)
 engine = WorkflowEngine(llm_client=llm_client, default_model="...",
                         status_logger=WorkflowStatusLogger(store=store), escalations=escalations)
@@ -32,7 +32,7 @@ for escalation in escalations.query(status="open"):
 - **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts. Within about a second (`run.CANCEL_POLL_SECONDS`) a running engine also cancels the tasks running its nodes: in-flight LLM requests (async clients such as `openai.AsyncOpenAI`), MCP tool calls, hooks, waits and retry backoffs end, so a running node stops too (requests of synchronous LLM clients and synchronous hooks run in threads that can't be aborted: they finish on their own, and their result is discarded). The run ends `cancelled`, with `result.metadata["cancelled"]`.
 - **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations, unless a worker will resume them (`resumable`; the Studio passes "the run's job is not done"). A run a worker resumes from its checkpoints takes over the escalations its lost attempt asked, so an answer given meanwhile is used. A [workflow node's](../../tyrocraft/docs/workflow_definition_schema.md#workflow-node) child run waits, heartbeats and is abandoned or resumed with the run at the top of its parent runs.
 - **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
-- **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](stores.md)). Processes sharing a TinyDB file check separately, so with TinyDB let one process answer if two people might answer at the same instant.
+- **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](stores.md)). A TinyDB file may only be used by one process.
 
 ## Asking less often
 

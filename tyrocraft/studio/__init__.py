@@ -219,8 +219,8 @@ def create_app(
 
     Args:
         store_path: The store a ``WorkflowStatusLogger`` writes to, a location
-            :func:`~tyrocraft.core.nosql_engine.open_store` opens (TinyDB
-            file, SQLite file or ``sqlite:///path``); without it, the settings'
+            :func:`~tyrocraft.core.nosql_engine.open_store` opens (SQLite
+            file, ``sqlite:///path`` or TinyDB file); without it, the settings'
             ``store``. Read once: a store saved on the Settings page applies
             after a restart
         workflows_dir: Directory with workflow definition files, to show them

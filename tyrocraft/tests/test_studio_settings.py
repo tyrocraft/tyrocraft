@@ -182,7 +182,8 @@ def test_store_locations_resolve_against_the_file(project: Path) -> None:
     (project / "data").mkdir()
     assert StudioSettings(store="data/new.sqlite").problems(project) == {}  # SQLite: created
     assert StudioSettings(store="data/new.json").problems(project) == {}  # TinyDB: created
-    assert "store" in StudioSettings(store="data/new.db").problems(project)  # other: must exist
+    assert StudioSettings(store="data/new.db").problems(project) == {}  # any other name: SQLite
+    assert "store" in StudioSettings(store="data").problems(project)  # a directory
 
 
 def test_the_settings_store_is_used_and_a_new_one_applies_after_restart(project: Path) -> None:

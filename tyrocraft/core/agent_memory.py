@@ -36,8 +36,8 @@ run, its most relevant lessons are appended to the system prompt.
 
 Example:
     >>> from tyrocraft.core import NodeMemory, WorkflowEngine
-    >>> from tyrocraft.core.nosql_engine import TinyDBEngine
-    >>> memory = NodeMemory(store=TinyDBEngine("./data/memory.json"))
+    >>> from tyrocraft.core.nosql_engine import open_store
+    >>> memory = NodeMemory(store=open_store("./data/memory.sqlite"))
     >>> engine = WorkflowEngine(llm_client=client, memory=memory)
 """
 

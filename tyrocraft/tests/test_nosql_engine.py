@@ -20,6 +20,7 @@ from tyrocraft.core.nosql_engine import (
     copy_store,
     is_sqlite_store,
     open_store,
+    store_problem,
 )
 from tyrocraft.tests.records import plain
 
@@ -783,6 +784,42 @@ class TestSQLiteStore:
         assert is_sqlite_store(tmp_path / "u.json")  # by content from now on
         with open_store(lite) as engine:
             assert isinstance(engine, SQLiteEngine) and engine.count("c") == 1
+
+    @pytest.mark.parametrize("name", ["new.db", "new", "new.txt", "new.sqlite", "json"])
+    def test_a_new_store_is_sqlite(self, tmp_path, name):
+        path = tmp_path / name
+        assert store_problem(str(path), creatable=True) is None
+        assert store_problem(str(path)) == f"no file at {path}"
+        with open_store(path) as engine:
+            assert isinstance(engine, SQLiteEngine)
+        (tmp_path / f"empty_{name}").touch()
+        assert is_sqlite_store(tmp_path / f"empty_{name}")
+
+    @pytest.mark.parametrize("name", ["new.json", "NEW.JSON"])
+    def test_a_name_asks_for_tinydb(self, tmp_path, name):
+        path = tmp_path / name
+        assert store_problem(str(path), creatable=True) is None
+        with open_store(path) as engine:
+            assert isinstance(engine, TinyDBEngine)
+
+    def test_an_existing_tinydb_file_stays_one(self, tmp_path):
+        for name in ("old.db", "old.sqlite"):
+            with TinyDBEngine(str(tmp_path / name)) as engine:
+                engine.insert("c", {"x": 1})
+            with open_store(tmp_path / name) as engine:
+                assert isinstance(engine, TinyDBEngine) and engine.count("c") == 1
+
+    def test_a_tinydb_file_without_documents_stays_one(self, tmp_path):
+        # Opened by its path before the first write: SQLite would destroy it
+        path = tmp_path / "status.db"
+        with TinyDBEngine(str(path)) as first, open_store(path) as second:
+            assert isinstance(second, TinyDBEngine)
+            first.insert("c", {"x": 1})
+            assert second.count("c") == 1
+
+    def test_a_directory_is_no_store(self, tmp_path):
+        for location in (str(tmp_path), f"sqlite:///{tmp_path}"):
+            assert store_problem(location, creatable=True) == f"not a file: {tmp_path}"
 
     def test_plain_path_shared_with_another_process(self, tmp_path):
         # Reading the header of an open store dropped its locks: the other process

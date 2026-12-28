@@ -1,9 +1,8 @@
 """The ``tyrocraft`` command.
 
-tyrocraft studio --store ./data/status.json --workflows ./workflows
-tyrocraft studio --store ./data/status.json --workflows ./workflows \
+tyrocraft studio --store ./data/status.sqlite --workflows ./workflows
+tyrocraft studio --store ./data/status.sqlite --workflows ./workflows \
     --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct
-tyrocraft studio --store sqlite:///data/status.sqlite  # created if missing
 tyrocraft studio --settings ./studio.json  # with "store" set in it
 tyrocraft studio --store sqlite:///data/project.sqlite --assets store
 tyrocraft assets import sqlite:///data/project.sqlite --workflows ./workflows \
@@ -13,16 +12,16 @@ tyrocraft assets export ./exported --settings ./studio.json  # the project's sto
 tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
 tyrocraft store copy sqlite:///data/status.sqlite --settings ./studio.json
 tyrocraft mcp --settings ./studio.json            # MCP server over stdio
-tyrocraft mcp --store ./data/status.json --http --port 8766
+tyrocraft mcp --store ./data/status.sqlite --http --port 8766
 tyrocraft mcp --server http://127.0.0.1:8765       # MCP server calling a running studio
-tyrocraft analytics --store ./data/status.json            # every workflow (JSON)
-tyrocraft analytics feedback_pipeline --store ./data/status.json --last all
-tyrocraft analytics feedback_pipeline --node classify --store ./data/status.json
+tyrocraft analytics --store ./data/status.sqlite            # every workflow (JSON)
+tyrocraft analytics feedback_pipeline --store ./data/status.sqlite --last all
+tyrocraft analytics feedback_pipeline --node classify --store ./data/status.sqlite
 tyrocraft workflows list --settings ./studio.json          # every Client operation:
 tyrocraft runs start flow.json --input input.json --dry-run  # workflows, schemas, runs,
 tyrocraft escalations claim ESC_ID --responder ann --json   # build, escalations, ...
 tyrocraft schedules list --server http://127.0.0.1:8765    # against a running studio
-tyrocraft worker --store status.db                          # execute queued runs
+tyrocraft worker --store status.sqlite                      # execute queued runs
 """
 
 import argparse
@@ -158,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
         "location",
         nargs="?",
         metavar="store",
-        help="The store (TinyDB .json, .sqlite or sqlite:///path); default: the project's",
+        help="The store (a file or sqlite:///path); default: the project's",
     )
     for kind in ("workflows", "schemas", "prompts"):
         importing.add_argument(f"--{kind}", type=Path, metavar="DIR", help=f"Your {kind}")
@@ -188,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     copying.add_argument(
         "source",
         nargs="?",
-        help="The store to copy (TinyDB .json, .sqlite or sqlite:///path); default: the project's",
+        help="The store to copy (a file or sqlite:///path); default: the project's",
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
@@ -332,8 +331,8 @@ def _add_studio_options(parser: argparse._ActionsContainer) -> None:
     """The studio's options, which ``studio`` and ``mcp`` share."""
     parser.add_argument(
         "--store",
-        help="Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite "
-        "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
+        help="Status store a WorkflowStatusLogger writes to: a SQLite file (or sqlite:///path), or "
+        "TinyDB if a new one ends in .json; created if missing; default: the settings' store",
     )
     parser.add_argument(
         "--workflows",
@@ -535,11 +534,7 @@ def _from_studio_options(
     from .core.nosql_engine import store_file, store_problem
 
     if args.store is not None and (problem := store_problem(args.store, creatable=True)):
-        parser.error(
-            f"no status store at {args.store}"
-            if problem.startswith("no file")
-            else f"status store: {problem}"
-        )
+        parser.error(f"status store: {problem}")
     if args.workflows is not None and not args.workflows.is_dir():
         parser.error(f"no workflows directory at {args.workflows}")
     for option, directories in (("--schemas", args.schemas), ("--prompts", args.prompts)):

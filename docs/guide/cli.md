@@ -7,7 +7,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 <!-- BEGIN GENERATED: cli-options -->
 | Option | Does |
 |---|---|
-| `--store STORE` | Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing; default: the settings' store |
+| `--store STORE` | Status store a WorkflowStatusLogger writes to: a SQLite file (or sqlite:///path), or TinyDB if a new one ends in .json; created if missing; default: the settings' store |
 | `--workflows WORKFLOWS` | Directory with your workflow definitions (as the next two, it implies --assets files) |
 | `--schemas DIR` | Your schema directory, searched before the bundled schemas (repeatable) |
 | `--prompts DIR` | Your prompt directory, searched before the bundled prompts (repeatable) |

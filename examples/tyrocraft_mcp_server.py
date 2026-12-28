@@ -98,7 +98,7 @@ def main() -> None:
     parser.add_argument("--demo", action="store_true", help="call the tools in-process and exit")
     demo_only = parser.parse_args().demo
     with tempfile.TemporaryDirectory() as directory:
-        store = str(Path(directory) / "status.json")
+        store = str(Path(directory) / "status.sqlite")
         if demo_only:
             asyncio.run(demo(store))
             return

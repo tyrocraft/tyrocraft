@@ -3,9 +3,9 @@
 A `WorkflowStatusLogger` records the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals.
 
 ```python
-from tyrocraft.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger, open_store
 
-status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"))
+status = WorkflowStatusLogger(store=open_store("./data/workflow_status.sqlite"))
 engine = WorkflowEngine(llm_client=llm_client, status_logger=status)
 
 result = engine.execute(workflow, workflow_input)
@@ -28,7 +28,7 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
   - **Retention.** Payloads stay until `status.purge_payloads(before=..., run_id=...)` deletes them; run, node and tool call records stay.
 
 ```python
-status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"), capture_payloads=True)
+status = WorkflowStatusLogger(store=open_store("./data/workflow_status.sqlite"), capture_payloads=True)
 status.purge_payloads(before="2026-12-01")   # or run_id=...
 ```
 - **Asset versions (provenance).** Each run document also holds `assets`: the `kind`, `path`, `hash`, `revision` and `source` of the workflow definition and of every schema and prompt it references (transitively, through `$ref`), as resolved when the run starts. Their content is kept in the `asset_snapshots` collection, once per hash, so `status.snapshot(hash)` returns exactly what a run used even after the files or [stored assets](project-assets.md) change. Turn it off with `WorkflowStatusLogger(record_assets=False)`.

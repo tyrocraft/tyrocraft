@@ -8,18 +8,16 @@ tyrocraft studio
 # first run: creates ~/.tyrocraft/ with studio.json and workflow_status.sqlite,
 # which keeps your workflows, schemas and prompts too (see Project assets)
 
-# or a project of your own: a TinyDB store and a workflows directory
-tyrocraft studio --store ./data/workflow_status.json --workflows ./workflows
-# or a SQLite store (either is created if missing)
-tyrocraft studio --store sqlite:///data/workflow_status.sqlite --workflows ./workflows
+# or a project of your own: a store (created if missing) and a workflows directory
+tyrocraft studio --store ./data/workflow_status.sqlite --workflows ./workflows
 # Workflow Studio on http://127.0.0.1:8765
 
 # to start runs with a model too (the API key, if any, from OPENAI_API_KEY)
-tyrocraft studio --store ./data/workflow_status.json --workflows ./workflows \
+tyrocraft studio --store ./data/workflow_status.sqlite --workflows ./workflows \
     --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct
 
 # and to let the workflow builder choose from your registered models
-tyrocraft studio --store ./data/workflow_status.json --workflows ./workflows \
+tyrocraft studio --store ./data/workflow_status.sqlite --workflows ./workflows \
     --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct \
     --model-registry ./data/models.db
 ```
@@ -312,7 +310,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 
 The time and token limits apply to runs started in the studio (how limits work: [Failure Semantics](running-workflows.md#failure-semantics)).
 
-`store` is the status store, as for `--store`: a TinyDB `.json` file, or SQLite (a `.sqlite` file or `sqlite:///path`), either created if missing (see [Choosing a store](stores.md)).
+`store` is the status store, as for `--store`: a SQLite file (or `sqlite:///path`), or a TinyDB file if a new one ends in `.json`; created if missing (see [Choosing a store](stores.md)).
 With it set, `--store` can be left out.
 Unlike the other fields it is read only when the studio starts: a new store saved here applies after a restart, and *Server* shows which one until then.
 Saving copies no data: **Copy all data to the new store**, shown when you change the field, copies everything into the new store first (it must be empty or new; see [Moving to another store](stores.md#moving-to-another-store)).

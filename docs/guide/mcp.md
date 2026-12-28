@@ -118,7 +118,7 @@ claude mcp add --transport http tyrocraft http://127.0.0.1:8765/mcp
 
 ```bash
 tyrocraft mcp --settings ./studio.json                    # stdio
-tyrocraft mcp --store ./data/status.json --http --port 8766  # streamable HTTP at http://127.0.0.1:8766/mcp
+tyrocraft mcp --store ./data/status.sqlite --http --port 8766  # streamable HTTP at http://127.0.0.1:8766/mcp
 claude mcp add tyrocraft -- tyrocraft mcp --settings /path/to/studio.json
 tyrocraft mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
