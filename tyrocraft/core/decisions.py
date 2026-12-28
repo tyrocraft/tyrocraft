@@ -27,6 +27,7 @@ from .records import Decision
 DECISIONS_COLLECTION = "workflow_decisions"
 #: What a decision is about
 LESSON, LESSON_CHANGE, RECOMMENDATION = "lesson", "lesson_change", "recommendation"
+KINDS = (LESSON, LESSON_CHANGE, RECOMMENDATION)
 #: Who proposed it: the rules of :mod:`.recommendations`, a person, or an MCP client
 #: (``mcp``, or ``mcp:<name>``)
 RULES, PERSON, MCP = "rules", "person", "mcp"
@@ -120,7 +121,7 @@ def held_back(
     ``below`` of the ``last`` decisions on them were accepted. Never those of people.
 
     Decisions before :func:`show_again`, or before a pause of :data:`RETRY_DAYS` days while
-    held back, don't count.
+    held back, don't count, nor do those about something the framework no longer suggests.
     """
     query = {} if workflow_id is None else {"workflow_id": workflow_id}
     since = {
@@ -141,7 +142,7 @@ def held_back(
         return bool(window) and held(window, window[-1][0]) and not held(window, at)
 
     for decision in reversed(decisions(store, workflow_id)):
-        if decision.source == PERSON:
+        if decision.source == PERSON or decision.about not in KINDS:
             continue
         key = (decision.workflow_id, decision.about, decision.kind, decision.source)
         at = datetime.fromisoformat(decision.at)

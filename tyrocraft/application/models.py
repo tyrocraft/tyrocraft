@@ -842,7 +842,7 @@ class ListedDecision(Decision):
 
 
 class AcceptanceRate(Model):
-    """How many proposals of one kind from one source people accepted."""
+    """How many suggestions of one kind from one source people accepted."""
 
     about: str
     kind: str

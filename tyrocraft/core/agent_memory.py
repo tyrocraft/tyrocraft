@@ -566,7 +566,7 @@ class NodeMemory:
     ) -> Dict[str, Any]:
         """Approve a proposed lesson, so that it is used from now on, or reject it; the lesson.
 
-        ``text``: what the prompt gets instead of the proposal as it is.
+        ``text``: what the prompt gets instead of the proposed lesson as it is.
 
         Raises:
             KeyError: No such lesson
@@ -695,8 +695,8 @@ class NodeMemory:
         """Make a proposed change of a lesson, or decline it; the lesson (as it was, if
         deleted). ``text``: other words than the proposed ones.
 
-        Merging deletes the duplicates whose text is still the one it was proposed with; the lesson is
-        pinned or approved if one of them was.
+        Merging deletes the duplicates whose text hasn't changed since it was proposed; the
+        lesson is pinned or approved if one of them was.
 
         Raises:
             KeyError: No such lesson

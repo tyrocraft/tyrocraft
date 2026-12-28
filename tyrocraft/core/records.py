@@ -107,7 +107,7 @@ class Recommendation(Record):
 
 class RecommendationItem(Record):
     """A recommendations Inbox item
-    (``POST /api/recommendations/{workflow_id}/acknowledge|accept|dismiss``)."""
+    (``POST /api/recommendations/{workflow_id}/acknowledge|mark-applied|dismiss``)."""
 
     workflow_id: str
     status: str

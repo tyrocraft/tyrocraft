@@ -2853,6 +2853,8 @@ const [url, shots] = process.argv.slice(1);
   await briefly.getByRole("button", { name: "Approve" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 1);
   await shot("lesson-change");
+  out.rows = await page.locator(".lesson .recommendation-actions").evaluateAll((rows) => rows.map((row) =>
+    [...row.querySelectorAll("button")].map((b) => { const { left, right } = b.getBoundingClientRect(); return [left, right]; })));
   out.duplicates = await cards.filter({ hasText: "Same mistake" }).locator("li").allTextContents();
   const same = cards.filter({ hasText: "Same mistake" });
   await same.getByRole("button", { name: "Accept" }).click();
@@ -2922,6 +2924,9 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
     assert out["errors"] == []
     assert out["count"] == "3"
     assert len(out["duplicates"]) == 1
+    change, own = out["rows"]
+    assert (len(change), len(own)) == (2, 3)
+    assert change == own[:2]  # the buttons of both rows are in the same columns
     assert out["proposed"] == ["Be brief", "Shout"]
     assert sorted(out["listed"]) == [
         "Answer briefly.",
