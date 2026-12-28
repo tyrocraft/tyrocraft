@@ -10,6 +10,9 @@ people decided there (their escalations) with the value the condition compared:
   the new limit goes a ``control`` of the conditional: the old condition, and the share of the
   cases between the two that still go to a person, at random.
 - **Restore** it, if people don't approve too many of these random checks.
+- **Tighten** it, only with :class:`ExtraChecks`: the engine then also sends
+  a few of the cases to a person that the limit asks nobody about, and if people stop approving
+  from some value on, that is the new limit. After a raised limit it may lie between the two.
 
 An approval with an answer (an edit, a note) counts as none, since the run would miss it. Decisions by timeout don't count at all,
 nor do those where the person wasn't shown the value: the human node's ``input_mapping`` has
@@ -25,9 +28,10 @@ import logging
 import re
 import sys
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from .dependency_graph import asks_person
 from .escalations import PATH, RESOLVED, EscalationStore
@@ -41,8 +45,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIMIT_CASES, DEFAULT_LIMIT_SHARE = 10, 0.90
 #: The share of the cases a new limit exempts that still goes to a person
 DEFAULT_CHECK_SHARE = 0.20
-#: The checks people must not have approved to suggest the old limit again
+#: The checks people must not have approved to suggest the old limit again, or a stricter one
 MIN_WRONG_CHECKS = 2
+#: Checks are rare: a stricter limit looks for them among this many times ``last`` decisions
+CHECKS_AMONG = 10
+#: How many extra checks a week there may be
+DEFAULT_EXTRA_CHECKS = 10
 _EPSILON = 1e-9
 #: ``path operator number``, as the engine reads it
 _LIMIT = re.compile(r"^\s*(\S+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)\s*$")
@@ -54,6 +62,31 @@ _COMPARE: Dict[str, Callable[[Decimal, Decimal], bool]] = {
 }
 
 Record = Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ExtraChecks:
+    """Random checks of the cases that a limit asks nobody about, to learn whether it should
+    be stricter: a ``share`` of them (a fraction) goes to a person, in all workflows of the
+    store together at most ``per_week`` in seven days."""
+
+    share: float
+    per_week: int = DEFAULT_EXTRA_CHECKS
+
+    def __post_init__(self) -> None:
+        share, per_week = self.share, self.per_week
+        if type(share) not in (int, float) or not 0 < share <= 1:
+            raise ValueError(f"extra_check_share must be a fraction (0 to 1), got {share!r}")
+        if type(per_week) is not int or per_week < 1:
+            raise ValueError(f"extra_checks_per_week must be a number from 1, got {per_week!r}")
+
+    @classmethod
+    def of(cls, options: Any) -> "Optional[ExtraChecks]":
+        """Those of the engine's ``recommendations`` options, None if they are off."""
+        share = options.get("extra_check_share") if isinstance(options, Mapping) else None
+        if not share:
+            return None
+        return cls(share, options.get("extra_checks_per_week", DEFAULT_EXTRA_CHECKS))
 
 
 class _Limit(NamedTuple):
@@ -106,6 +139,8 @@ def limit_findings(
     min_cases: int = DEFAULT_LIMIT_CASES,
     equal_share: float = DEFAULT_LIMIT_SHARE,
     check_share: float = DEFAULT_CHECK_SHARE,
+    stricter: bool = False,
+    without: Collection[str] = (),
 ) -> List[Record]:
     """What to change in the workflow's limits, from the last ``last`` decisions (None: all)
     at each human node that a limit asks, asked ``since`` a time: recommendations but for
@@ -115,6 +150,8 @@ def limit_findings(
         min_cases: How many decisions a new limit needs
         equal_share: The share of them, and of any ``min_cases`` in a row, that people approved
         check_share: The share of the cases a new limit exempts that still goes to a person
+        stricter: Whether to suggest limits that ask people more often, too
+        without: IDs of dismissed recommendations of stricter limits, for the next best one
     """
     nodes = {node["node_id"]: node for node in definition.get("nodes", [])}
     found = []
@@ -130,6 +167,8 @@ def limit_findings(
                 max(1, min_cases),
                 equal_share,
                 check_share,
+                stricter,
+                without,
             )
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(f"Node {node_id}: looking for a decision limit failed", exc_info=True)
@@ -149,6 +188,8 @@ def _finding(
     min_cases: int,
     equal_share: float,
     check_share: float,
+    stricter: bool,
+    without: Collection[str],
 ) -> Optional[Record]:
     """What to change in one conditional's limit."""
     asked = _asked(node, nodes)
@@ -162,7 +203,20 @@ def _finding(
         or (earlier.limit > limit.limit) is limit.above
     ):
         earlier = None  # it asks nobody whom the present limit doesn't
-    cases = _cases(store, workflow_id, node["node_id"], person, limit.path, last, since)
+    place = (store, workflow_id, node["node_id"], person, limit.path)
+    if stricter:
+        many = None if last is None else last * CHECKS_AMONG
+        inside = [c for c in _cases(*place, many, since) if not limit.asks(c.value)]
+        # Those between the two limits first: the many below don't outweigh them
+        for some in ([c for c in inside if earlier and earlier.asks(c.value)], inside):
+            tighter = _stricter_limit(limit, some, min_cases, equal_share)
+            if tighter and f"limit:{node['node_id']}:{_tighter_key(limit)}" not in without:
+                needs = (
+                    f"{min_cases} random checks, {MIN_WRONG_CHECKS} of them and more than "
+                    f"{percent(1 - equal_share)} not approved"
+                )
+                return _tightened(node["node_id"], person, limit, *tighter, needs)
+    cases = _cases(*place, last, since)
     if earlier:
         checks = [c for c in cases if earlier.asks(c.value) and not limit.asks(c.value)]
         if wrong := _wrong_checks(checks, equal_share):
@@ -207,6 +261,19 @@ def _asked(node: Record, nodes: Dict[str, Record]) -> Optional[Tuple[_Limit, Rec
     return limit, person
 
 
+def extra_check_at(node: Record, nodes: Dict[str, Record]) -> Optional[str]:
+    """The human node that can be asked about the cases for which a conditional's limit asks
+    nobody (:class:`ExtraChecks`); None if there is none, or its answers would teach nothing."""
+    asked = _asked(node, nodes)
+    if asked is None:
+        return None
+    limit, person = asked
+    other = node["conditional_config"].get("if_false" if limit.asks_if else "if_true")
+    if shown_as(person, limit.path) is None or asks_person(other, nodes):
+        return None
+    return str(person["node_id"])
+
+
 def takes_part(person: Record) -> bool:
     """Whether recommendations may learn from what people decide at a human node."""
     settings = person.get("human_config") or {}
@@ -215,7 +282,11 @@ def takes_part(person: Record) -> bool:
 
 
 def decisions_at(
-    store: NoSQLEngine, workflow_id: Optional[str], person: Record, last: Optional[int], since: str
+    store: NoSQLEngine,
+    workflow_id: Optional[str],
+    person: Record,
+    last: Optional[int],
+    since: str,
 ) -> List[Record]:
     """The escalations of the last decisions that people made at a human node, newest first."""
     query: Record = {
@@ -364,6 +435,98 @@ def _new_limit(
     return None
 
 
+def _stricter_limit(
+    limit: _Limit, cases: List[_Case], min_cases: int, equal_share: float
+) -> Optional[Tuple[_Limit, List[_Case]]]:
+    """The limit from which on people stop approving, by ``cases`` (newest first) that the
+    present one asks nobody about, and the random checks it rests on; None without a clear one.
+
+    All the checks together must show a place where people stop (:func:`_divided`): the newest
+    alone would do so by chance too often. To find where it is now, it takes the newest ``min_cases`` checks and all that people decided since, then twice as
+    many as long as they only narrow down the place found (:func:`_divided`). So old checks
+    don't outweigh newer decisions, nor the approvals for which a limit was raised newer checks.
+    """
+    ends = [i for i, case in enumerate(cases, 1) if case.record.get("control")]
+    checks = [case for case in cases if case.record.get("control")]
+    if not _divided(limit, checks, min_cases, equal_share):
+        return None
+    found, seen, count = None, 0, min_cases
+    while seen < len(ends) >= min_cases:
+        seen = min(count, len(ends))
+        newest = cases[: ends[seen - 1]]
+        place = _divided(limit, newest, min_cases, equal_share)
+        if found and not (place and min(found[0]) <= min(place) <= max(place) <= max(found[0])):
+            break
+        if place:
+            found = (place, newest)
+        count *= 2
+    if found is None:
+        return None
+    (within, beyond), newest = found
+    return _between(limit, within, beyond), [c for c in newest if c.record.get("control")]
+
+
+def _divided(
+    limit: _Limit, cases: List[_Case], min_cases: int, equal_share: float
+) -> Optional[Tuple[Decimal, Decimal]]:
+    """The last value that people approve and the first that they don't:
+
+    - Too many of the random checks weren't approved (:func:`too_many_wrong`).
+    - Of all places to divide the cases, it leaves the fewest approvals beyond it plus others
+      within.
+    - Beyond it, most aren't approved, also of the newest ``min_cases``, and at least
+      :data:`MIN_WRONG_CHECKS` checks.
+    - Within it are half of ``min_cases``, ``equal_share`` of them approved: so mixed decisions
+      don't pass for a limit.
+    """
+    if not _wrong_checks(cases, equal_share):
+        return None
+    # From the cases furthest within the limit to those next to it
+    ordered = sorted(cases, key=lambda case: case.value, reverse=not limit.above)
+    approvals = [0, *accumulate(case.approved for case in ordered)]
+    best: Optional[Tuple[int, int]] = None
+    for end in range(1, len(ordered)):  # the first ``end`` cases stay within the new limit
+        if ordered[end - 1].value == ordered[end].value:
+            continue
+        misplaced = (end - approvals[end]) + (approvals[-1] - approvals[end])
+        if best is None or misplaced <= best[0]:  # of equal ones, that with fewer questions
+            best = (misplaced, end)
+    if best is None:
+        return None
+    end = best[1]
+    within, first = ordered[end - 1].value, ordered[end].value
+    beyond = [c for c in cases if (c.value >= first if limit.above else c.value <= first)]
+    if (
+        sum(not c.approved for c in beyond if c.record.get("control")) < MIN_WRONG_CHECKS
+        or not _mostly_wrong(beyond)
+        or not _mostly_wrong(beyond[:min_cases])
+        or 2 * end < min_cases
+        or approvals[end] < equal_share * end - _EPSILON
+    ):
+        return None
+    return within, first
+
+
+def _mostly_wrong(cases: List[_Case]) -> bool:
+    return 2 * sum(not case.approved for case in cases) > len(cases)
+
+
+def _between(limit: _Limit, within: Decimal, beyond: Decimal) -> _Limit:
+    """A round limit that asks about ``beyond`` but not ``within``; of equally round ones, the
+    nearest to ``within``. Without one, one of the two values."""
+    digits = max(within.adjusted(), beyond.adjusted())
+    finest = min(int(value.as_tuple().exponent) for value in (within, beyond))
+    towards_beyond = ROUND_CEILING if beyond > within else ROUND_FLOOR
+    for exponent in range(digits, finest, -1):
+        step = Decimal(1).scaleb(exponent)
+        new = limit.moved((within / step).to_integral_value(towards_beyond) * step)
+        if new.asks(beyond) and not new.asks(within):
+            return new
+    return next(
+        new for new in map(limit.moved, (within, beyond)) if new.asks(beyond) > new.asks(within)
+    )
+
+
 def _wrong_checks(cases: List[_Case], equal_share: float) -> List[_Case]:
     """The random checks among the cases that people didn't approve, if too many."""
     checks = [case for case in cases if case.record.get("control")]
@@ -404,16 +567,14 @@ def _moved(
         f"limit nobody is asked about such cases, but for {percent(control['share'])} of them, "
         "picked at random, to check the limit."
     )
-    names = re.compile(rf"(?<![\d.,]){re.escape(before)}(?![.,]?\d)")
-    if any(names.search(str(settings.get(key, ""))) for key in ("title", "message")):
-        detail += f" The question of {person['node_id']} names the limit {before}: change it too."
+    detail += _names_it(person, before)
     return {
         "kind": "limit",
         "node_id": node_id,
         "key": before,  # dismissed, it stays so until this limit changes or much speaks for it
         "title": f"{verb} the limit of {node_id} from {before} to {after}",
         "detail": detail,
-        "value": float(abs(new.limit - old.limit) / max(abs(new.limit), abs(old.limit))),
+        "value": _shift(old, new),
         "evidence": evidence,
         "action": {
             "label": f"{verb} it to {after}",
@@ -423,6 +584,54 @@ def _moved(
             ],
         },
     }
+
+
+def _names_it(person: Record, limit: str) -> str:
+    """What to say if the question a person gets has the old limit in it."""
+    names = re.compile(rf"(?<![\d.,]){re.escape(limit)}(?![.,]?\d)")
+    settings = person["human_config"]
+    if any(names.search(str(settings.get(key, ""))) for key in ("title", "message")):
+        return f" The question of {person['node_id']} names the limit {limit}: change it too."
+    return ""
+
+
+def _tightened(
+    node_id: str, person: Record, old: _Limit, new: _Limit, checks: List[_Case], needs: str
+) -> Record:
+    verb = "Lower" if old.above else "Raise"
+    before, after = _text(old.limit), _text(new.limit)
+    evidence = _evidence(person, old, new, checks, needs)
+    beyond = [case for case in checks if new.asks(case.value)]
+    wrong = sum(not case.approved for case in beyond)
+    return {
+        "kind": "limit",
+        "node_id": node_id,
+        "key": _tighter_key(old),
+        "title": f"{verb} the limit of {node_id} from {before} to {after}",
+        "detail": (
+            f"{counted(evidence)} that nobody would have been asked about were picked at random "
+            f"to check the limit. At {person['node_id']}, people didn't simply approve {wrong} of "
+            f"the {len(beyond)} beyond {after}, and "
+            f"{len(checks) - evidence['approved'] - wrong} of the other "
+            f"{len(checks) - len(beyond)}. With the new limit, a person decides about every "
+            f"such case beyond {after}." + _names_it(person, before)
+        ),
+        "value": _shift(old, new),
+        "evidence": evidence,
+        "action": {
+            "label": f"{verb} it to {after}",
+            "changes": [_change(node_id, "condition", new.condition)],
+        },
+    }
+
+
+def _tighter_key(limit: _Limit) -> str:
+    return f"stricter:{_text(limit.limit)}"
+
+
+def _shift(old: _Limit, new: _Limit) -> float:
+    """How far the limit moves, as a share of it."""
+    return float(abs(new.limit - old.limit) / max(abs(new.limit), abs(old.limit)))
 
 
 def _restored(
@@ -509,10 +718,12 @@ def _text(number: Decimal) -> str:
 
 
 __all__ = [
+    "ExtraChecks",
     "approved",
     "counted",
     "decided_by",
     "decisions_at",
+    "extra_check_at",
     "limit_findings",
     "links",
     "people_and_period",

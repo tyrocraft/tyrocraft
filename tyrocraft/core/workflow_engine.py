@@ -36,6 +36,7 @@ from .builder_workflows import (
 )
 from .building import WorkflowBuilding
 from .checkpoints import CheckpointStore
+from .decision_limits import ExtraChecks
 from .dependency_graph import (
     execution_plan,
 )
@@ -273,7 +274,9 @@ class WorkflowEngine:
                 refresh the workflow's recommendations Inbox item after each run
                 but dry runs (see ``tyrocraft.core.recommendations``); a
                 mapping, even an empty one, does too and gives the options
-                (``last``, ``delta``, ``min_executions``, ``error_share``)
+                (``last``, ``delta``, ``min_executions``, ``error_share``, ...);
+                with ``extra_check_share``, runs ask people about a few more cases
+                (see ``tyrocraft.core.decision_limits.ExtraChecks``)
             checkpoints: Save a checkpoint after each finished top-level node and
                 group or loop body member; a run executed again under its run ID
                 (re-claimed by a worker) restores them and skips those nodes (see
@@ -340,6 +343,7 @@ class WorkflowEngine:
             status_logger = WorkflowStatusLogger(store=escalations.store)
         self._escalations = escalations
         self._recommendations = recommendations
+        self._extra_checks = ExtraChecks.of(recommendations)
         self._checkpoints = checkpoints
         self._status_logger = status_logger
         self._memory = memory

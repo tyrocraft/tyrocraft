@@ -60,7 +60,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
-| `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve the random checks of a new limit, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
+| `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve random checks of the others, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
 | `category` | People nearly always approve a category of cases that a switch sends them, or don't approve the random checks since that changed, see [below](#categories) | Send it to another route, ask about it again, or add it to the cases | the switch's `cases` and `control` set; with several routes, a person chooses one |
 | `tool` | The calls of a tool node often fail with the same kind of error, such as a timeout, see [below](#unreliable-tools) | Decide what happens then, or allow more time | the node's `error_handling` or `timeout` set; if there are several ways, a person chooses one |
 | `reason` | People often reject at a human node for the same reason, or often reject without a list of reasons, see [below](#reasons-for-rejection) | Check it before a person is asked, always ask again, or offer a list | an entry of the human node's `auto_reject` added or removed; for a list, the `response_schema` of the action set |
@@ -91,6 +91,8 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | People's decisions | `limit`, `category` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit, or on the category |
 | | `limit`, `category`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
 | | `limit`, `category`, `reason` | `check_share` | `recommendation_check_share` | 20% | Share of the cases that nobody needs to decide any more which still goes to a person: not a threshold, but what the suggested change sets |
+| | `limit` | `extra_check_share` | `recommendation_extra_check_share` | 0 | Share of the cases that a limit asks nobody about which goes to a person all the same; without it, no [stricter limits](#stricter-limits) are suggested |
+| | `limit` | `extra_checks_per_week` | `recommendation_extra_checks_per_week` | 10 | The most of these extra questions in seven days, in all workflows of the store together |
 | | `reason` | `reason_cases` | `recommendation_reason_cases` | 10 | Rejections for the same reason; for a list of reasons, all rejections |
 | | `reason` | `reason_share` | `recommendation_reason_share` | 20% | Share of all decisions at the node that these must be |
 
@@ -152,6 +154,19 @@ It counts decisions, so it needs no model, and like `speed` it needs the `defini
 - **Random checks.** With the new limit, the suggestion sets the conditional's [`control`](../../tyrocraft/docs/workflow_definition_schema.md#conditional-node): the old condition and `check_share`. That share of the cases between the two limits still goes to a person, marked as a check (`control` of the escalation). If at least 2 checks, and more than `limit_share` allows, aren't approved, the rule suggests to set the limit back, and suggests none again that exempts too many of these checks while they are among the last decisions.
 - **Asked again.** If a person answered a check and a group around it is retried, the same person is asked again, instead of a new draw. A run that someone resumes is a new one: it keeps the answer, but a retry in it draws again.
 - **Not past a check.** A human node that [rejects cases itself](human-in-the-loop.md#rejecting-without-asking) gets no new limit: beyond it, these cases would pass. Nor does one whose condition sends the other cases to a person too.
+
+#### Stricter limits
+
+Nobody is asked about the cases that a limit lets pass, so nobody notices if people wouldn't approve them. With `extra_check_share`, off by default, runs send a few of them to the human node all the same, picked at random:
+
+> 15 cases (decided by 3 people from 2026-10-01 to 2026-12-20, UTC) that nobody would have been asked about were picked at random to check the limit. At approve, people didn't simply approve 4 of the 4 beyond 70, and 0 of the other 11. With the new limit, a person decides about every such case beyond 70.
+
+- **What changes for people.** They get questions that they didn't get before, marked as random checks. The run waits for the answer, and a rejection stops it, as for any other question. If the human node has a timeout, its `on_timeout` action applies, so one that rejects stops a run that would have passed. There are none in a dry run.
+- **How many.** `extra_checks_per_week` is the most in seven days, in all workflows of the store together; when it is reached, cases pass as before. Only a case that was asked before, and is asked again since a group around it is retried, goes beyond it. A case whose input lacks a field that the human node shows passes as before. The Studio's settings and `tyrocraft extra-checks` estimate how many cases there are to pick from, by the last 30 days (the last 7 at least). If a changed limit has random checks already, the estimate is too high.
+- **Which limits.** Those of the [conditions above](#decision-limits) whose human node takes part. `suggest_changes: false` leaves a node out here too. The cases between an old and a new limit keep the share of their `control`.
+- **Enough evidence.** At least `limit_cases` random checks, at least 2 of them and more than `limit_share` allows not approved, and a value from which on people stop approving: beyond it, most checks aren't approved, and within it `limit_share` are, of at least half of `limit_cases`. The suggestion is a round value between the last approved and the first other case, if there is one. It looks for the checks among the last 2,000 decisions at the human node (10 times `last`), and other decisions there on the same values count too: if people mostly approved the newest of them, old checks don't speak for a stricter limit any more. The value is where people stop now, by the newest checks and what was decided since; older decisions only make it more precise. After people changed their mind, enough new checks have to outweigh the older ones first: about as many as there were, so a few chance rejections don't pass for a change.
+- **Between two limits.** If people approve only up to 130 after a limit was raised from 100 to 150, the suggestion is 130. Without a clear value, or without `extra_check_share`, it is the old limit.
+- **One at a time.** While a stricter limit is suggested, no looser one is, unless someone dismisses it.
 
 ### Categories
 

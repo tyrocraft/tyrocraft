@@ -95,6 +95,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft tools` |  | all | List the tools that workflows can call |
 | `tyrocraft mcp-servers` |  | all | List the MCP servers, and whether they can be reached |
 | `tyrocraft builder-workflows` |  | all | List the workflows that the workflow builder may use as steps |
+| `tyrocraft extra-checks` |  | all | Estimate how many cases extra checks of the limits would pick from |
 | `tyrocraft browse` | `[path]` `--files` | all | List the folders and files at a path of the project |
 | `tyrocraft analytics` | `[workflow_id]` `--node NODE` `--last LAST` | all | Show how workflows do as JSON: all, one, or one step of it. Exit code 1 if one got worse or has recommendations, e.g. for a scheduled check |
 <!-- END GENERATED: cli-commands -->

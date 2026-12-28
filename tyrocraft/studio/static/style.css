@@ -693,6 +693,7 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
 .setting-copy { display: block; margin-top: var(--space-3); }
 .setting-error:not(:empty) { display: block; margin: calc(-1 * var(--space-3)) 0 var(--space-3) calc(var(--w-s) + var(--space-5)); font-size: var(--text-xs); }
 .setting.check { display: flex; gap: var(--space-3); }
+.setting-estimate { margin: calc(-1 * var(--space-2)) 0 var(--space-3) calc(var(--w-s) + var(--space-5)); font-size: var(--text-xs); }
 .mcp-servers, .workflow-switches { display: grid; gap: var(--space-4); min-width: 0; }
 .mcp-server p, .workflow-switch p { margin: var(--space-1) 0; overflow-wrap: anywhere; }
 .workflow-switch code { overflow-wrap: anywhere; }
@@ -706,7 +707,7 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
 @media (max-width: 640px) {
   .setting, .settings-facts { grid-template-columns: 1fr; }
   .setting-hint { grid-column: 1; }
-  .setting-error:not(:empty) { margin-left: 0; }
+  .setting-error:not(:empty), .setting-estimate { margin-left: 0; }
 }
 .path-input { display: flex; gap: var(--space-3); align-items: flex-start; }
 .path-input > :first-child, .path-input > select + input { flex: 1; min-width: 0; }

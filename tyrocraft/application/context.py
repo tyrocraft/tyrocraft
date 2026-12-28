@@ -396,12 +396,15 @@ class AppContext:
         settings = self.settings
         if settings.recommendation_limit_cases is not None:
             options["limit_cases"] = settings.recommendation_limit_cases
+        if settings.recommendation_extra_checks_per_week is not None:
+            options["extra_checks_per_week"] = settings.recommendation_extra_checks_per_week
         if settings.recommendation_reason_cases is not None:
             options["reason_cases"] = settings.recommendation_reason_cases
         for option, percent in (
             ("error_share", settings.recommendation_error_share),
             ("limit_share", settings.recommendation_limit_share),
             ("check_share", settings.recommendation_check_share),
+            ("extra_check_share", settings.recommendation_extra_check_share),
             ("reason_share", settings.recommendation_reason_share),
         ):
             if percent is not None:

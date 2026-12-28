@@ -25,7 +25,8 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   the nodes' median durations (:func:`~tyrocraft.core.analytics.node_durations`).
 - ``limit`` (only with the ``definition``): a condition asks a person beyond a limit, and
   people nearly always approve up to another one: move it there. Or they don't approve too
-  many of the random checks since then: move it back
+  many of the random checks since then: move it back. With ``extra_check_share``, also a
+  stricter limit
   (:mod:`~tyrocraft.core.decision_limits`).
 - ``category`` (only with the ``definition``): the same for a switch that sends a category
   to a person (:mod:`~tyrocraft.core.decision_categories`).
@@ -84,6 +85,7 @@ from .assets import content_hash
 from .decision_categories import category_findings
 from .decision_limits import (
     DEFAULT_CHECK_SHARE,
+    DEFAULT_EXTRA_CHECKS,
     DEFAULT_LIMIT_CASES,
     DEFAULT_LIMIT_SHARE,
     limit_findings,
@@ -768,6 +770,9 @@ def recommendations(
     check_share: float = DEFAULT_CHECK_SHARE,
     reason_cases: int = DEFAULT_REASON_CASES,
     reason_share: float = DEFAULT_REASON_SHARE,
+    extra_check_share: float = 0,
+    extra_checks_per_week: int = DEFAULT_EXTRA_CHECKS,
+    without: Collection[str] = (),
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
@@ -776,7 +781,11 @@ def recommendations(
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
     ``check_share`` of the cases it exempts to a person. A reason for rejection needs
-    ``reason_cases`` of them, and ``reason_share`` of all."""
+    ``reason_cases`` of them, and ``reason_share`` of all. With an
+    ``extra_check_share`` stricter limits are suggested too: the engine sends that share of the
+    cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
+    A stricter limit takes the place of other suggestions for the limit, unless its ID is in
+    ``without``."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -810,7 +819,7 @@ def recommendations(
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
         definition = {**definition, "workflow_id": workflow_id}
         limits = (last, since, limit_cases, limit_share, check_share)
-        moved = limit_findings(status.store, definition, *limits)
+        moved = limit_findings(status.store, definition, *limits, extra_check_share > 0, without)
         spared = category_findings(status.store, definition, *limits)
         reasons = reason_findings(
             status.store,
@@ -906,7 +915,16 @@ def without_dismissed(
             return all(r["id"] != recommendation["id"] for r in since)
         return bool(abs(recommendation["value"] - dismissal["value"]) < delta - _EPSILON)
 
-    return [r for r in found if not hidden(r)]
+    shown = [r for r in found if not hidden(r)]
+    dismissed_ids = {i for i, dismissal in dismissed.items() if not dismissal.get("accepted")}
+    stood_in = {r["id"] for r in found if r["id"].split(":")[-2:-1] == ["stricter"]}
+    if (without := (stood_in & dismissed_ids) - {r["id"] for r in shown}) and not options.get(
+        "without"
+    ):  # what it stood in for may be shown now
+        options["without"] = without
+        found = recommendations(status, workflow_id, **options)
+        return without_dismissed(status, workflow_id, found, dismissed, **options)
+    return shown
 
 
 def recommendation_item(

@@ -8,7 +8,7 @@ from .data_router import DataRouter
 from .dependency_graph import DependencyGraph, get_child_node_ids
 from .escalations import EscalationStore
 from .node_executor import NodeExecutionResult, NodeExecutor
-from .nodes.base import _finished_members
+from .nodes.base import Decide, _awaited, _finished_members
 from .resume import Resumption
 from .status_logger import report_status_async
 
@@ -88,12 +88,12 @@ class RunCheckpoints:
         """The restored result and outputs of the node at ``path``, once."""
         return self._restored.pop(path, None)
 
-    async def choose(self, path: str, decide: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    async def choose(self, path: str, decide: Decide) -> Dict[str, Any]:
         """The decision of the conditional or switch at ``path``: the kept one, once, else
         that of ``decide``, which is kept (#306)."""
         decision = self._choices.pop(path, None)
         if decision is None:
-            decision = decide()
+            decision = await _awaited(decide())
             if decision["branch"] and self._store is not None:
                 await report_status_async(self._store.save_choice, self._run_id, path, decision)
         return decision

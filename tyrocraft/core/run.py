@@ -34,7 +34,7 @@ from .functions import FunctionError
 from .llm_client import request_scope
 from .mcp_tools import MCPToolManager
 from .node_executor import NodeExecutionResult, NodeExecutor, call_hook, timeout_to_seconds
-from .nodes.base import _STOP_ERRORS, _finished_members, asked_as_check
+from .nodes.base import _STOP_ERRORS, Decide, _finished_members, asked_as_check
 from .run_checkpoints import RunCheckpoints
 from .schema_resolver import SchemaResolver
 from .status_logger import (
@@ -508,6 +508,7 @@ class Run:
             unattended_tools=engine._unattended_tools,
             definition=workflow_definition,
             resumed_runs=self._checkpoints.resumed_runs,
+            extra_checks=engine._extra_checks,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -737,7 +738,7 @@ class Run:
         return await self._checkpointed(node_id, self._execute_member)
 
     async def _run_branch(
-        self, decide: Callable[[], Dict[str, Any]]
+        self, decide: Decide
     ) -> Tuple[Dict[str, Any], Optional[NodeExecutionResult]]:
         """Choose the branch of the conditional or switch now running (``decide``)
         and run it, checkpointed under the container's path plus its node ID.

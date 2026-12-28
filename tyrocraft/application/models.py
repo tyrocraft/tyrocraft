@@ -1406,6 +1406,24 @@ class BuilderWorkflowList(Model):
     workflows: List[BuilderWorkflow]
 
 
+class ExtraCheckStep(Model):
+    """A step whose limit extra checks would check."""
+
+    workflow_id: str
+    workflow_name: Optional[str] = None
+    node_id: str
+    cases_per_week: float = Field(description="Cases that its limit asked nobody about")
+
+
+class ExtraCheckEstimate(Model):
+    """``GET /api/extra-checks``: how many cases extra checks would pick from. A share of 5%
+    asks a person about 5% of them, up to the most a week."""
+
+    days: int = Field(description="The days that the numbers are from, 30 at most")
+    cases_per_week: float = Field(description="Of all steps together")
+    steps: List[ExtraCheckStep] = Field(description="Those that had any, with the most cases first")
+
+
 class Browse(Model):
     """``GET /api/browse``: a folder's subfolders (and files)."""
 

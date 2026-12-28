@@ -414,6 +414,9 @@ def test_analytics_settings_are_positive_integers() -> None:
         ("recommendation_limit_cases", 0),
         ("recommendation_limit_share", 101),  # percent
         ("recommendation_check_share", 101),  # percent
+        ("recommendation_extra_check_share", 101),  # percent
+        ("recommendation_extra_check_share", -1),
+        ("recommendation_extra_checks_per_week", 0),
         ("recommendation_reason_cases", 0),
         ("recommendation_reason_share", 101),  # percent
         ("recommendation_error_share", 101),  # percent

@@ -6,18 +6,24 @@ first, applies its analytics settings (``analytics_options()``,
 :mod:`~tyrocraft.application.errors`.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Set
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ..core import analytics as core
 from ..core import decisions as log
 from ..core import recommendations as recs
-from ..core.status_logger import WorkflowStatusLogger
+from ..core.decision_limits import extra_check_at
+from ..core.escalations import PATH, EscalationStore
+from ..core.status_logger import DRY_RUN_TAG, WorkflowStatusLogger
 from .context import AppContext
 from .errors import Conflict, Invalid, NotFound
 from .models import (
     AcceptanceRate,
     AnalyticsOverview,
     DecisionList,
+    ExtraCheckEstimate,
+    ExtraCheckStep,
     ListedDecision,
     NodeAnalysis,
     OverviewRow,
@@ -32,6 +38,9 @@ from .models import (
 )
 from .prompt_uses import PromptUses
 from .workflows import by_id_and_version
+
+#: The days that the estimate of extra checks looks back
+ESTIMATE_DAYS = 30
 
 
 def kpis(
@@ -115,7 +124,7 @@ def workflow_recommendations(
         workflow_id=workflow_id,
         last=last,
         recommendations=listed,
-        dismissed=len(found) - len(shown),
+        dismissed=len({r["id"] for r in found} - {r["id"] for r in shown}),
         item=recs.without_held_back(item, held.get(workflow_id, ())) if item else None,
     )
 
@@ -143,6 +152,80 @@ def _inbox_items(ctx: AppContext, logger: WorkflowStatusLogger) -> List[Recommen
         recs.without_held_back(item, held.get(item.workflow_id, ()))
         for item in recs.recommendation_items(logger)
     ]
+
+
+def extra_checks(ctx: AppContext) -> ExtraCheckEstimate:
+    """How many cases of the last 30 days the limits of the project's workflows asked nobody
+    about, by step: what the setting ``recommendation_extra_check_share`` picks from. Too
+    many rather than too few: those that the random checks of a changed limit cover count too."""
+    now = datetime.now(UTC)
+    since = (now - timedelta(days=ESTIMATE_DAYS)).isoformat()
+    found: Dict[Tuple[str, str], Tuple[Optional[str], int]] = {}
+    with ctx.status() as logger:
+        recent = {"started_at": {"$gte": since}}
+        runs = logger.store.find(logger.runs_collection, recent)
+        dry = [run["run_id"] for run in runs if DRY_RUN_TAG in run.get("tags", ())]
+        for file, entry in ctx.workflow_files().items():
+            if entry["error"] is not None:
+                continue
+            definition = entry["definition"]
+            try:
+                nodes = {node["node_id"]: node for node in definition["nodes"]}
+                people = {n: extra_check_at(node, nodes) for n, node in nodes.items()}
+            except Exception:  # a definition that no run would accept
+                logging.getLogger(__name__).warning("%s can't be read", file, exc_info=True)
+                continue
+            for node_id, person in people.items():
+                key = (definition["workflow_id"], node_id)
+                if person is not None and key not in found:  # else of another version
+                    cases = _unasked(logger, *key, person, since, dry)
+                    name = definition.get("workflow_name")
+                    found[key] = (name if isinstance(name, str) else None, cases)
+    first = min((run["started_at"] for run in runs), default=since)
+    days = min(ESTIMATE_DAYS, max(7, (now - datetime.fromisoformat(first)).days + 1))
+    steps = [
+        ExtraCheckStep(
+            workflow_id=workflow_id,
+            workflow_name=name,
+            node_id=node_id,
+            cases_per_week=round(cases * 7 / days, 1),
+        )
+        for (workflow_id, node_id), (name, cases) in found.items()
+        if cases
+    ]
+    return ExtraCheckEstimate(
+        days=days,
+        cases_per_week=round(sum(cases for _, cases in found.values()) * 7 / days, 1),
+        steps=sorted(steps, key=lambda step: (-step.cases_per_week, step.workflow_id)),
+    )
+
+
+def _unasked(
+    logger: WorkflowStatusLogger,
+    workflow_id: str,
+    node_id: str,
+    person: str,
+    since: str,
+    dry: List[str],
+) -> int:
+    """How often a conditional ran without asking the ``person``, but for random checks."""
+    store, escalations = logger.store, EscalationStore(logger.store).escalations_collection
+    ran = {"workflow_id": workflow_id, "node_id": node_id, "started_at": {"$gte": since}}
+    cases = store.count(logger.nodes_collection, ran)
+    if cases and dry:
+        cases -= store.count(logger.nodes_collection, {**ran, "run_id": {"$in": dry}})
+    asked = store.find(
+        escalations,
+        {
+            "workflow_id": workflow_id,
+            "node_id": person,
+            "kind": "human_task",
+            "created_at": {"$gte": since},
+        },
+    )
+    here = [node_id, person]
+    cases -= sum(not e.get("control") and str(e.get(PATH)).split("/")[-2:] == here for e in asked)
+    return max(0, cases)
 
 
 def responder_name(responder: Any) -> str:

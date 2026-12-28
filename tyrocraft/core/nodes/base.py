@@ -21,6 +21,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Union,
     cast,
 )
 
@@ -28,6 +29,7 @@ from ...dry_run import DryRunClient
 from ..agent_component import ChatCompletionsClient
 from ..agent_memory import NodeMemory
 from ..data_router import DataRouter
+from ..decision_limits import ExtraChecks
 from ..escalations import ACTIVE, EscalationStore
 from ..functions import NodeFunction
 from ..limits import RunLimits
@@ -119,6 +121,8 @@ def checkpoint_path(node_id: str) -> str:
 
 
 HookFunction = Callable[[Dict[str, Any]], Any]
+#: Chooses a branch: the decision, or what gives it when awaited
+Decide = Callable[[], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]
 
 
 async def _awaited(result: Any) -> Any:
@@ -198,7 +202,7 @@ class NodeExecutionResult:
 
 #: Chooses and runs a conditional's or switch's branch (``NodeExecutor.set_branch_runner``)
 BranchRunner = Callable[
-    [Callable[[], Dict[str, Any]]],
+    [Decide],
     Awaitable[Tuple[Dict[str, Any], Optional[NodeExecutionResult]]],
 ]
 
@@ -241,6 +245,7 @@ class NodeBase:
         unattended_tools: Collection[str] = (),
         definition: Optional[Dict[str, Any]] = None,
         resumed_runs: Callable[[], List[str]] = list,
+        extra_checks: Optional[ExtraChecks] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -282,7 +287,10 @@ class NodeBase:
                 without approval
             definition: The workflow, for human nodes that approve calls of others
             resumed_runs: Lists the runs this one resumes, whose approvals still count
+            extra_checks: Random checks of the cases that a limit asks nobody about
         """
+        self._extra_checks = extra_checks
+        self._extra_asked: Set[str] = set()  # the cases that they sent to a person
         self._unattended_tools = frozenset(unattended_tools)
         self._definition = definition or {}
         self._resumed_runs = resumed_runs
