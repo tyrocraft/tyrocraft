@@ -508,6 +508,11 @@ class Run:
             unattended_tools=engine._unattended_tools,
             definition=workflow_definition,
             resumed_runs=self._checkpoints.resumed_runs,
+            extra_checks=(
+                engine._recommendations.get("extra_checks")
+                if isinstance(engine._recommendations, Mapping)
+                else None
+            ),
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

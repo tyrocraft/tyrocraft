@@ -561,13 +561,14 @@ class Runs:
         self.engine = engine or WorkflowEngine(
             status_logger=self.status, escalations=self.escalations, recommendations=True
         )
+        self.answer = "approve"
         self._done = threading.Event()
         self._person = threading.Thread(target=self._answer, daemon=True)
 
     def _answer(self) -> None:
         while not self._done.wait(0.002):
             for asked in self.escalations.query(status="open"):
-                self.escalations.resolve(asked.escalation_id, "approve", responder="ada")
+                self.escalations.resolve(asked.escalation_id, self.answer, responder="ada")
 
     def __enter__(self) -> "Runs":
         self._person.start()

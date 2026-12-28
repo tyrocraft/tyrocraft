@@ -173,6 +173,7 @@ class EscalationStore:
             ``"[redacted]"`` (as the status logger's payloads)
         poll_seconds: How often :meth:`wait` checks the store for changes made
             by other processes (changes made in this process wake it at once)
+        checks_collection: When the extra checks of the last seven days were reserved
     """
 
     def __init__(
@@ -183,11 +184,13 @@ class EscalationStore:
         runs_collection: str = "workflow_runs",
         redact_keys: Iterable[str] = DEFAULT_REDACT_KEYS,
         poll_seconds: float = 1.0,
+        checks_collection: str = "workflow_extra_checks",
     ):
         self.store = store
         self.escalations_collection = escalations_collection
         self.events_collection = events_collection
         self.runs_collection = runs_collection
+        self.checks_collection = checks_collection
         self.redact_keys = frozenset(key.lower() for key in redact_keys)
         self.poll_seconds = poll_seconds
 
@@ -606,6 +609,19 @@ class EscalationStore:
         the run was resumed, or in an earlier attempt of the nodes around it."""
         query = {"run_id": run_id, PATH: path, "kind": kind}
         return self.store.find_one(self.escalations_collection, query) is not None
+
+    def reserve_check(self, per_week: int) -> bool:
+        """Whether one more extra check (:class:`~.decision_limits.ExtraChecks`) may be asked:
+        fewer than ``per_week`` were reserved in the last seven days. Reserves it, so that
+        cases running at the same time don't exceed the number."""
+        now = _now()
+        with self.store.transaction():
+            outdated = {"at": {"$lt": (now - timedelta(days=7)).isoformat()}}
+            self.store.delete(self.checks_collection, outdated)
+            if self.store.count(self.checks_collection) >= per_week:
+                return False
+            self.store.insert(self.checks_collection, {"at": now.isoformat()})
+        return True
 
     def drop_resumable(self, run_id: str) -> int:
         """Cancel the active escalations still kept for a finished run (its resumed

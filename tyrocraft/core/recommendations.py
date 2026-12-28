@@ -25,7 +25,8 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   the nodes' median durations (:func:`~tyrocraft.core.analytics.node_durations`).
 - ``limit`` (only with the ``definition``): a condition asks a person beyond a limit, and
   people nearly always approve up to another one: move it there. Or they don't approve too
-  many of the random checks since then: move it back
+  many of the random checks since then: move it back. With ``extra_checks``, also a
+  stricter limit
   (:mod:`~tyrocraft.core.decision_limits`).
 - ``category`` (only with the ``definition``): the same for a switch that sends a category
   to a person (:mod:`~tyrocraft.core.decision_categories`).
@@ -86,6 +87,7 @@ from .decision_limits import (
     DEFAULT_CHECK_SHARE,
     DEFAULT_LIMIT_CASES,
     DEFAULT_LIMIT_SHARE,
+    ExtraChecks,
     limit_findings,
 )
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
@@ -768,6 +770,7 @@ def recommendations(
     check_share: float = DEFAULT_CHECK_SHARE,
     reason_cases: int = DEFAULT_REASON_CASES,
     reason_share: float = DEFAULT_REASON_SHARE,
+    extra_checks: Optional[ExtraChecks] = None,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
@@ -776,7 +779,8 @@ def recommendations(
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
     ``check_share`` of the cases it exempts to a person. A reason for rejection needs
-    ``reason_cases`` of them, and ``reason_share`` of all."""
+    ``reason_cases`` of them, and ``reason_share`` of all. ``extra_checks``, with which the
+    engine sends people a few cases more, also allows to suggest stricter limits."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -810,7 +814,7 @@ def recommendations(
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
         definition = {**definition, "workflow_id": workflow_id}
         limits = (last, since, limit_cases, limit_share, check_share)
-        moved = limit_findings(status.store, definition, *limits)
+        moved = limit_findings(status.store, definition, *limits, extra_checks is not None)
         spared = category_findings(status.store, definition, *limits)
         reasons = reason_findings(
             status.store,

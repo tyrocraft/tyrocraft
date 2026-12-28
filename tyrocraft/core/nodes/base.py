@@ -28,6 +28,7 @@ from ...dry_run import DryRunClient
 from ..agent_component import ChatCompletionsClient
 from ..agent_memory import NodeMemory
 from ..data_router import DataRouter
+from ..decision_limits import ExtraChecks
 from ..escalations import ACTIVE, EscalationStore
 from ..functions import NodeFunction
 from ..limits import RunLimits
@@ -241,6 +242,7 @@ class NodeBase:
         unattended_tools: Collection[str] = (),
         definition: Optional[Dict[str, Any]] = None,
         resumed_runs: Callable[[], List[str]] = list,
+        extra_checks: Optional[ExtraChecks] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -282,7 +284,9 @@ class NodeBase:
                 without approval
             definition: The workflow, for human nodes that approve calls of others
             resumed_runs: Lists the runs this one resumes, whose approvals still count
+            extra_checks: Random checks of the cases that a limit asks nobody about
         """
+        self._extra_checks = extra_checks
         self._unattended_tools = frozenset(unattended_tools)
         self._definition = definition or {}
         self._resumed_runs = resumed_runs
