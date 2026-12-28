@@ -139,10 +139,14 @@ class RunLogger(WorkflowStatusLogger):
         self.on_start: Callable[[str], None] = on_start or (lambda run_id: None)
 
     def workflow_started(
-        self, run_id: str, workflow_definition: Record, parent: Optional[Tuple[str, str]] = None
+        self,
+        run_id: str,
+        workflow_definition: Record,
+        parent: Optional[Tuple[str, str]] = None,
+        resumed_from: Optional[str] = None,
     ) -> None:
         try:
-            super().workflow_started(run_id, workflow_definition, parent)
+            super().workflow_started(run_id, workflow_definition, parent, resumed_from)
         finally:
             if parent is None:  # a workflow node's child run is not the run started
                 self.on_start(run_id)

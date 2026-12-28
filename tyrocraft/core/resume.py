@@ -11,7 +11,8 @@ whether the new run restores it:
   timeouts, retries, token limits or orchestration hints.
 - A loop that hadn't finished keeps its finished iterations, whatever changed in its
   body, and goes on with the others (iterations that ran side by side may leave gaps);
-  a different body or list of items starts it over.
+  a different body or list of items starts it over. An ``until_success`` loop that used
+  up its iterations has none left to keep.
 - A workflow node that hadn't finished resumes its child run by the same rules. A
   finished one runs again if its child workflow changed.
 - A node chosen to resume from (#358) runs again as if it had changed. In a loop

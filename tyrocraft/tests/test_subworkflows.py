@@ -478,7 +478,9 @@ def test_a_resumed_run_resumes_its_failed_child_run(
     assert not setup.run(parent).success
     # The node was retried: a second child run, which resumes the first
     assert calls == ["first", "second", "second"]
-    assert {child_run_id("parent", "call"), child_run_id("parent", "call", 2)} < set(setup.runs())
+    first, second = (child_run_id("parent", "call", attempt) for attempt in (1, 2))
+    assert "resumed_from" not in setup.runs()[first]
+    assert setup.runs()[second]["resumed_from"] == first
 
     checkpoints = CheckpointStore(setup.store)
     checkpoints.resume("parent", "again")
@@ -568,6 +570,65 @@ def test_a_workflow_node_in_an_until_success_loop_starts_over(
     assert not setup.run(_workflow("parent", loop, call)).success
     # Two attempts of the loop, each with two iterations: each has a retry of the node
     assert calls == ["first", "second", "second"] * 4
+
+    CheckpointStore(setup.store).resume("parent", "again")
+    calls.clear()
+    assert not setup.run(_workflow("parent", loop, call), run_id="again").success
+    assert calls == ["first", "second", "second"] * 4
+
+
+@pytest.mark.parametrize("status", [True, False])
+def test_a_retried_workflow_node_resumes_the_child_run_that_got_furthest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: bool
+) -> None:
+    """In the workflow it runs, a workflow node was retried itself, and got further."""
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, _, parent = _resumable_setup(tmp_path, [])
+    steps = [
+        _double(node_id=node_id, dependencies=after, function_config=STEP)
+        for node_id, after in {"first": [], "second": ["first"], "third": ["second"]}.items()
+    ]
+    for step in steps:
+        step["error_handling"] = {"strategy": "fail"}
+    setup.save(_workflow("child", *steps))
+    call = {**parent["nodes"][0], "input_mapping": {"x": {"from": "workflow_input.x"}}}
+    setup.save(_workflow("middle", call))
+    parent["nodes"][0] = {**call, **_call("middle.json"), "error_handling": call["error_handling"]}
+    if not status:
+        setup.engine._status_logger = None
+    calls: List[str] = []
+
+    def run(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if context.node_id != "first" and calls.count(context.node_id) == 1:
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    setup.engine.register_function("step", run)
+    result = setup.run(parent)
+    assert result.success, result.error
+    assert calls == ["first", "second", "second", "third", "third"]
+
+
+def test_a_retried_workflow_node_starts_another_workflow_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its file was replaced in the meantime."""
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, [])
+    file = setup.dir / "child.json"
+
+    def step(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if calls == ["first", "second"]:
+            file.write_text(json.dumps({**json.loads(file.read_text()), "workflow_id": "other"}))
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    setup.engine.register_function("step", step)
+    result = setup.run(parent)
+    assert result.success, result.error
+    assert calls == ["first", "second"] * 2
 
 
 def test_a_retry_after_a_lost_worker_resumes_the_child_run(

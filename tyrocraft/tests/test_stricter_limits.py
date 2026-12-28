@@ -527,6 +527,28 @@ class TestExtraChecks:
                 assert runs.asked(_workflow(), [120]) == [(120, False)]
             assert seen == ["ask"]
 
+    def test_a_retry_around_it_draws_no_more(self, monkeypatch: Any) -> None:
+        """If the person's node failed before it asked."""
+        create, calls, draws = EscalationStore.create, [], iter([True])
+
+        def flaky(self: Any, *args: Any, **more: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("the first time")
+            return create(self, *args, **more)
+
+        monkeypatch.setattr(EscalationStore, "create", flaky)
+        monkeypatch.setattr(
+            "tyrocraft.core.nodes.conditional.in_control_group", lambda *_: next(draws, False)
+        )
+        definition = _workflow()
+        definition["nodes"][0]["error_handling"] = {"strategy": "fail"}
+        group = {"node_id": "group", "node_type": "group", "name": "Group", "dependencies": []}
+        retried = {"error_handling": {"strategy": "retry", "max_retries": 1}}
+        definition["nodes"].append({**group, "group_nodes": ["check"], **retried})
+        with self._runs(ExtraChecks(0.5)) as runs:
+            assert runs.asked(definition, [50]) == [(50, True)] and len(calls) == 2
+
     def test_a_case_is_reserved_once(self) -> None:
         store = EscalationStore(TinyDBEngine(":memory:"))
         assert [store.reserve_check(2, case) for case in "aabbca"] == [True] * 4 + [False, True]

@@ -164,11 +164,13 @@ class Run:
         status = self._engine._status_logger
         capture = bool(status and status.capture_payloads)
         if status:
-            # Only a child run passes its parent (status loggers may predate it)
-            parent = {"parent": self._parent} if self._parent else {}
-            await report_status_async(
-                status.workflow_started, run_id, workflow_definition, **parent
-            )
+            # Only a child run passes these (status loggers may predate them)
+            child: Dict[str, Any] = {}
+            if self._parent:
+                child["parent"] = self._parent
+                if resumed := await report_status_async(self._checkpoints.resumed_runs):
+                    child["resumed_from"] = resumed[0]
+            await report_status_async(status.workflow_started, run_id, workflow_definition, **child)
             if status.record_assets:
                 await report_status_async(self._record_assets, status)
             if capture:

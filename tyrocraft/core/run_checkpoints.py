@@ -37,8 +37,8 @@ class RunCheckpoints:
         self._finished: Dict[str, Restored] = {}
         # Kept branch decisions of conditionals/switches by path (#306)
         self._choices: Dict[str, Dict[str, Any]] = {}
-        # The last child run of each workflow node by path
-        self._children: Dict[str, str] = {}
+        # The child runs of each workflow node by path
+        self._children: Dict[str, List[str]] = {}
         self._memory: Optional[CheckpointStore] = None  # see for_children
         self._resumes = False  # this run is executed again before it ended
 
@@ -136,11 +136,13 @@ class RunCheckpoints:
         """Forget what finished below the running node, an ``until_success`` loop that
         failed: if it runs again, all its nodes do, and its child runs start over."""
         path = path_key(current_path.get())
-        for kept in (self._finished, self._choices, self._children):
+        kept: Dict[str, Any]
+        for kept in (self._finished, self._choices):
             for key in [key for key in kept if key.startswith(f"{path}/")]:
-                child = kept.pop(key)
-                if kept is self._children:
-                    await report_status_async(self.for_children().clear, child)
+                del kept[key]
+        for key in [key for key in self._children if key.startswith(f"{path}/")]:
+            for child in self._children.pop(key):
+                await report_status_async(self.for_children().clear, child)
         if self._store is not None:
             await report_status_async(self._store.forget, self._run_id, path)
 
@@ -189,7 +191,7 @@ class RunCheckpoints:
         run that this one resumes."""
         if not (self._resumes or path in self._children):
             earlier = None  # of an execution of this run that ended: it starts over
-        self._children[path] = run_id
+        self._children.setdefault(path, []).append(run_id)
         await report_status_async(
             self._resume_child, resumption, run_id, path, definition, workflow_input, earlier
         )

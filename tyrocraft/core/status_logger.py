@@ -236,14 +236,18 @@ class WorkflowStatusLogger:
         run_id: str,
         workflow_definition: Dict[str, Any],
         parent: Optional[Tuple[str, str]] = None,
+        resumed_from: Optional[str] = None,
     ) -> None:
         """Record the start of a workflow run (a queued run's record is updated).
 
         ``parent``: the run and node ID of the workflow node that runs it, kept as
         ``parent_run_id`` and ``parent_node_id``; the run also gets the parent
-        run's tags (how it was started, e.g. ``dry-run``).
+        run's tags (how it was started, e.g. ``dry-run``). ``resumed_from``: the run it
+        resumes, if :meth:`workflow_queued` didn't record it (a child run).
         """
         record = self._run_record(run_id, workflow_definition)
+        if resumed_from is not None:
+            record["resumed_from"] = resumed_from
         if parent is not None:
             record["parent_run_id"], record["parent_node_id"] = parent
             inherited = self._run(parent[0]).get("tags") or []

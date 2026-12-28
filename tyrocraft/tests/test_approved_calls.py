@@ -231,6 +231,27 @@ def test_a_failed_call_uses_up_the_approval() -> None:
     assert office.kinds == ASKED_TWICE and office.booked == [492.46, 492.46]
 
 
+@pytest.mark.parametrize("execution", ["sequential", "parallel"])
+def test_a_failed_call_uses_up_the_approval_in_a_retried_group(execution: str) -> None:
+    """The group keeps the answer, but it was for one call."""
+    office = Office()
+    office.failures = 1
+    calls = {**book(dependencies=["approve"]), "output_mapping": {}}
+    group = {
+        "node_id": "group",
+        "node_type": "group",
+        "dependencies": [],
+        "group_nodes": ["approve", "book"],
+        "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+    }
+    if execution == "parallel":
+        group.update(dependencies=["approve"], group_nodes=["book"], group_execution=execution)
+    result = office.run(workflow(group, human(), calls))
+    assert result.success, result.error
+    assert [e.kind for e in office.asked] == ["human_task", "tool_approval"]
+    assert len(office.booked) == 2
+
+
 def test_hidden_arguments_count_and_are_compared() -> None:
     definition = workflow(human(), book())
     definition["nodes"][1]["input_mapping"]["token"] = {"value": "s3cret"}

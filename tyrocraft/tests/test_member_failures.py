@@ -203,6 +203,33 @@ def test_a_retried_until_success_loop_starts_over(around: bool) -> None:
     assert run.calls == ["before"] * around + ["first", "bad"] * 2 + ["first"]
 
 
+def test_a_retried_until_success_loop_decides_again() -> None:
+    config = {"condition": "first.output.call == 3", "if_true": "good", "if_false": "bad"}
+    check = {**_conditional("check", "bad"), "conditional_config": config, **FAIL}
+    settings: Dict[str, Any] = {"condition_type": "until_success", "max_iterations": 2}
+    loop = _loop("loop", "first", "check", **settings)
+    loop["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    run = Run([loop, _call("first"), check, _call("good"), _call("bad")], {"bad": ALWAYS})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad"] * 2 + ["first", "good"]
+
+
+def test_a_run_that_resumes_a_failed_until_success_loop_starts_it_over() -> None:
+    checkpoints = CheckpointStore(TinyDBEngine(":memory:"))
+
+    def engine() -> WorkflowEngine:
+        return WorkflowEngine(checkpoints=checkpoints)
+
+    loop = _loop("loop", "first", "bad", condition_type="until_success", max_iterations=2)
+    nodes = [_call("before"), loop, _call("first"), _call("bad")]
+    assert not Run(nodes, {"bad": ALWAYS}, engine).result.success
+    checkpoints.resume("r1", "r2")
+    resumed = Run(nodes, {}, engine, run_id="r2")
+    assert resumed.result.success, resumed.result.error
+    assert resumed.calls == ["first", "bad"]
+
+
 def test_a_retried_conditional_keeps_its_branch() -> None:
     nodes = [_conditional("outer", "group"), _group("group", "first", "bad", **FAIL)]
     run = Run([*nodes, _call("first"), _call("bad")], {"bad": [1]})

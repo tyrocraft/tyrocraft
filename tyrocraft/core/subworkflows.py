@@ -11,10 +11,10 @@ The node's mapped input is the child workflow's input, and the child's output
 is the node's output. The child is its own run, recorded with
 ``parent_run_id`` and ``parent_node_id``; the node's execution record has its
 ``child_run_id``. Its run ID derives from the parent run and the node's path,
-so a parent run resumed by a worker resumes the child run too. A new run that
-resumes a failed parent run (:mod:`~tyrocraft.core.checkpoints`) also
-resumes its failed child run, if that got the same input
-(:mod:`~tyrocraft.core.resume`).
+so a parent run resumed by a worker resumes the child run too. If the node is
+retried, or a new run resumes a failed parent run
+(:mod:`~tyrocraft.core.checkpoints`), a new child run resumes the failed one, if
+that got the same input (:mod:`~tyrocraft.core.resume`).
 """
 
 import json
