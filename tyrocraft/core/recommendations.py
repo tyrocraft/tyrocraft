@@ -284,6 +284,8 @@ def _corrections(
             sources = source_nodes(mapping)
             if len(sources) != 1 or not takes_part(person):
                 continue
+            # Not what else was shown, such as the workflow's input
+            mapping = {name: m for name, m in mapping.items() if source_nodes({name: m})}
             ran: Dict[str, List[str]] = defaultdict(list)
             for node in by_node.get(sources.pop(), []):
                 ran[node["run_id"]].append(node["node_run_id"])
