@@ -279,7 +279,7 @@ def dismiss(
     )
 
 
-def accept(
+def mark_applied(
     ctx: AppContext,
     workflow_id: str,
     recommendation_id: str,
@@ -288,9 +288,7 @@ def accept(
 ) -> RecommendationItem:
     """Record that the recommended change was made, which hides the recommendation until
     later runs speak for it again (``value``: as for :func:`dismiss`, like the errors)."""
-    return _decide(
-        ctx, recs.accept_recommendation, workflow_id, recommendation_id, responder, value
-    )
+    return _decide(ctx, recs.mark_applied, workflow_id, recommendation_id, responder, value)
 
 
 def apply_prompt(
@@ -339,7 +337,7 @@ def apply_prompt(
         )
         PromptUses(ctx).add_to(workflow_id, [recommendation])
         if applied := not recommendation.uses:
-            accept(ctx, workflow_id, recommendation_id, responder)
+            mark_applied(ctx, workflow_id, recommendation_id, responder)
     return PromptApplied(
         prompt_file=saved.path, revision=saved.revision, workflows=files, applied=applied
     )
@@ -377,7 +375,7 @@ def propose_recommendation(
 
     Raises:
         NotFound: No such task node ran in the workflow
-        Conflict: Another proposal of that kind for the node waits
+        Conflict: Another recommendation of that kind for the node waits
         Invalid: A request that doesn't fit the kind, or no name of who proposes it
     """
     proposed_by = responder_name(proposed_by)
@@ -410,7 +408,7 @@ def propose_recommendation(
 def list_decisions(
     ctx: AppContext, workflow_id: Optional[str] = None, limit: int = 50
 ) -> DecisionList:
-    """The newest ``limit`` decisions of people on lessons, suggested changes of lessons and
+    """The newest ``limit`` decisions of people on proposed lessons, lesson changes and
     recommendations, of every workflow or one, with the ``effect`` of applied
     recommendations, and the acceptance rates of all of them, for one workflow with whether
     the source is ``held_back``."""

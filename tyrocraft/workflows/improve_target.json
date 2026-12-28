@@ -128,7 +128,7 @@
       "node_id": "analyse",
       "node_type": "task",
       "name": "Find what would help",
-      "description": "Suggests changes of lessons, new lessons, and changes of prompts and output schemas",
+      "description": "Suggests lesson changes, new lessons, and recommendations for prompts and output schemas",
       "dependencies": [
         "load_evidence"
       ],
@@ -177,7 +177,7 @@
     {
       "node_id": "change_lessons",
       "node_type": "loop",
-      "name": "Suggest changes of lessons",
+      "name": "Propose lesson changes",
       "description": "Each change goes to the Inbox",
       "dependencies": [
         "analyse"
@@ -201,12 +201,12 @@
     {
       "node_id": "change_lesson",
       "node_type": "tool",
-      "name": "Suggest a change of a lesson",
+      "name": "Propose a lesson change",
       "description": "A person accepts or declines it",
       "dependencies": [],
       "tool_config": {
         "server": "tyrocraft",
-        "tool": "suggest_lesson_change"
+        "tool": "propose_lesson_change"
       },
       "input_mapping": {
         "lesson_id": {

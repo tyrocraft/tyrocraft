@@ -9,10 +9,10 @@ from tyrocraft.core import PREBUILT_WORKFLOWS_DIR, WorkflowStatusLogger
 from tyrocraft.core.decisions import decisions
 from tyrocraft.core.recommendations import (
     RecommendationConflict,
-    accept_recommendation,
     acknowledge_recommendations,
     applied_effect,
     dismiss_recommendation,
+    mark_applied,
     propose_recommendation,
     recommendation_items,
     recommendations,
@@ -448,7 +448,7 @@ class TestSpeed:
         assert item is not None and [r.id for r in item.recommendations] == ["speed::dag"]
         needs = "10 executions of each step, and 10% and 0.5 s of the run time to gain"
         assert (item.recommendations[0].evidence or {})["needs"] == needs
-        accept_recommendation(rec.status, "flow", "speed::dag", "ada")
+        mark_applied(rec.status, "flow", "speed::dag", "ada")
         item = refresh_recommendations(rec.status, "flow", definition=definition)
         assert item is not None and item.recommendations == []
         [decision] = decisions(rec.status.store, "flow")
@@ -620,7 +620,7 @@ class TestProposed:
         assert refreshed is not None and refreshed.status == "acknowledged"
         assert [r.id for r in refreshed.recommendations] == [proposed.id]
 
-        done = accept_recommendation(rec.status, "flow", proposed.id, "ana")
+        done = mark_applied(rec.status, "flow", proposed.id, "ana")
         assert (done.status, done.recommendations, done.proposed) == ("closed", [], [])
         again = propose_recommendation(rec.status, "flow", "a", *self.CHANGE, "mcp", "Answer.")
         assert again.recommendations == []

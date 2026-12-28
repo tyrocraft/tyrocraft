@@ -3072,7 +3072,7 @@ function renderCreate(data) {
         storeDraft();
         await acceptPromptChanges(changes);
         const decided = applies?.shared || changes.some((r) => r.id === applies?.id && r.workflow_id === applies.workflow_id);
-        if (applies && saved === applies.workflow_id && !decided) await decideOn(applies.workflow_id, applies, "accept");
+        if (applies && saved === applies.workflow_id && !decided) await decideOn(applies.workflow_id, applies, "mark-applied");
       } else {
         fill(message, el("p", { class: "error" }, body.error),
           body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);

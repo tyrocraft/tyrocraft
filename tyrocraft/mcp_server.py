@@ -38,10 +38,10 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 - ``get_recommendations(workflow_id)``: changes the runs' statistics speak for
 - ``get_lessons(workflow_id, status)``: what nodes learned from earlier runs, and whether
   it helps
-- ``get_decisions(workflow_id, limit)``: what people accepted and declined of what was
-  suggested, and how often
-- ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson
-- ``suggest_lesson_change(lesson_id, action, reason, text, duplicates)``: suggest to reword,
+- ``get_decisions(workflow_id, limit)``: what people decided on suggestions, and how
+  often they accepted them
+- ``propose_lesson(run_id, node_id, lesson)``: propose a lesson
+- ``propose_lesson_change(lesson_id, action, reason, text, duplicates)``: propose to reword,
   merge or delete a lesson, or to approve or reject a proposed one
 - ``propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt)``:
   recommend to change a node's system prompt or output schema. Only people decide: no
@@ -395,7 +395,7 @@ def _status(run: Run, output_path: Optional[str] = None, studio: Optional[str] =
 
 
 def _proposer(name: Optional[str]) -> str:
-    """Who a proposal is recorded to be from: always an MCP client, whatever it calls itself."""
+    """Who a suggestion is recorded to be from: always an MCP client, whatever it calls itself."""
     if name is None:
         return RESPONDER
     if not re.fullmatch(r"[\w-]{1,40}", name):
@@ -449,7 +449,7 @@ TOOL_SETS: Dict[str, FrozenSet[str]] = {
     "improve": frozenset(
         ("get_workflows", "get_workflow_definition", "get_runs", "get_execution_status")
         + ("get_node_execution", "get_workflow_analytics", "get_recommendations", "get_lessons")
-        + ("get_decisions", "propose_lesson", "suggest_lesson_change", "propose_recommendation")
+        + ("get_decisions", "propose_lesson", "propose_lesson_change", "propose_recommendation")
         + ("get_improvement_targets", "get_improvement_evidence", "record_improvement_review")
     ),
 }
@@ -1083,7 +1083,7 @@ def build_server(  # noqa: C901
         for each workflow that has any or for one.
 
         For example a mistake that goes on in spite of its lesson, so that the prompt or
-        schema should change (propose_recommendation suggests how). Those with a ``source``
+        schema should change (propose_recommendation proposes how). Those with a ``source``
         were proposed and wait for a person. ``uses``: every node that still has the prompt
         to change.
         """
@@ -1125,7 +1125,7 @@ def build_server(  # noqa: C901
         limit: Annotated[int, Field(ge=1)] = 50,
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Dict[str, Any]:
-        """What people decided on suggested lessons, changes of lessons and recommendations,
+        """What people decided on proposed lessons, lesson changes and recommendations,
         newest first, of all workflows or one.
 
         Read it before you suggest anything: don't suggest again what was declined
@@ -1152,8 +1152,8 @@ def build_server(  # noqa: C901
         """
         return await call(client.propose_lesson, run_id, node_id, lesson, _proposer(proposed_by))
 
-    @tool("Suggest to change a lesson", ADDS)
-    async def suggest_lesson_change(
+    @tool("Propose a lesson change", ADDS)
+    async def propose_lesson_change(
         lesson_id: str,
         action: Literal["reword", "merge", "delete", "approve", "reject"],
         reason: str,
@@ -1161,19 +1161,19 @@ def build_server(  # noqa: C901
         duplicates: Optional[List[str]] = None,
         proposed_by: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Suggest a change of a lesson (see get_lessons), for a person to accept or decline.
+        """Propose a change of a lesson (see get_lessons), for a person to accept or decline.
 
         ``reword``: tell the node ``text`` instead. ``merge``: delete the ``duplicates``
         (lesson IDs of the same node) in favour of this lesson, with ``text`` as words for
         all. ``delete``: it doesn't help or is wrong. ``approve`` (also as ``text``) or
         ``reject``: for a ``proposed`` lesson. ``reason``: the evidence, for the person who
-        decides. The lesson's ``suggestion`` shows what became of it; at most one is open
-        per lesson, and one that was declined is not suggested again. ``proposed_by``: a
+        decides. The lesson's ``proposed_change`` shows what became of it; at most one is open
+        per lesson, and one that was declined is not proposed again. ``proposed_by``: a
         name of yours, for the decision log.
         """
         proposer = _proposer(proposed_by)
         return await call(
-            client.suggest_lesson_change, lesson_id, action, reason, proposer, text, duplicates
+            client.propose_lesson_change, lesson_id, action, reason, proposer, text, duplicates
         )
 
     @tool("Propose a recommendation", ADDS)
@@ -1219,7 +1219,7 @@ def build_server(  # noqa: C901
         and output schema. They are left out of the workflows' own reviews.
 
         Pass a ``target_id`` to get_improvement_evidence, suggest what helps (propose_lesson,
-        suggest_lesson_change, propose_recommendation), then record_improvement_review.
+        propose_lesson_change, propose_recommendation), then record_improvement_review.
         """
         return await call(client.list_improvement_targets, scope, limit)
 

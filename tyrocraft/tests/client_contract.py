@@ -452,7 +452,7 @@ class ClientContract:
 
     def test_decisions(self, client: Client) -> None:
         assert client.list_decisions().decisions == []
-        applied = client.accept("flow", RECOMMENDATION, "ann")
+        applied = client.mark_applied("flow", RECOMMENDATION, "ann")
         assert applied.recommendations == [] and applied.dismissed[RECOMMENDATION]["accepted"]
         found = client.workflow_recommendations("flow")
         assert (found.recommendations, found.dismissed) == ([], 1)
@@ -476,9 +476,9 @@ class ClientContract:
         assert (effect.after.executions, effect.after.first_pass_rate) == (0, None)
         assert client.list_decisions("other").total == 0
         with self.raises(Invalid):
-            client.accept("flow", RECOMMENDATION, "")
+            client.mark_applied("flow", RECOMMENDATION, "")
         with self.raises(NotFound):
-            client.accept("other", RECOMMENDATION, "ann")
+            client.mark_applied("other", RECOMMENDATION, "ann")
 
     def test_proposed_recommendations(self, client: Client) -> None:
         what = ("Say that `answer` is required", "Missing in 8 of 20 runs", "mcp")
@@ -569,7 +569,7 @@ class ClientContract:
             found = client.list_lessons(status="waiting")
             assert found.waiting_count == len(found.lessons)
             return {
-                m.lesson: bool(m.suggestion and m.suggestion.status == "open")
+                m.lesson: bool(m.proposed_change and m.proposed_change.status == "open")
                 for m in found.lessons
             }
 
@@ -578,12 +578,12 @@ class ClientContract:
         mine = propose("Mine", "ann")
         assert waiting() == {"Mine": False}  # people are never held back
         assert len(client.list_lessons().lessons) == 3
-        suggested = client.suggest_lesson_change(mine, "reject", "Vague", "mcp").suggestion
-        assert suggested and waiting() == {"Mine": True}
-        client.review_suggestion(mine, suggested.suggestion_id, "decline", "ann")
-        client.suggest_lesson_change(mine, "reject", "Useless", "mcp")
+        change = client.propose_lesson_change(mine, "reject", "Vague", "mcp").proposed_change
+        assert change and waiting() == {"Mine": True}
+        client.review_lesson_change(mine, change.change_id, "decline", "ann")
+        client.propose_lesson_change(mine, "reject", "Useless", "mcp")
         other = propose("Other", "ann")
-        client.suggest_lesson_change(other, "reject", "Vague", "mcp")
+        client.propose_lesson_change(other, "reject", "Vague", "mcp")
         assert waiting() == {"Mine": False, "Other": False}
         client.show_again("flow", "lesson", "lesson", "mcp", "ann")
         assert waiting() == {"Two": False, "Mine": False, "Other": False}
@@ -662,23 +662,23 @@ class ClientContract:
         with self.raises(NotFound):
             client.propose_lesson("nope", "a", "New", "ann")
 
-        suggested = client.suggest_lesson_change(ids["L"], "reword", "Unclear", "bot", "Best")
-        suggestion = suggested.suggestion
-        assert suggestion is not None and (suggestion.status, suggestion.text) == ("open", "Best")
+        lesson = client.propose_lesson_change(ids["L"], "reword", "Unclear", "bot", "Best")
+        change = lesson.proposed_change
+        assert change is not None and (change.status, change.text) == ("open", "Best")
         waiting = client.list_lessons("flow", "waiting")
         assert [m.lesson_id for m in waiting.lessons] == [ids["L"]] and waiting.waiting_count == 1
         with self.raises(Conflict):
-            client.suggest_lesson_change(ids["L"], "delete", "Useless", "bot")
+            client.propose_lesson_change(ids["L"], "delete", "Useless", "bot")
         with self.raises(Invalid):
-            client.suggest_lesson_change(ids["L"], "praise", "Good", "bot")
+            client.propose_lesson_change(ids["L"], "praise", "Good", "bot")
         with self.raises(NotFound):
-            client.suggest_lesson_change("nope", "delete", "Useless", "bot")
+            client.propose_lesson_change("nope", "delete", "Useless", "bot")
         with self.raises(NotFound):
-            client.review_suggestion(ids["L"], suggestion.suggestion_id, "ignore", "ben")
+            client.review_lesson_change(ids["L"], change.change_id, "ignore", "ben")
         with self.raises(Conflict):
-            client.review_suggestion(ids["L"], "another", "accept", "ben")
-        accepted = client.review_suggestion(ids["L"], suggestion.suggestion_id, "accept", "ben")
-        assert accepted.text == "Best" and accepted.suggestion.reviewed_by == "ben"
+            client.review_lesson_change(ids["L"], "another", "accept", "ben")
+        accepted = client.review_lesson_change(ids["L"], change.change_id, "accept", "ben")
+        assert accepted.text == "Best" and accepted.proposed_change.reviewed_by == "ben"
 
         assert client.delete_lesson(ids["L"]).deleted == 1
         with self.raises(NotFound):

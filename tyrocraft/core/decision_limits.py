@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIMIT_CASES, DEFAULT_LIMIT_SHARE = 10, 0.90
 #: The share of the cases a new limit exempts that still goes to a person
 DEFAULT_CHECK_SHARE = 0.20
-#: The checks people must not have approved to suggest the old limit again, or a stricter one
+#: The checks people must not have approved to recommend the old limit again, or a stricter one
 MIN_WRONG_CHECKS = 2
 #: Checks are rare: a stricter limit looks for them among this many times ``last`` decisions
 CHECKS_AMONG = 10
@@ -150,7 +150,7 @@ def limit_findings(
         min_cases: How many decisions a new limit needs
         equal_share: The share of them, and of any ``min_cases`` in a row, that people approved
         check_share: The share of the cases a new limit exempts that still goes to a person
-        stricter: Whether to suggest limits that ask people more often, too
+        stricter: Whether to recommend limits that ask people more often, too
         without: IDs of dismissed recommendations of stricter limits, for the next best one
     """
     nodes = {node["node_id"]: node for node in definition.get("nodes", [])}

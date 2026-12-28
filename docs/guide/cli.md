@@ -69,9 +69,9 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft settings get` |  | all | Show the project's settings |
 | `tyrocraft settings set` | `JSON` `--send-key` | all | Change settings of the project; the others stay as they are |
 | `tyrocraft recommendations list` | `--status STATUS` | all | List the recommendations of all workflows |
-| `tyrocraft recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | Suggest a new prompt or output schema for a step |
+| `tyrocraft recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | Propose a new prompt or output schema for a step |
 | `tyrocraft recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | Mark a workflow's recommendations as seen |
-| `tyrocraft recommendations accept` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | Record that you made the recommended change |
+| `tyrocraft recommendations mark-applied` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | Record that you made the recommended change |
 | `tyrocraft recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | Hide a recommendation until its evidence changes |
 | `tyrocraft recommendations apply` | `workflow_id` `recommendation_id` `prompt_file` `--responder RESPONDER` `--nodes JSON` `--overwrite` | all | Use a recommended prompt in the steps you choose |
 | `tyrocraft decisions` | `--workflow-id WORKFLOW_ID` `--limit LIMIT` | all | List what was decided about recommendations and lessons, and what came of it |
@@ -80,12 +80,12 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft improvement evidence` | `target_id` | all | Show what is known about a target: rates, errors and examples |
 | `tyrocraft improvement review` | `target_id` `summary` | all | Record that a target was looked at, and what was found |
 | `tyrocraft lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | List lessons, and whether they help |
-| `tyrocraft lessons propose` | `run_id` `node_id` `lesson` `proposed_by` | all | Suggest a lesson for a step; a person decides on it |
+| `tyrocraft lessons propose` | `run_id` `node_id` `lesson` `proposed_by` | all | Propose a lesson for a step; a person decides on it |
 | `tyrocraft lessons approve` | `lesson_id` `--responder RESPONDER` `--text TEXT` | all | Let steps use a proposed lesson |
 | `tyrocraft lessons reject` | `lesson_id` `--responder RESPONDER` | all | Refuse a proposed lesson |
-| `tyrocraft lessons suggest` | `lesson_id` `action` `reason` `proposed_by` `--text TEXT` `--duplicates DUPLICATES` | all | Suggest a change of a lesson in use; a person decides on it |
-| `tyrocraft lessons accept` | `lesson_id` `suggestion_id` `--responder RESPONDER` `--text TEXT` | all | Make a suggested change of a lesson |
-| `tyrocraft lessons decline` | `lesson_id` `suggestion_id` `--responder RESPONDER` | all | Refuse a suggested change of a lesson |
+| `tyrocraft lessons propose-change` | `lesson_id` `action` `reason` `proposed_by` `--text TEXT` `--duplicates DUPLICATES` | all | Propose a change of a lesson; a person decides on it |
+| `tyrocraft lessons accept` | `lesson_id` `change_id` `--responder RESPONDER` `--text TEXT` | all | Make a proposed change of a lesson |
+| `tyrocraft lessons decline` | `lesson_id` `change_id` `--responder RESPONDER` | all | Refuse a proposed change of a lesson |
 | `tyrocraft lessons change` | `lesson_id` `--text TEXT` | all | Change the text of a lesson |
 | `tyrocraft lessons pin` | `lesson_id` | all | Always use a lesson, whatever is learned later |
 | `tyrocraft lessons unpin` | `lesson_id` | all | Use a lesson only while it is among the most relevant |

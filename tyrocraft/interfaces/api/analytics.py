@@ -16,9 +16,9 @@ from ...application.models import (
     ExtraCheckEstimate,
     NodeAnalysis,
     PromptApplied,
+    ProposeRecommendationRequest,
     RecommendationItem,
     RecommendationList,
-    RecommendationProposalRequest,
     ShowAgainRequest,
     WorkflowAnalytics,
     WorkflowHistory,
@@ -100,7 +100,7 @@ async def list_recommendations(
 @router.post(
     "/recommendations/{workflow_id}",
     **returns(RecommendationItem),
-    openapi_extra=body(RecommendationProposalRequest),
+    openapi_extra=body(ProposeRecommendationRequest),
 )
 async def propose_recommendation(
     workflow_id: str, request: Request, ctx: Ctx
@@ -111,7 +111,7 @@ async def propose_recommendation(
         "Send a JSON object with node_id, kind, change, reason, proposed_by and, for some, "
         "system_prompt"
     )
-    new = await request_model(request, RecommendationProposalRequest, refused)
+    new = await request_model(request, ProposeRecommendationRequest, refused)
     return await run_in_threadpool(
         analytics_uc.propose_recommendation,
         ctx,
@@ -203,14 +203,14 @@ async def recommendation_action(
     workflow_id: str, verb: str, request: Request, ctx: Ctx
 ) -> RecommendationItem:
     """``acknowledge`` ``{"responder"}`` closes the Inbox item until a new recommendation
-    comes; ``accept`` ``{"responder", "id"}`` records that the change was made, ``dismiss``
+    comes; ``mark-applied`` ``{"responder", "id"}`` records that the change was made, ``dismiss``
     that it won't be, and hides the recommendation until its evidence moves."""
     if verb == "acknowledge":
         ack = await request_model(
             request, AcknowledgeRequest, Invalid("A responder name is required")
         )
         return await run_in_threadpool(analytics_uc.acknowledge, ctx, workflow_id, ack.responder)
-    decide = {"accept": analytics_uc.accept, "dismiss": analytics_uc.dismiss}.get(verb)
+    decide = {"mark-applied": analytics_uc.mark_applied, "dismiss": analytics_uc.dismiss}.get(verb)
     if decide is not None:
         new = await request_model(request, DismissRequest)
         return await run_in_threadpool(decide, ctx, workflow_id, new.id, new.responder, new.value)

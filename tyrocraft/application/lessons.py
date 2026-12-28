@@ -16,7 +16,7 @@ from ..core.agent_memory import (
     NodeMemory,
     checked_lesson,
 )
-from ..core.decisions import LESSON, SUGGESTION, Proposer, held_back, source_of
+from ..core.decisions import LESSON, LESSON_CHANGE, Proposer, held_back, source_of
 from .analytics import responder_name
 from .context import AppContext
 from .errors import BadRequest, Conflict, Invalid, NotFound
@@ -30,7 +30,7 @@ def list_lessons(
     ctx: AppContext, workflow_id: Optional[str] = None, status: Optional[str] = None
 ) -> MemoryLessonList:
     """The lessons of every workflow or one, newest first; ``status``: active, proposed,
-    rejected, or waiting (for a person: proposed, or with an open suggestion; as the Inbox
+    rejected, or waiting (for a person: proposed, or with an open change; as the Inbox
     shows them, without what is held back).
 
     Raises:
@@ -56,13 +56,13 @@ def list_lessons(
 
 def _inbox_lesson(lesson: Dict[str, Any], held: Collection[Proposer]) -> Optional[Dict[str, Any]]:
     """The lesson as the Inbox shows it: None if nothing about it waits for a person or its
-    source is ``held`` back, and without an open suggestion whose source is."""
-    suggestion = lesson.get("suggestion") or {}
-    if suggestion.get("status") == OPEN:
-        source = source_of(suggestion.get("proposed_by"))
-        if (SUGGESTION, suggestion["action"], source) not in held:
+    source is ``held`` back, and without an open change whose source is."""
+    change = lesson.get("proposed_change") or {}
+    if change.get("status") == OPEN:
+        source = source_of(change.get("proposed_by"))
+        if (LESSON_CHANGE, change["action"], source) not in held:
             return lesson
-        lesson = {**lesson, "suggestion": None}
+        lesson = {**lesson, "proposed_change": None}
     proposed = lesson["status"] == PROPOSED
     source = source_of(lesson.get("proposed_by"))
     return lesson if proposed and (LESSON, LESSON, source) not in held else None
@@ -116,7 +116,7 @@ def review_lesson(
     return MemoryLesson.model_validate(lesson)
 
 
-def suggest_lesson_change(
+def propose_lesson_change(
     ctx: AppContext,
     lesson_id: str,
     action: str,
@@ -125,42 +125,42 @@ def suggest_lesson_change(
     text: Optional[str] = None,
     duplicates: Optional[List[str]] = None,
 ) -> MemoryLesson:
-    """Suggest to reword, merge or delete a lesson in use, or to approve or reject a
-    proposed one (see :meth:`NodeMemory.suggest`). A person decides.
+    """Propose to reword, merge or delete a lesson in use, or to approve or reject a
+    proposed one (see :meth:`NodeMemory.propose_change`). A person decides.
 
     Raises:
         NotFound: No such lesson, or duplicate
-        Conflict: Its status doesn't allow this, or another suggestion waits
-        Invalid: A request that doesn't fit the action, or no name of who suggests it
+        Conflict: Its status doesn't allow this, or another change waits
+        Invalid: A request that doesn't fit the action, or no name of who proposes it
     """
     proposed_by = responder_name(proposed_by)
     with _changing(ctx) as memory:
-        lesson = memory.suggest(lesson_id, action, reason, proposed_by, text, duplicates or ())
+        lesson = memory.propose_change(
+            lesson_id, action, reason, proposed_by, text, duplicates or ()
+        )
     return MemoryLesson.model_validate(lesson)
 
 
-def review_suggestion(
+def review_lesson_change(
     ctx: AppContext,
     lesson_id: str,
-    suggestion_id: str,
+    change_id: str,
     verb: str,
     responder: Any,
     text: Optional[str] = None,
 ) -> MemoryLesson:
-    """Accept a suggested change (``text``: with other words) or decline it.
+    """Accept a lesson change (``text``: with other words) or decline it.
 
     Raises:
         NotFound: No such lesson or verb
-        Conflict: That suggestion doesn't wait any more
+        Conflict: That change doesn't wait any more
         Invalid: No responder name, or an empty or too long text
     """
     if verb not in ("accept", "decline"):
         raise NotFound(f"Unknown action '{verb}'")
     responder = responder_name(responder)
     with _changing(ctx) as memory:
-        lesson = memory.review_suggestion(
-            lesson_id, suggestion_id, verb == "accept", responder, text
-        )
+        lesson = memory.review_change(lesson_id, change_id, verb == "accept", responder, text)
     return MemoryLesson.model_validate(lesson)
 
 

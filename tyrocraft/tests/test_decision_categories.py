@@ -10,8 +10,8 @@ from tyrocraft.core.decisions import decisions
 from tyrocraft.core.dependency_graph import get_child_node_ids
 from tyrocraft.core.mapping_fields import field_problems
 from tyrocraft.core.recommendations import (
-    accept_recommendation,
     dismiss_recommendation,
+    mark_applied,
     recommendation_item,
     recommendations,
     refresh_recommendations,
@@ -289,7 +289,7 @@ class TestInbox:
         desk.on("travel", 12)
         desk.on("Miller", 12)
         assert shown() == ["stop:travel", "unlisted:ask"]
-        accept_recommendation(desk.status, "expenses", "category:check:stop:travel", "ada")
+        mark_applied(desk.status, "expenses", "category:check:stop:travel", "ada")
         dismiss_recommendation(desk.status, "expenses", "category:check:unlisted:ask", "bo")
         assert shown() == []
         desk.on("travel", 12)  # it wasn't changed after all

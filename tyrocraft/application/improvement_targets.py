@@ -314,8 +314,8 @@ def takes_part(definition: Record) -> bool:
 
 
 def _waits(lesson: Record) -> bool:
-    """Whether a suggestion for the lesson waits for a person: no other can be made."""
-    return (lesson.get("suggestion") or {}).get("status") == OPEN
+    """Whether a change of the lesson waits for a person: no other can be made."""
+    return (lesson.get("proposed_change") or {}).get("status") == OPEN
 
 
 def _rates(executions: Sequence[Record]) -> Record:
@@ -330,7 +330,7 @@ def _lesson(lesson: Record) -> Record:
         "status": lesson["status"],
         "text": lesson_text(lesson),
         "pinned": lesson["pinned"],
-        "suggestion_waits": _waits(lesson),
+        "change_waits": _waits(lesson),
         **(
             {"proposed_by": source_of(lesson.get("proposed_by"))}
             if proposed

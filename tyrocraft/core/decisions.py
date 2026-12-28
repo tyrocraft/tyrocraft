@@ -1,17 +1,17 @@
-"""The decision log: what people decided on proposals to improve a workflow.
+"""The decision log: what people decided on suggestions to improve a workflow.
 
 Each time a person approves or rejects a proposed lesson, accepts or declines a
-suggested change of one, or applies or dismisses a recommendation, the store that
+change of one, or applies or dismisses a recommendation, the store that
 holds it gets a :class:`~tyrocraft.core.records.Decision` in the
 ``workflow_decisions`` collection. It outlives what it was about: a deleted lesson,
-a suggestion replaced by the next one, a recommendation that came back.
+a lesson change replaced by the next one, a recommendation that came back.
 
-:func:`acceptance_rates` counts them by what was proposed and by whom. A person
+:func:`acceptance_rates` counts them by what was suggested and by whom. A person
 agreeing is not yet a change that helped: for an applied recommendation,
 :func:`~tyrocraft.core.recommendations.applied_effect` compares the node
 before and after.
 
-:func:`held_back` tells whose proposals of one kind people keep declining in a workflow:
+:func:`held_back` tells whose suggestions of one kind people keep declining in a workflow:
 they are kept, but the Inbox doesn't show them. They get another chance after
 :data:`RETRY_DAYS` days without a decision, or when a person asks for it (:func:`show_again`).
 """
@@ -26,13 +26,13 @@ from .records import Decision
 
 DECISIONS_COLLECTION = "workflow_decisions"
 #: What a decision is about
-LESSON, SUGGESTION, RECOMMENDATION = "lesson", "suggestion", "recommendation"
+LESSON, LESSON_CHANGE, RECOMMENDATION = "lesson", "lesson_change", "recommendation"
 #: Who proposed it: the rules of :mod:`.recommendations`, a person, or an MCP client
 #: (``mcp``, or ``mcp:<name>``)
 RULES, PERSON, MCP = "rules", "person", "mcp"
-#: When a person last asked to show a source's proposals of a kind again
+#: When a person last asked to show a source's suggestions of a kind again
 SHOWN_AGAIN_COLLECTION = "workflow_sources_shown_again"
-#: A source's proposals of a kind are held back when less than this share of its last
+#: A source's suggestions of a kind are held back when less than this share of its last
 #: decisions, this many, were accepted
 HOLD_BACK_BELOW, HOLD_BACK_DECISIONS = 0.10, 10
 #: Days after the last decision until they are shown again, and counted afresh
@@ -82,7 +82,7 @@ def record_decision(
 
 
 def decisions(store: NoSQLEngine, workflow_id: Optional[str] = None) -> List[Decision]:
-    """The decisions on every workflow's proposals or one's, newest first."""
+    """The decisions on every workflow's suggestions or one's, newest first."""
     query = {} if workflow_id is None else {"workflow_id": workflow_id}
     found = [
         Decision.model_validate({k: v for k, v in d.items() if not k.startswith("_")})
@@ -116,7 +116,7 @@ def held_back(
     below: float = HOLD_BACK_BELOW,
     now: Optional[datetime] = None,
 ) -> Dict[str, Set[Proposer]]:
-    """Whose proposals the Inbox doesn't show, by workflow (every one, or one): less than
+    """Whose suggestions the Inbox doesn't show, by workflow (every one, or one): less than
     ``below`` of the ``last`` decisions on them were accepted. Never those of people.
 
     Decisions before :func:`show_again`, or before a pause of :data:`RETRY_DAYS` days while
@@ -160,7 +160,7 @@ def held_back(
 
 
 def show_again(store: NoSQLEngine, workflow_id: str, proposer: Proposer, by: str) -> None:
-    """Show the proposals of a source :func:`held_back` in a workflow again: only decisions
+    """Show the suggestions of a source :func:`held_back` in a workflow again: only decisions
     from now on count."""
     about, kind, source = proposer
     key = {"workflow_id": workflow_id, "about": about, "kind": kind, "source": source}

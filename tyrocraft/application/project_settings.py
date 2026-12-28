@@ -230,7 +230,7 @@ class StudioSettings:
     recommendation_limit_cases: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs, or the suggestion to stop asking about a [category](analytics.md#categories)",
+            "help": "Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs, or the recommendation to stop asking about a [category](analytics.md#categories)",
             "default_text": f"{DEFAULT_LIMIT_CASES}",
         },
     )
@@ -244,7 +244,7 @@ class StudioSettings:
     recommendation_check_share: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from people's decisions: the percentage of the cases that a suggested change spares people (beyond a new limit, of a category that nobody is asked about, or rejected without asking) which still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
+            "help": "Recommendations from people's decisions: the percentage of the cases that a recommended change spares people (beyond a new limit, of a category that nobody is asked about, or rejected without asking) which still goes to a person, as random checks. A recommended change sets it; workflows changed before keep theirs",
             "default_text": f"{DEFAULT_CHECK_SHARE * 100:.0f}",
         },
     )

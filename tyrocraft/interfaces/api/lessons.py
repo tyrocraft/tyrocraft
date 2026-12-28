@@ -10,11 +10,11 @@ from ...application.errors import BadRequest
 from ...application.models import (
     DeletedLessons,
     LessonChangeRequest,
-    LessonProposalRequest,
     LessonReviewRequest,
-    LessonSuggestionRequest,
     MemoryLesson,
     MemoryLessonList,
+    ProposeLessonChangeRequest,
+    ProposeLessonRequest,
 )
 from .base import Ctx, body, request_model, returns
 
@@ -29,11 +29,11 @@ async def list_lessons(
     return await run_in_threadpool(lessons_uc.list_lessons, ctx, workflow_id, status)
 
 
-@router.post("/lessons", **returns(MemoryLesson), openapi_extra=body(LessonProposalRequest))
+@router.post("/lessons", **returns(MemoryLesson), openapi_extra=body(ProposeLessonRequest))
 async def propose_lesson(request: Request, ctx: Ctx) -> MemoryLesson:
     """Propose a lesson for a task node, from what it did in a run, for a person to approve."""
     refused = BadRequest("Send a JSON object with run_id, node_id, lesson and proposed_by")
-    new = await request_model(request, LessonProposalRequest, refused)
+    new = await request_model(request, ProposeLessonRequest, refused)
     return await run_in_threadpool(
         lessons_uc.propose_lesson, ctx, new.run_id, new.node_id, new.lesson, new.proposed_by
     )
@@ -64,18 +64,18 @@ async def delete_lesson(lesson_id: str, ctx: Ctx) -> DeletedLessons:
 
 
 @router.post(
-    "/lessons/{lesson_id}/suggestions",
+    "/lessons/{lesson_id}/changes",
     **returns(MemoryLesson),
-    openapi_extra=body(LessonSuggestionRequest),
+    openapi_extra=body(ProposeLessonChangeRequest),
 )
-async def suggest_lesson_change(lesson_id: str, request: Request, ctx: Ctx) -> MemoryLesson:
-    """Suggest to reword, merge, delete, approve or reject a lesson, for a person to decide."""
+async def propose_lesson_change(lesson_id: str, request: Request, ctx: Ctx) -> MemoryLesson:
+    """Propose to reword, merge, delete, approve or reject a lesson, for a person to decide."""
     refused = BadRequest(
         "Send a JSON object with action, reason, proposed_by and, for some, text or duplicates"
     )
-    new = await request_model(request, LessonSuggestionRequest, refused)
+    new = await request_model(request, ProposeLessonChangeRequest, refused)
     return await run_in_threadpool(
-        lessons_uc.suggest_lesson_change,
+        lessons_uc.propose_lesson_change,
         ctx,
         lesson_id,
         new.action,
@@ -87,21 +87,21 @@ async def suggest_lesson_change(lesson_id: str, request: Request, ctx: Ctx) -> M
 
 
 @router.post(
-    "/lessons/{lesson_id}/suggestions/{suggestion_id}/{verb}",
+    "/lessons/{lesson_id}/changes/{change_id}/{verb}",
     **returns(MemoryLesson),
     openapi_extra=body(LessonReviewRequest),
 )
-async def review_suggestion(
-    lesson_id: str, suggestion_id: str, verb: str, request: Request, ctx: Ctx
+async def review_lesson_change(
+    lesson_id: str, change_id: str, verb: str, request: Request, ctx: Ctx
 ) -> MemoryLesson:
-    """Accept or decline a suggested change of a lesson."""
+    """Accept or decline a lesson change."""
     refused = BadRequest("Send a JSON object with responder and, to accept, text")
     review = await request_model(request, LessonReviewRequest, refused)
     return await run_in_threadpool(
-        lessons_uc.review_suggestion,
+        lessons_uc.review_lesson_change,
         ctx,
         lesson_id,
-        suggestion_id,
+        change_id,
         verb,
         review.responder,
         review.text,

@@ -136,7 +136,7 @@ class TestConfiguration:
         bundled = servers[OWN_MCP_SERVER]
         assert not bundled.builder and servers["crm"].builder
         assert bundled.has_side_effects("execute_workflow")
-        assert not bundled.has_side_effects("suggest_lesson_change")
+        assert not bundled.has_side_effects("propose_lesson_change")
 
         ctx.settings.mcp_server = "off"
         assert set(ctx.mcp_config()) == {"basic-tools", "crm"}

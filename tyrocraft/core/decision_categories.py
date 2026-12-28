@@ -88,7 +88,7 @@ def category_findings(
     recommendation each.
 
     Args:
-        min_cases: How many decisions on a category a suggestion needs
+        min_cases: How many decisions on a category a recommendation needs
         equal_share: The share of them that people approved
         check_share: The share of a category's cases that still goes to a person
     """

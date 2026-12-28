@@ -124,13 +124,11 @@ class TestTargets:
             NodeMemory(store=ctx.run_store()).record("flow", "a", "flow", ["Shorter"], run_id="r")
         assert _targets(ctx) == ["workflow:flow"]
 
-    def test_a_lesson_with_an_open_suggestion_waits(
-        self, project: Project, ctx: AppContext
-    ) -> None:
+    def test_a_lesson_with_an_open_change_waits(self, project: Project, ctx: AppContext) -> None:
         project.workflow("flow")
         run_id = project.ran("flow", 1)
         lesson = lessons_uc.propose_lesson(ctx, run_id, "a", "Be brief", "ana")
-        lessons_uc.suggest_lesson_change(ctx, lesson.lesson_id, "approve", "Good", "mcp")
+        lessons_uc.propose_lesson_change(ctx, lesson.lesson_id, "approve", "Good", "mcp")
         assert _targets(ctx) == []
 
     def test_reviews_of_unknown_targets_or_without_words(self, ctx: AppContext) -> None:
@@ -403,7 +401,7 @@ class TestReviewOverMcp:
             ("Be brief", "proposed", "ana"),
             ("Always give `answer`.", "proposed", "mcp:improvement"),
         }
-        suggestion = next(m.suggestion for m in waiting if m.lesson == "Be brief")
+        suggestion = next(m.proposed_change for m in waiting if m.lesson == "Be brief")
         assert suggestion is not None
         assert (suggestion.action, suggestion.text) == ("approve", "Answer briefly.")
         [item] = analytics_uc.list_recommendations(ctx, "open").items

@@ -21,8 +21,8 @@ from tyrocraft.core import (
 )
 from tyrocraft.core.decisions import decisions
 from tyrocraft.core.recommendations import (
-    accept_recommendation,
     dismiss_recommendation,
+    mark_applied,
     recommendation_item,
     recommendations,
     refresh_recommendations,
@@ -460,7 +460,7 @@ class TestInbox:
         assert shown(old) == []
         desk.decide(range(151, 201))  # people approve much more: worth another look
         assert shown(old) == ["Raise the limit of check from 100 to 200"]
-        accept_recommendation(desk.status, "expenses", "limit:check:100", "bo")
+        mark_applied(desk.status, "expenses", "limit:check:100", "bo")
         assert shown(old) == []
         desk.decide(range(110, 151))  # it wasn't changed after all
         assert shown(old) == ["Raise the limit of check from 100 to 200"]

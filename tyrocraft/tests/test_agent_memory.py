@@ -408,8 +408,10 @@ class TestLessonsFromPeople:
         kept = memory.lessons()[0]["lesson_id"]
         approved = self._proposed(memory, lesson="P")["lesson_id"]
         memory.review(approved, True)
-        merge = memory.suggest(kept, "merge", "Same", duplicates=[approved])["suggestion"]
-        memory.review_suggestion(kept, merge["suggestion_id"], True)
+        merge = memory.propose_change(kept, "merge", "Same", duplicates=[approved])[
+            "proposed_change"
+        ]
+        memory.review_change(kept, merge["change_id"], True)
         assert [m["lesson_id"] for m in memory.recall("wf", "a", "new prompt")] == [kept]
         memory.record("wf", "a", "2", ["L"], run_id="new prompt")
         (lesson,) = memory.lessons("wf")
@@ -498,8 +500,8 @@ class TestMemorySchema:
         assert not valid
 
 
-class TestSuggestions:
-    """What an assistant suggests for a lesson changes nothing before a person accepts it."""
+class TestLessonChanges:
+    """A lesson change that an assistant proposes changes nothing before a person accepts it."""
 
     @staticmethod
     def _learned(*lessons):
@@ -509,61 +511,66 @@ class TestSuggestions:
 
     @staticmethod
     def _decide(memory, lesson, accept=True, text=None):
-        suggestion_id = lesson["suggestion"]["suggestion_id"]
-        return memory.review_suggestion(lesson["lesson_id"], suggestion_id, accept, "ben", text)
+        change_id = lesson["proposed_change"]["change_id"]
+        return memory.review_change(lesson["lesson_id"], change_id, accept, "ben", text)
 
     def test_rewording_waits_for_a_person(self):
         memory, ids = self._learned("L")
-        suggested = memory.suggest(ids["L"], "reword", "Too vague", "mcp", "Say  more")
-        assert suggested["suggestion"]["text"] == "Say more"
+        proposed = memory.propose_change(ids["L"], "reword", "Too vague", "mcp", "Say  more")
+        assert proposed["proposed_change"]["text"] == "Say more"
         assert [lesson_text(m) for m in memory.recall("wf", "a", "1")] == ["L"]
-        changed = self._decide(memory, suggested, text="Say much more")
-        assert (changed["text"], changed["suggestion"]["status"]) == ("Say much more", "accepted")
+        changed = self._decide(memory, proposed, text="Say much more")
+        assert (changed["text"], changed["proposed_change"]["status"]) == (
+            "Say much more",
+            "accepted",
+        )
         with pytest.raises(LessonConflict):  # decided on once
-            self._decide(memory, suggested)
+            self._decide(memory, proposed)
 
-    def test_declined_is_not_suggested_again(self):
+    def test_declined_is_not_proposed_again(self):
         memory, ids = self._learned("L")
-        declined = self._decide(memory, memory.suggest(ids["L"], "delete", "Useless"), False)
-        assert memory.suggest(ids["L"], "delete", "Really") == declined
-        assert declined["suggestion"]["reviewed_by"] == "ben"
-        other = memory.suggest(ids["L"], "reword", "Unclear", text="M")
-        assert other["suggestion"]["status"] == "open"
+        declined = self._decide(memory, memory.propose_change(ids["L"], "delete", "Useless"), False)
+        assert memory.propose_change(ids["L"], "delete", "Really") == declined
+        assert declined["proposed_change"]["reviewed_by"] == "ben"
+        other = memory.propose_change(ids["L"], "reword", "Unclear", text="M")
+        assert other["proposed_change"]["status"] == "open"
 
     def test_merging_deletes_the_duplicates_as_shown(self):
         memory, ids = self._learned("L", "M", "N", "O")
         memory.change(ids["M"], pinned=True)
         others = [ids["M"], ids["N"], ids["O"], ids["M"]]
-        suggested = memory.suggest(ids["L"], "merge", "Same", text="All", duplicates=others)
-        assert [d["text"] for d in suggested["suggestion"]["duplicates"]] == ["M", "N", "O"]
+        proposed = memory.propose_change(ids["L"], "merge", "Same", text="All", duplicates=others)
+        assert [d["text"] for d in proposed["proposed_change"]["duplicates"]] == ["M", "N", "O"]
         memory.change(ids["N"], text="Changed since")  # not what the person sees: stays
         memory.delete(ids["O"])
-        merged = self._decide(memory, suggested)
+        merged = self._decide(memory, proposed)
         assert (merged["text"], merged["pinned"]) == ("All", True)  # as M was
         assert {lesson_text(m) for m in memory.lessons("wf")} == {"All", "Changed since"}
 
     def test_deleting_and_reviewing(self):
         memory, ids = self._learned("L")
-        gone = self._decide(memory, memory.suggest(ids["L"], "delete", "Useless"))
-        assert gone["suggestion"]["status"] == "accepted" and memory.lessons("wf") == []
+        gone = self._decide(memory, memory.propose_change(ids["L"], "delete", "Useless"))
+        assert gone["proposed_change"]["status"] == "accepted" and memory.lessons("wf") == []
         for text in ("P", "Q"):
             memory.propose("wf", "a", text, run_id="r1")
         ids = {m["lesson"]: m["lesson_id"] for m in memory.lessons("wf")}
-        approved = self._decide(memory, memory.suggest(ids["P"], "approve", "Good", text="Pp"))
+        approved = self._decide(
+            memory, memory.propose_change(ids["P"], "approve", "Good", text="Pp")
+        )
         assert (approved["status"], approved["approved"]) == ("active", True)
         assert approved["text"] == "Pp"
         assert approved["reviewed_by"] == "ben"
-        rejected = self._decide(memory, memory.suggest(ids["Q"], "reject", "One run only"))
+        rejected = self._decide(memory, memory.propose_change(ids["Q"], "reject", "One run only"))
         assert rejected["status"] == "rejected"
 
-    def test_a_persons_own_decision_ends_a_suggestion(self):
+    def test_a_persons_own_decision_ends_a_lesson_change(self):
         memory, ids = self._learned("L")
-        suggested = memory.suggest(ids["L"], "reword", "Unclear", text="M")
+        proposed = memory.propose_change(ids["L"], "reword", "Unclear", text="M")
         memory.change(ids["L"], pinned=True)
-        assert memory.get(ids["L"])["suggestion"]["status"] == "open"
+        assert memory.get(ids["L"])["proposed_change"]["status"] == "open"
         memory.change(ids["L"], text="Mine")
         with pytest.raises(LessonConflict):
-            self._decide(memory, suggested)
+            self._decide(memory, proposed)
         assert memory.get(ids["L"])["text"] == "Mine"
 
     def test_only_what_fits_the_lesson(self):
@@ -571,7 +578,7 @@ class TestSuggestions:
         memory.record("wf", "b", "1", ["B"], run_id="r1")
         elsewhere = memory.lessons("wf")[0]["lesson_id"]
         assert elsewhere not in ids.values()
-        suggest = partial(memory.suggest, ids["L"], reason="Why")
+        propose = partial(memory.propose_change, ids["L"], reason="Why")
         for wrong in (
             {"action": "praise"},
             {"action": "reword"},
@@ -583,12 +590,12 @@ class TestSuggestions:
             {"action": "delete", "reason": " "},
         ):
             with pytest.raises(ValueError):
-                suggest(**wrong)
+                propose(**wrong)
         with pytest.raises(LessonConflict):
-            suggest(action="approve")
+            propose(action="approve")
         with pytest.raises(KeyError):
-            suggest(action="merge", duplicates=["nope"])
-        assert memory.get(ids["L"]).get("suggestion") is None
+            propose(action="merge", duplicates=["nope"])
+        assert memory.get(ids["L"]).get("proposed_change") is None
 
 
 FROM_A, FROM_B = {"from": "a.output.text"}, {"from": "${b.output}"}
