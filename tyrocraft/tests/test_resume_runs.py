@@ -328,6 +328,14 @@ def test_only_changes_that_affect_results_count(
     assert _actions(ctx, run_id, "fixed.json")["first"] == first
 
 
+def test_a_person_who_answered_is_not_asked_again_for_a_new_auto_reject(
+    ctx: AppContext, model: Model
+) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "fixed.json", ask={"human_config": {**ASK["human_config"], "auto_reject": []}})
+    assert _actions(ctx, run_id, "fixed.json")["ask"] == "reuse"
+
+
 def test_an_edited_prompt_file_changes_the_node(
     ctx: AppContext, model: Model, tmp_path: Path
 ) -> None:

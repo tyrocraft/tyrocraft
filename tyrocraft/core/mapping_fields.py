@@ -9,7 +9,7 @@ import re
 from difflib import get_close_matches
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from .mappings import mapping_paths
+from .mappings import copied_path, mapping_paths
 
 #: Where the output schema of a node is, by its type
 _OUTPUT_SCHEMA_IN = {
@@ -50,7 +50,8 @@ def field_problems(
 ) -> Tuple[List[str], List[str]]:
     """The fields of ``input_mapping`` that their sources' ``schemas`` (:func:`source_schemas`)
     forbid (errors) or don't declare (warnings). Those that are ``optional`` or have a
-    ``default`` may be missing."""
+    ``default`` may be missing. So may one that a human node
+    checks (``auto_reject``), but it is compared too: undeclared, it is hardly ever empty."""
     errors: List[str] = []
     warnings: List[str] = []
     for node in definition.get("nodes") or []:
@@ -58,29 +59,75 @@ def field_problems(
             if mapping.get("optional") or "default" in mapping:
                 continue
             for path in dict.fromkeys(mapping_paths(mapping)):
-                source, _, rest = path.partition(".")
-                if source != "workflow_input":
-                    output, _, rest = rest.partition(".")
-                    if output.split("[")[0] != "output":
-                        continue
-                if source not in schemas or not rest:
-                    continue
-                found = _missing(schemas[source], _STEP.findall(rest))
-                if found is None:
-                    continue
-                field, known, forbidden = found
-                close = get_close_matches(field, known, n=1, cutoff=0.6)
-                hint = (
-                    f" (did you mean '{close[0]}'?)"
-                    if close
-                    else f" (it has: {', '.join(sorted(known)[:10])})"
-                )
-                where = "the workflow's input" if source == "workflow_input" else f"node '{source}'"
+                if found := _undeclared(schemas, path):
+                    lacks, forbidden = found
+                    (errors if forbidden else warnings).append(
+                        f"Node '{node['node_id']}' input mapping '{name}' reads '{path}', but {lacks}"
+                    )
+        for entry in (node.get("human_config") or {}).get("auto_reject") or []:
+            read = read_by(node, entry["if_empty"])
+            if read and (found := _undeclared(schemas, read)):
+                lacks, forbidden = found
                 (errors if forbidden else warnings).append(
-                    f"Node '{node['node_id']}' input mapping '{name}' reads '{path}', but {where} "
-                    f"{'has' if forbidden else 'declares'} no field '{field}'{hint}"
+                    f"Human node '{node['node_id']}' auto_reject for '{entry['if_empty']}' reads "
+                    f"'{read}', but {lacks}"
                 )
     return errors, warnings
+
+
+def declares(schemas: Dict[str, Any], path: str) -> bool:
+    """Whether the source's schema has the field at ``path`` for sure, in each alternative."""
+    located = _located(path)
+    if located is None or located[0] not in schemas:
+        return False
+    schema = schemas[located[0]]
+    current = list(_alternatives(schema, schema))
+    for step in located[1]:
+        inside = [(option.get("properties") or {}).get(step) for option in current]
+        if not all(isinstance(found, dict) for found in inside):
+            return False
+        current = [option for found in inside for option in _alternatives(found, schema)]
+        if not current:  # only null
+            return False
+    return True
+
+
+def read_by(node: Dict[str, Any], field: str) -> Optional[str]:
+    """The path of a field of the node's mapped input (``request.receipt``) at its source;
+    None if the input doesn't pass a value on as it is."""
+    name, _, inner = field.partition(".")
+    path = copied_path((node.get("input_mapping") or {}).get(name) or {})
+    path = path.removeprefix("$.") if path else None
+    return f"{path}.{inner}" if path and inner else path
+
+
+def _located(path: str) -> Optional[Tuple[str, List[str]]]:
+    """The source of a path (``workflow_input`` or a node) and the steps to the field in it;
+    None if it isn't in a node's output."""
+    source, _, rest = path.partition(".")
+    if source != "workflow_input":
+        output, _, rest = rest.partition(".")
+        if output.split("[")[0] != "output":
+            return None
+    return source, _STEP.findall(rest)
+
+
+def _undeclared(schemas: Dict[str, Any], path: str) -> Optional[Tuple[str, bool]]:
+    """What a source lacks of the path, in words, and whether its schema forbids it; None: it
+    has all of it, or can't be told."""
+    located = _located(path)
+    if located is None or located[0] not in schemas or not located[1]:
+        return None
+    source, steps = located
+    found = _missing(schemas[source], steps)
+    if found is None:
+        return None
+    field, known, forbidden = found
+    close = get_close_matches(field, known, n=1, cutoff=0.6)
+    hint = f"did you mean '{close[0]}'?" if close else f"it has: {', '.join(sorted(known)[:10])}"
+    where = "the workflow's input" if source == "workflow_input" else f"node '{source}'"
+    verb = "has" if forbidden else "declares"
+    return f"{where} {verb} no field '{field}' ({hint})", forbidden
 
 
 def _missing(schema: Any, steps: List[str]) -> Optional[Tuple[str, List[str], bool]]:

@@ -15,7 +15,8 @@ An approval with an answer (an edit, a note) counts as none, since the run would
 nor do those where the person wasn't shown the value: the human node's ``input_mapping`` has
 to pass on what the condition compares, or an object it is in.
 
-Left out are human nodes with ``human_config.suggest_changes: false`` and, unless it is
+A human node that rejects cases itself (``auto_reject``) gets no new limit: beyond it, these
+cases would pass. Left out are human nodes with ``human_config.suggest_changes: false`` and, unless it is
 ``true``, those that approve tool calls (``approves``). A finding names the limits but
 no other value: exceptions are listed by their run and escalation.
 """
@@ -165,6 +166,8 @@ def _finding(
         checks = [c for c in cases if earlier.asks(c.value) and not limit.asks(c.value)]
         if wrong := _wrong_checks(checks, equal_share):
             return _restored(node["node_id"], person, limit, earlier, checks, wrong, equal_share)
+    if person["human_config"].get("auto_reject"):
+        return None  # beyond a new limit nobody, nor the node itself, would reject such cases
     new = _new_limit(limit, cases, min_cases, equal_share)
     if new is None:
         return None
@@ -356,8 +359,12 @@ def _wrong_checks(cases: List[_Case], equal_share: float) -> List[_Case]:
     """The random checks among the cases that people didn't approve, if too many."""
     checks = [case for case in cases if case.record.get("control")]
     wrong = [case for case in checks if not case.approved]
-    many = len(wrong) > (1 - equal_share) * len(checks) + _EPSILON
-    return wrong if many and len(wrong) >= MIN_WRONG_CHECKS else []
+    return wrong if too_many_wrong(len(wrong), len(checks), equal_share) else []
+
+
+def too_many_wrong(wrong: int, checks: int, equal_share: float) -> bool:
+    """Whether so many random checks speak against a change that it should be undone."""
+    return wrong >= MIN_WRONG_CHECKS and wrong > (1 - equal_share) * checks + _EPSILON
 
 
 def _round_limits(old: Decimal, furthest: Decimal) -> List[Decimal]:
@@ -500,4 +507,5 @@ __all__ = [
     "people_and_period",
     "percent",
     "takes_part",
+    "too_many_wrong",
 ]

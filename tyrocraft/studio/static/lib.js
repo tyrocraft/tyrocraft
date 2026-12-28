@@ -311,7 +311,7 @@
     if (shownStatus(run) === "rejected") {
       const node = failedNode(run);
       const person = (run.escalations || []).filter((e) => e.resolution?.outcome === "fail").pop()?.resolution?.responder;
-      const lead = person ? `Rejected by ${person}` : "Rejected";
+      const lead = (run.error || "").includes("' was taken without asking a person") ? "Rejected without asking" : person ? `Rejected by ${person}` : "Rejected";
       return { tone: "rejected", lead, title: lead, node_id: node ? node.node_id : null };
     }
     if (run.status === "failed") {

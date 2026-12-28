@@ -108,6 +108,16 @@ def asked_as_check(decision: Mapping[str, Any]) -> Iterator[None]:
         _is_check.reset(token)
 
 
+def is_limit_check() -> bool:
+    """Whether the running human node is only asked at random, to check a limit."""
+    return _is_check.get()
+
+
+def checkpoint_path(node_id: str) -> str:
+    """The running node's checkpoint path: the same on a rerun, whatever its title."""
+    return "/".join(current_path.get()) or node_id
+
+
 HookFunction = Callable[[Dict[str, Any]], Any]
 
 
@@ -497,6 +507,7 @@ class NodeBase:
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
         calls: Sequence[Dict[str, Any]] = (),
+        checked_field: Optional[str] = None,
     ) -> Tuple[Resolution, str]:
         """Open an escalation and wait for its resolution; the run's clock stops.
 
@@ -512,10 +523,13 @@ class NodeBase:
         """
         store = cast(EscalationStore, self._escalations)
         node_run_id = current_node_run_id.get()
-        # The node's checkpoint path (#306): the same node on a rerun, whatever its title
-        path = "/".join(current_path.get()) or node_id
-        # Only if needed: a store of a user's own may not know it
-        control = {"control": True} if kind == "human_task" and _is_check.get() else {}
+        path = checkpoint_path(node_id)
+        # Only if needed: a store of a user's own may not know them
+        check: Dict[str, Any] = {}
+        if kind == "human_task" and is_limit_check():
+            check["control"] = True
+        if checked_field:
+            check["checked_field"] = checked_field
 
         def take_over_or_open() -> Escalation:
             return store.resume(self._run_id, path, kind, node_run_id) or store.create(
@@ -534,7 +548,7 @@ class NodeBase:
                 timeout_seconds=timeout_seconds,
                 on_timeout=on_timeout,
                 calls=calls,
-                **control,
+                **check,
             )
 
         escalation = await asyncio.to_thread(take_over_or_open)

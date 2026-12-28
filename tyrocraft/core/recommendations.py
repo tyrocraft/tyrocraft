@@ -32,8 +32,8 @@ has a stable ``id``, its ``evidence`` (with the thresholds it met, in words, as 
 difference, an error's share, the share of the run time to gain, or how far a limit
 moves, as a share of it) and, where the change is clear, an
 ``action``: ``changes`` to a copy of the workflow definition (``path`` from the
-definition or, with ``node_id``, from that node; ``value`` to set, or ``scale``
-to multiply a number by).
+definition or, with ``node_id``, from that node; ``value`` to set, ``scale``
+to multiply a number by, or what to ``add`` to a list or ``remove`` from it).
 
 People and MCP clients can add their own (:func:`propose_recommendation`): a change of
 a node's system prompt (kind ``prompt``) or output schema (``schema``), which stays
@@ -810,7 +810,14 @@ def recommendations(
             check_share,
         )
         reasons = reason_findings(
-            status.store, definition, last, since, reason_cases, reason_share, limit_share
+            status.store,
+            definition,
+            last,
+            since,
+            reason_cases,
+            reason_share,
+            limit_share,
+            check_share,
         )
         found += [_rec(**finding) for finding in [*moved, *reasons]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"

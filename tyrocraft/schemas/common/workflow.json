@@ -632,6 +632,33 @@
           "type": "boolean",
           "description": "Whether recommendations may learn from what people decide here: a new limit for the condition that leads here, or a check for a frequent reason for rejection. Unset: yes, unless an action approves tool calls."
         },
+        "auto_reject": {
+          "type": "array",
+          "description": "Cases rejected without asking a person, because a field they would be shown is empty. The first entry whose field is empty applies. A dry run ignores it.",
+          "items": {
+            "type": "object",
+            "required": ["if_empty", "action", "check_share"],
+            "properties": {
+              "if_empty": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The field, from the names in input_mapping on (e.g. 'request.receipt'): empty if it is null, blank, or an empty list or object, or missing although the schema of its source has it"
+              },
+              "action": {
+                "type": "string",
+                "description": "The id of the action taken: a rejection (outcome 'fail' or the id 'reject'), and not the first action"
+              },
+              "response": { "description": "The response of the action, as a person would give it (e.g. the reason)" },
+              "check_share": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Share of these cases that still go to a person, picked at random (0: none)"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/human_action" } }
       },
       "additionalProperties": false

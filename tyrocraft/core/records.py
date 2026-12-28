@@ -200,6 +200,11 @@ class Escalation(Record):
     resolution: Optional[Resolution] = None
     presentation: Optional[str] = Field(None, description="How a run page asks (on a run)")
     control: bool = Field(False, description="Asked only as a random check of a condition's limit")
+    checked_field: Optional[str] = Field(
+        None,
+        description="The empty field for which the node rejects without asking (auto_reject): "
+        "asked as a random check of that",
+    )
 
 
 class EscalationEvent(Record):

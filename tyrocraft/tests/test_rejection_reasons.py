@@ -71,6 +71,7 @@ class Desk:
         outcome: str = "fail",
         shown: Any = None,
         more: Any = None,
+        version: Optional[str] = None,
     ) -> None:
         for _ in range(count):
             self._runs += 1
@@ -83,6 +84,7 @@ class Desk:
                 [choice],
                 run_id=f"run-{self._runs}",
                 workflow_id="expenses",
+                version=version,
                 node_id="ask",
                 context={
                     "request": {"amount": 5, "receipt": "a.pdf"} if shown is None else shown,

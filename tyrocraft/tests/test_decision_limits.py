@@ -372,6 +372,14 @@ class TestSuggestion:
         desk.decide(range(110, 150))
         assert desk.suggested(definition) == []
 
+    def test_not_past_a_node_that_rejects_cases_itself(self, desk: Desk) -> None:
+        """Beyond a new limit, neither a person nor the node would reject them."""
+        desk.decide(range(110, 148))
+        entry = {"if_empty": "amount", "action": "reject", "check_share": 0.2}
+        assert desk.suggested(_workflow())
+        assert desk.suggested(_workflow(human={"auto_reject": [entry]})) == []
+        assert desk.suggested(_workflow(human={"auto_reject": []}))
+
     def test_approvals_of_tool_calls_if_chosen(self, desk: Desk) -> None:
         desk.decide(range(110, 150))
         actions = [{**ACTIONS[0], "approves": ["book"]}, *ACTIONS[1:]]

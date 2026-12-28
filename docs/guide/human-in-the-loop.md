@@ -53,6 +53,28 @@ Let people choose the reason for a rejection from a list. If the same one is fre
 
 The [workflow builder](building-workflows.md) gives every approval such a list, with reasons from the task. In your own code, `reasons_schema(["Receipt is missing"])` of `tyrocraft.core.rejection_reasons` returns the inner schema.
 
+### Rejecting without asking
+
+If people always reject when some field is empty, a human node can do so itself. The recommendations [suggest it](analytics.md#reasons-for-rejection) once enough decisions speak for it, or write it yourself:
+
+```json
+"human_config": {
+  "title": "Approve the expense",
+  "actions": [...],
+  "auto_reject": [
+    {"if_empty": "request.receipt", "action": "reject",
+     "response": {"reason": "Receipt is missing"}, "check_share": 0.2}]
+}
+```
+
+- **When.** `if_empty` is a field of what the person would be shown, from the names in `input_mapping` on. It is empty if it is null, blank, or an empty list or object. The first entry whose field is empty applies.
+- **Missing fields.** A field that isn't there, or only has the `default` of its input, is empty only if the schema of its source (the workflow's input, or a step's output) lists it in exactly that place. Otherwise it may be misspelled or have moved, so a person is asked, and the workflow's page warns of it. A person is also asked if the schema doesn't tell: it has an `allOf` there, the field is in a list, or the source is a loop's item or a step without an output schema.
+- **Steps that failed.** If an input comes from a step that gave nothing, for example because it failed and was skipped, a person is asked. In a workflow that another one runs, that may have happened there, so a missing field is never empty, even if a suggestion counted it as such. But if a step in between, or the workflow that runs this one, passes on an empty value (such as a `default` or the whole output of a skipped step), the node can't tell where it is from, and it counts as empty.
+- **What happens.** The node takes `action` with `response`, as if a person had, with `auto-reject` as the `responder`. There is no escalation. A run that fails by it counts as rejected, and its error names the field.
+- **Random checks.** `check_share` (0 to 1) of these cases still goes to a person, picked at random. The Studio says so on the request, and the escalation has the field as `checked_field`. If people don't reject enough of them, the recommendations suggest to always ask again, also at a node that approves tool calls, but not with `suggest_changes: false`.
+- **Only rejections.** `action` must have the outcome `fail` or the ID `reject`, and must not be the first action. `response` must match its `response_schema`: if a schema in a file doesn't fit, a person is asked.
+- **Never instead of** the random check of a [new limit](analytics.md#decision-limits), nor of a person who was asked in this run before, as when a group around the node is retried or a worker takes the run over. A run that someone resumes is a new one: if nobody had answered yet, the node may reject the case itself. A dry run ignores `auto_reject`.
+
 ## When a node fails
 
 With the error handling strategy `escalate` and `"wait_for_human": true`, a node whose retries are used up waits for a person instead of failing (the `escalation_handler`, if any, is still called first, e.g. to notify someone):
