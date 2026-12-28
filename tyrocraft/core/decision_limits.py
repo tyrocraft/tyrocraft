@@ -29,6 +29,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from .dependency_graph import asks_person
 from .escalations import PATH, RESOLVED, EscalationStore
 from .mappings import copied_path
 from .nosql_engine import NoSQLEngine
@@ -168,6 +169,9 @@ def _finding(
             return _restored(node["node_id"], person, limit, earlier, checks, wrong, equal_share)
     if person["human_config"].get("auto_reject"):
         return None  # beyond a new limit nobody, nor the node itself, would reject such cases
+    config = node["conditional_config"]
+    if asks_person(config.get("if_false" if limit.asks_if else "if_true"), nodes):
+        return None  # another person would decide them, and no random check spares that one
     new = _new_limit(limit, cases, min_cases, equal_share)
     if new is None:
         return None
@@ -241,7 +245,7 @@ def _cases(
 ) -> List[_Case]:
     """What people decided at the node on the values at ``path``, of its last decisions: those
     that this conditional asked for. A run (as in a loop) speaks for a value only once, but
-    each decision against it counts."""
+    each decision against it counts (:func:`same_case`)."""
     shown = shown_as(person, path)
     asked = [node_id, person["node_id"]]
     cases: Dict[Tuple[Any, ...], _Case] = {}
@@ -251,9 +255,14 @@ def _cases(
         value = _number(get_value_by_path(record.get("context"), shown))
         if value is not None:
             case = _Case(value, approved(record["resolution"], person), record)
-            repeated = record.get("run_id") if case.approved else record["escalation_id"]
-            cases.setdefault((case.approved, value, repeated), case)
+            cases.setdefault((case.approved, value, *same_case(record, case.approved)), case)
     return list(cases.values())
+
+
+def same_case(record: Record, is_approval: bool) -> Tuple[Any, ...]:
+    """What decisions of the same case have in common: the run, and, for one against it, also
+    the place in it. There a retry of the nodes around may ask again."""
+    return (record.get("run_id"), None if is_approval else record.get(PATH))
 
 
 def shown_as(person: Record, path: str) -> Optional[str]:
@@ -509,6 +518,7 @@ __all__ = [
     "people_and_period",
     "percent",
     "plain_path",
+    "same_case",
     "shown_as",
     "takes_part",
     "too_many_wrong",

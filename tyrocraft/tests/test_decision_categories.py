@@ -6,9 +6,16 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 
+from tyrocraft.core.decisions import decisions
 from tyrocraft.core.dependency_graph import get_child_node_ids
 from tyrocraft.core.mapping_fields import field_problems
-from tyrocraft.core.recommendations import recommendation_item, recommendations
+from tyrocraft.core.recommendations import (
+    accept_recommendation,
+    dismiss_recommendation,
+    recommendation_item,
+    recommendations,
+    refresh_recommendations,
+)
 from tyrocraft.core.workflow_engine import WorkflowEngine
 from tyrocraft.core.workflow_validator import WorkflowValidator
 from tyrocraft.dry_run import DryRunClient
@@ -272,6 +279,30 @@ class TestNames:
         assert desk.found(_workflow({}, default="ask")) == []
 
 
+class TestInbox:
+    def test_accept_dismiss_and_the_decision_log(self, desk: Categories) -> None:
+        def shown() -> List[str]:
+            definition = _workflow({"travel": "ask", "train": "book"}, default="ask")
+            item = refresh_recommendations(desk.status, "expenses", definition=definition)
+            return [r.id.split(":", 2)[2] for r in item.recommendations] if item else []
+
+        desk.on("travel", 12)
+        desk.on("Miller", 12)
+        assert shown() == ["stop:travel", "unlisted:ask"]
+        accept_recommendation(desk.status, "expenses", "category:check:stop:travel", "ada")
+        dismiss_recommendation(desk.status, "expenses", "category:check:unlisted:ask", "bo")
+        assert shown() == []
+        desk.on("travel", 12)  # it wasn't changed after all
+        desk.on("Smith", 12)  # another category that isn't listed
+        assert shown() == ["stop:travel", "unlisted:ask"]
+        log = decisions(desk.status.store, "expenses")
+        assert [(d.kind, d.accepted, d.by) for d in log] == [
+            ("category", False, "bo"),
+            ("category", True, "ada"),
+        ]
+        assert "Miller" not in str(log)
+
+
 CONTROL = {"cases": {"travel": "ask"}, "share": 0.2}
 
 
@@ -289,6 +320,17 @@ class TestChecks:
         back = _applied(changed, found["action"]["changes"])
         assert back["nodes"][0]["switch_config"]["cases"]["travel"] == "ask"
         assert desk.found(back) == []  # not suggested again while these are known
+
+    def test_a_repeated_answer_is_one_case(self, desk: Categories) -> None:
+        """The nodes around were retried; a loop's items are cases of their own."""
+        changed = _workflow({"travel": "pay"}, control=CONTROL)
+        desk.on("travel", 3, "decline", control=True, run_id="run")
+        assert desk.found(changed) == []
+        for i in range(2):
+            path = f"loop/{i}/check/ask"
+            desk.on("travel", 1, "decline", control=True, run_id="other", path=path)
+        [found] = desk.found(changed)
+        assert found["evidence"]["cases"] == 3
 
     def test_no_button_that_sets_the_old_route_free(self, desk: Categories) -> None:
         """Without the case, it would be a step of its own, which every run runs."""

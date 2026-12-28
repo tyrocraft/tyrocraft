@@ -28,6 +28,7 @@ from .decision_limits import (
     links,
     percent,
     plain_path,
+    same_case,
     shown_as,
     takes_part,
     too_many_wrong,
@@ -146,7 +147,7 @@ def _by_category(node: Record, person: Record, records: List[Record]) -> Dict[st
             continue  # maybe the switch saw no value: it doesn't know this default
         category = str(value)  # as the engine compares it
         same = approved(record["resolution"], person)
-        case = (category, record.get("run_id") if same else record["escalation_id"], same)
+        case = (category, same, *same_case(record, same))
         if case in seen:
             continue
         seen.add(case)
