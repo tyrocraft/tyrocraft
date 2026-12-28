@@ -407,6 +407,7 @@ class TestSideEffects:
         [found] = tools.found(_definition(*groups, error_handling={"strategy": "fail"}))
         assert _choices(found) == [STOP]
         groups[groups.index(skips) - 1]["error_handling"] = {"strategy": "fail"}
+        skips["error_handling"]["max_retries"] = 0
         [found] = tools.found(_definition(*groups, error_handling={"strategy": "fail"}))
         assert _choices(found) == [ASK]  # one of them doesn't deal with it
 
