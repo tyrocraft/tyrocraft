@@ -171,8 +171,10 @@ Groups multiple nodes with a shared execution strategy.
 
 The group's output maps each member's node ID to its output. A failed member fails the group, whose [`error_handling`](#error-handling) then applies, unless the member is marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`): the group goes on without it and leaves it out of its output.
 
-- `"group_execution": "sequential"` (the default) stops at the first member that fails the group; later members don't run. A retry of the group runs all members again.
-- `"group_execution": "parallel"` lets all members finish; the error names every one that failed. A retry of the group runs only those again and keeps the others' outputs.
+- `"group_execution": "sequential"` (the default) stops at the first member that fails the group; later members don't run.
+- `"group_execution": "parallel"` lets all members finish; the error names every one that failed.
+
+A retry of the group [keeps what worked](#error-handling).
 
 ### Aggregator Node
 
@@ -263,7 +265,7 @@ A `for_each` loop runs its iterations one after another. With `max_parallel_iter
 - **Each iteration has its own data.** Its nodes read the current item, the outputs of their own iteration and those from before the loop, not the outputs of other iterations. Leave the default if an iteration builds on the one before; `filter_condition` can't read outputs of the loop's body either. The other loop types always run in sequence, and validation refuses the setting for them.
 - **Results.** `results` is in item order, whatever finishes first, and nodes after the loop that read a body node's output get the last item's.
 - **The limit is per loop** and separate from `max_parallel`: nested parallel loops, and loops that run in parallel, multiply. Mind what a local model server can take.
-- **Failure and limits.** Once an iteration fails, or the token budget or time is used up, no other starts. Those running finish, then the loop fails; its retry runs all of them again. A cancelled run stops them all.
+- **Failure and limits.** Once an iteration fails, or the token budget or time is used up, no other starts. Those running finish, then the loop fails; its retry [keeps what worked](#error-handling) and goes on with the others. A cancelled run stops them all.
 - **Side effects** happen side by side: tools that change something run in any order, and a person may get several questions of the loop at once.
 - **[Agent memory](../../docs/guide/running-workflows.md#agent-memory).** What one iteration learns no longer reaches those that already run.
 
@@ -534,7 +536,7 @@ So with the hashes, a workflow can be improved without touching those that call 
 
 The workflow runs as its own run (`tyrocraft/core/subworkflows.py`):
 
-- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too, as does a new run that [resumes](../../docs/guide/studio.md) a failed one; a node run again (a retry) starts a new child run.
+- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too, as does a new run that [resumes](../../docs/guide/studio.md) a failed one; a node run again (a retry) starts a new child run, which goes on where the failed one stopped if it gets the same input (`resumed_from`). The outputs it restores went through JSON, as in every resumed run: a function that returned a `date` finds a string.
 - It uses the engine's settings (models, MCP servers, registered functions and hooks, escalation store) and its own timeout; the parent run's clock stops while it runs.
 - While a human node of the child waits for a person, the parent run is `suspended` too; the answer resumes both.
 - A failed child run fails the node (`Workflow '<file>' (run <id>) failed: ...`), keeping the child's output; cancelling the parent run cancels the child run.
@@ -745,7 +747,13 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 }
 ```
 
-`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. For an `until_success` loop the default is 0, because its iterations are its attempts. Every strategy except `fail` retries first and only then acts:
+`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. For an `until_success` loop the default is 0, because its iterations are its attempts.
+
+**A retry keeps what worked.** If a group, a loop, a branch or a [workflow node](#workflow-node) is retried, it goes on at the node that failed: nodes that finished keep their output, so a booking isn't made twice because the mail after it failed. It doesn't matter how far out the retry is, or whether a person chose it. The node that failed itself runs again, with all it does. A `for_each` loop keeps its items and what its filter chose.
+
+To run all steps again, for example so that a model writes a new draft when the check after it fails, put them into an [`until_success`](#loop-node) loop. Each of its iterations runs its whole body, also what worked; if the loop itself is retried, or a node around it, it starts over. So a tool that changes something is better placed after such a loop than in it.
+
+Every strategy except `fail` retries first and only then acts:
 
 | Strategy | After the retries are used up |
 |----------|-------------------------------|

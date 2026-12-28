@@ -7,7 +7,7 @@ from typing import Any, Coroutine, Dict, Iterator, List, Set, Tuple, cast
 from ..data_router import DataLayer
 from ..status_logger import current_loop_iteration, current_path
 from ..workflow_exceptions import LoopExecutionError, NodeExecutionError, is_rejection
-from .base import _STOP_ERRORS, NodeExecutionResult
+from .base import _STOP_ERRORS, LoopProgress, NodeExecutionResult
 from .conditions import ConditionBase
 
 
@@ -35,8 +35,14 @@ class LoopNodes(ConditionBase):
                 original_error=ValueError("Group executor not configured"),
                 workflow_id=self._workflow_id,
             )
+        if condition_type == "until_success" and current_path.get() in self._loops:
+            # A retry of the loop or of a node around it: it starts over
+            await self._forget_results()
+        progress = self._loops.setdefault(current_path.get(), LoopProgress())
         if condition_type == "for_each":
-            return await self._execute_for_each(node_id, loop_config, loop_body, max_iterations)
+            return await self._execute_for_each(
+                node_id, loop_config, loop_body, max_iterations, progress
+            )
 
         # The other loop types: count, until_condition, until_success
         iteration_results: List[Dict[str, Any]] = []
@@ -46,19 +52,21 @@ class LoopNodes(ConditionBase):
             try:
                 with self._loop_errors(node_id, iteration, max_iterations):
                     # Check condition before executing (for count type, just iterate)
-                    if condition_type == "until_condition":
+                    # In a retry of the loop, an iteration that had started goes on: the
+                    # outputs are those of later ones until the finished ones are restored
+                    if condition_type == "until_condition" and iteration not in progress.runs:
                         condition = loop_config.get("success_condition", "")
                         if self._evaluate_condition(condition, node_id):
                             break  # this iteration doesn't run
+                        progress.runs[iteration] = True
                     # Execute loop body
                     results = await self._run_loop_body(node_id, loop_body, iteration - 1)
             except LoopExecutionError as e:
                 # until_success tries again, unless a person rejected
-                if (
-                    condition_type != "until_success"
-                    or iteration >= max_iterations
-                    or is_rejection(e)
-                ):
+                if condition_type != "until_success" or is_rejection(e):
+                    raise
+                if iteration >= max_iterations:
+                    await self._forget_results()
                     raise
                 iteration_results.append({})
                 continue
@@ -83,15 +91,32 @@ class LoopNodes(ConditionBase):
             },
         )
 
+    async def _forget_results(self) -> None:
+        """Let the running ``until_success`` loop start over: each of its iterations runs all
+        its nodes. Before it fails, too, for a run that resumes this one."""
+        path = current_path.get()
+        self._loops = {at: p for at, p in self._loops.items() if at[: len(path)] != path}
+        if self._forget_callback is not None:
+            await self._forget_callback()
+
     async def _execute_for_each(
-        self, node_id: str, loop_config: Dict[str, Any], loop_body: List[str], max_iterations: int
+        self,
+        node_id: str,
+        loop_config: Dict[str, Any],
+        loop_body: List[str],
+        max_iterations: int,
+        progress: LoopProgress,
     ) -> NodeExecutionResult:
         """Execute a for_each loop: one iteration for each item that passes the filter,
-        up to ``max_parallel_iterations`` (default 1) at a time."""
+        up to ``max_parallel_iterations`` (default 1) at a time. A retry keeps the items and
+        what the filter said (``progress``), so that each iteration has the same item."""
         limit = loop_config.get("max_parallel_iterations", 1)
         filter_condition = loop_config.get("filter_condition")
         with self._loop_errors(node_id, 0, max_iterations):
-            items = list(self._read_path(loop_config.get("iterate_over", ""), node_id) or [])
+            if progress.items is None:
+                found = self._read_path(loop_config.get("iterate_over", ""), node_id)
+                progress.items = list(found or [])
+        items = progress.items
         filtered_out = 0
         started = 0  # iterations, without the skipped items
 
@@ -104,9 +129,11 @@ class LoopNodes(ConditionBase):
                 if started >= max_iterations:
                     return
                 with self._loop_errors(node_id, index, max_iterations):
-                    if filter_condition and not self._evaluate_condition(
-                        filter_condition, node_id, {"item": item}
-                    ):
+                    if filter_condition and index not in progress.runs:
+                        progress.runs[index] = self._evaluate_condition(
+                            filter_condition, node_id, {"item": item}
+                        )
+                    if not progress.runs.get(index, True):
                         filtered_out += 1
                         continue
                     if limit > 1:  # else the first task node that starts checks it

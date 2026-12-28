@@ -33,7 +33,6 @@ from .nodes.base import (
     NodeExecutionResult,
     WorkflowRunner,
     _awaited,
-    _finished_members,
     _node_deadline,
 )
 from .nodes.conditional import ConditionalNodes
@@ -49,6 +48,7 @@ from .status_logger import (
     WorkflowStatusLogger,
     current_node_run_id,
     current_parent_node,
+    current_path,
 )
 from .status_logger import report_status_async as _status
 from .workflow_exceptions import (
@@ -243,9 +243,10 @@ class NodeExecutor(
         """Set the callback that runs a workflow node's workflow as a child run."""
         self._workflow_runner = runner
 
-    def set_retry_callback(self, callback: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
-        """Set the callback awaited with the node before each retry of it."""
-        self._retry_callback = callback
+    def set_forget_callback(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """Set the callback awaited when the running node, an ``until_success`` loop, starts
+        over or used up its iterations: what its nodes returned must not be used again."""
+        self._forget_callback = callback
 
     def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
         """Set the callback that lists a node's upstream nodes, nearest first.
@@ -310,7 +311,6 @@ class NodeExecutor(
             assert task is not None
             self._loop = asyncio.get_running_loop()
             self._tasks.add(task)
-        members_token = _finished_members.set({})  # for all attempts of this node
         try:
             return await self._execute_node(node)
         except asyncio.CancelledError:
@@ -319,7 +319,6 @@ class NodeExecutor(
                 raise
             raise stopped from None
         finally:
-            _finished_members.reset(members_token)
             if owner:
                 assert task is not None
                 self._tasks.discard(task)
@@ -678,8 +677,6 @@ class NodeExecutor(
             if attempt > 1:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))  # cancel() ends it
                 await self._check_cancelled()
-                if self._retry_callback is not None:
-                    await self._retry_callback(node)
             self._check_deadline(node_id)
             deadline = self.clock.now() + limit if limit else None
             enclosing = _node_deadline.get()
@@ -773,7 +770,8 @@ class NodeExecutor(
         primary_error: Exception,
         start_time: float,
     ) -> NodeExecutionResult:
-        """Run the configured fallback node in place of a failed node."""
+        """Run the configured fallback node in place of a failed node, under a path of its
+        own: what either keeps for a retry isn't the other's."""
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
         fallback_node_id = error_handling.get("fallback_node")
@@ -782,6 +780,7 @@ class NodeExecutor(
         if not self._node_executor_callback:
             error = ValueError("Node executor callback not configured for fallback")
             raise await self._fail(node, error, start_time) from primary_error
+        path_token = current_path.set((*current_path.get(), fallback_node_id))
         try:
             fallback_result = await _awaited(
                 self._node_executor_callback({"node_id": fallback_node_id})
@@ -799,6 +798,8 @@ class NodeExecutor(
                 original_error=combined,
                 workflow_id=self._workflow_id,
             ) from fallback_error
+        finally:
+            current_path.reset(path_token)
 
         result = NodeExecutionResult(
             node_id=node_id,

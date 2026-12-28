@@ -107,7 +107,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
   - `resume.py`: What a run that resumes another one reuses, also with a changed workflow (#355).
   - `run.py`: Run: one run of a workflow, from its start to its result.
-  - `run_checkpoints.py`: RunCheckpoints: what one run restores from its checkpoints and saves to them.
+  - `run_checkpoints.py`: RunCheckpoints: what finished in one run, for a retry in it, and its checkpoints.
   - `schema_comparator.py`: SchemaComparator: fields an input and an output schema share, and those to derive.
   - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
   - `schema_loader.py`: SchemaLoader: cached schema files, with `$ref` resolved and object `allOf` merged.

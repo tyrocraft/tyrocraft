@@ -111,17 +111,14 @@ class ConditionalNodes(ConditionBase):
                 result = by and self._evaluate_condition(by["condition"], node_id)
                 if by and config.get("if_true" if result else "if_false") == person:
                     return False
-            case = "/".join((self._run_id, *current_path.get()))
-            if case in self._extra_asked or person in await self._asked_before([person]):
+            if person in await self._asked_before([person]):
                 return True
             if not in_control_group(current_node_run_id.get() or uuid.uuid4().hex, extra.share):
                 return False
             # A field that only the usual cases have would fail the person's node
             self._data_router.route_input(nodes[person].get("input_mapping", {}), person)
-            if await asyncio.to_thread(store.reserve_check, extra.per_week, case):
-                self._extra_asked.add(case)
-                return True
-            return False
+            case = "/".join((self._run_id, *current_path.get()))
+            return await asyncio.to_thread(store.reserve_check, extra.per_week, case)
         except Exception:
             logger.warning("Node %s: an extra check failed", node_id, exc_info=True)
             return False

@@ -1,6 +1,7 @@
 """Failed members of groups and loop bodies (#527): what fails, retries or goes on."""
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -8,6 +9,7 @@ import pytest
 
 from tyrocraft.core import WorkflowEngine, WorkflowExecutionResult
 from tyrocraft.core.checkpoints import CheckpointStore
+from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.nosql_engine import TinyDBEngine
 from tyrocraft.tests.test_rejections import Run as RunWithPerson
 from tyrocraft.tests.test_rejections import (
@@ -111,13 +113,238 @@ def test_a_retried_parallel_group_runs_only_its_failed_members_again() -> None:
     }
 
 
-def test_a_loop_around_it_runs_all_members_again() -> None:
-    """The kept members are those of one execution of the group."""
-    inner = _group("inner", "first", "bad", execution="parallel", **FAIL)
-    run = Run([_loop("outer", "inner"), inner, _call("first"), _call("bad")], {"bad": [1]})
+@pytest.mark.parametrize("execution", ["sequential", "parallel"])
+@pytest.mark.parametrize("config", [LOOPS[k] for k in LOOPS if k != "until_condition"])
+def test_a_loop_around_it_keeps_them_too(config: Dict[str, Any], execution: str) -> None:
+    """Not ``until_success``: its iterations run all nodes."""
+    inner = _group("inner", "first", "bad", execution=execution, **FAIL)
+    loop = _loop("outer", "inner", **config)
+    run = Run([loop, inner, _call("first"), _call("bad")], {"bad": [1]})
 
     assert run.result.success, run.result.error
-    assert (run.count("first"), run.count("bad")) == (2, 2)
+    each, again = "iterate_over" in config, config.get("condition_type") == "until_success"
+    assert (run.count("first"), run.count("bad")) == ((2, 3) if each else (1 + again, 2))
+
+
+def test_a_retried_sequential_group_goes_on_at_its_failed_member() -> None:
+    group = _group("group", "first", "soft", "bad", "last")
+    bad = _call("bad", dependencies=["first"])
+    bad["input_mapping"] = {"seen": {"from": "first.output.call"}}
+    nodes = [group, _call("first"), _call("soft", **GRACEFUL), bad, _call("last")]
+    run = Run(nodes, {"bad": [1, 2], "soft": ALWAYS})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "soft", "bad", "bad", "bad", "last"]
+    output = run.result.node_results["group"].output
+    assert {node_id: o["call"] for node_id, o in output.items()} == {
+        "first": 1,
+        "bad": 3,
+        "last": 1,
+    }
+    assert output["bad"]["seen"] == 1
+
+
+def test_a_retry_that_a_person_decides_keeps_what_worked() -> None:
+    def engine() -> WorkflowEngine:
+        return WorkflowEngine(escalations=EscalationStore(TinyDBEngine(":memory:"), 0.01))
+
+    asks = {"strategy": "escalate", "max_retries": 0, "wait_for_human": True}
+    unanswered = {"timeout_seconds": 0.01, "on_timeout": "retry"}  # as if someone chose it
+    handling = {**asks, "escalation": unanswered}
+    group = _group("group", "first", "bad", error_handling=handling)
+    run = Run([group, _call("first"), _call("bad")], {"bad": [1, 2]}, engine)
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad", "bad", "bad"]
+
+
+@pytest.mark.parametrize("parallel", [1, 2])
+def test_a_retried_loop_goes_on_at_its_failed_node(parallel: int) -> None:
+    """In the reported case, the first person's trip was booked again."""
+    loop = _loop("outer", "book", "mail", **EACH, max_parallel_iterations=parallel)
+    book, mail = _call("book"), _call("mail", dependencies=["book"])
+    book["input_mapping"] = {"item": {"from": "outer_current_item.output"}}
+    mail["input_mapping"] = {"trip": {"from": "book.output.item"}}
+    run = Run([loop, book, mail], {"mail": [2]})
+
+    assert run.result.success, run.result.error
+    assert (run.count("book"), run.count("mail")) == (2, 3)
+    results = run.result.node_results["outer"].output["results"]
+    assert [(r["book"]["item"], r["mail"]["trip"]) for r in results] == [(1, 1), (2, 2)]
+
+
+def test_a_retried_until_condition_loop_does_not_end_early() -> None:
+    """Its condition is met by the outputs of the failed attempt's last iteration."""
+    config = {"condition_type": "until_condition", "success_condition": "first.output.call == 3"}
+    loop = _loop("outer", "first", "bad", "last", **config)
+    run = Run([loop, _call("first"), _call("bad"), _call("last")], {"bad": [3]})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad", "last"] * 2 + ["first", "bad", "bad", "last"]
+    results = run.result.node_results["outer"].output["results"]
+    assert [r["first"]["call"] for r in results] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("around", [False, True])
+def test_a_retried_until_success_loop_starts_over(around: bool) -> None:
+    """Also what is nested in it, if it is retried itself or a group around it. The loop in
+    it checks its condition again: now it is met."""
+    settings: Dict[str, Any] = {"condition_type": "until_success", "max_iterations": 2}
+    retried = {"error_handling": {"strategy": "retry", "max_retries": 1}}
+    until = {"condition_type": "until_condition", "success_condition": "first.output.call == 3"}
+    loop = {**_loop("loop", "first", "inner", **settings), **(FAIL if around else retried)}
+    nodes = [loop, _call("first"), _loop("inner", "bad", "last", **until, max_iterations=1)]
+    nodes += [_call("bad"), _call("last")]
+    nodes[2].update(FAIL)
+    if around:
+        nodes += [{**_group("group", "before", "loop"), **retried}, _call("before")]
+    run = Run(nodes, {"bad": [1, 2]})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["before"] * around + ["first", "bad"] * 2 + ["first"]
+
+
+def test_an_until_success_loop_that_timed_out_starts_over() -> None:
+    """The draft that failed its check must not pass in the retry."""
+    calls: List[str] = []
+
+    def run(data: Any, context: Any) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if calls == ["first", "bad"]:
+            raise ValueError("a bad draft")
+        if calls == ["first", "bad"] * 2:
+            time.sleep(1.1)
+        return {"call": calls.count(context.node_id)}
+
+    engine = WorkflowEngine()
+    engine.register_function("run", run)
+    loop = _loop("loop", "first", "bad", condition_type="until_success")
+    loop["timeout"] = {"value": 1, "unit": "seconds"}
+    loop["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    definition = _workflow("parent", loop, _call("first"), _call("bad"))
+    result = asyncio.run(engine.execute_async(definition, {"n": 3}))
+    assert result.success, result.error
+    assert calls == ["first", "bad"] * 3
+    assert result.node_results["loop"].output["results"][0]["first"] == {"call": 3}
+
+
+def test_a_retried_loop_gives_each_iteration_the_same_item() -> None:
+    """Its filter reads an output of its body, which is that of a later iteration by then."""
+    calls: List[Any] = []
+
+    def run(data: Any, context: Any) -> Dict[str, Any]:
+        calls.append((context.node_id, data["item"]))
+        if len(calls) == 6:
+            raise ValueError("the third mail")
+        return dict(data)
+
+    engine = WorkflowEngine()
+    engine.register_function("run", run)
+    item = {"input_mapping": {"item": {"from": "loop_current_item.output"}}}
+    config = {**EACH, "filter_condition": "item != book.output.item"}
+    loop = _loop("loop", "book", "mail", **config, max_iterations=9)
+    loop["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    definition = _workflow("parent", loop, _call("book", **item), _call("mail", **item))
+    result = asyncio.run(engine.execute_async(definition, {"n": 3, "items": [1, 2, 1, 1, 3]}))
+    assert result.success, result.error
+    assert [item for node_id, item in calls if node_id == "book"] == [1, 2, 1, 3]
+    assert [item for node_id, item in calls if node_id == "mail"] == [1, 2, 1, 1, 3]
+
+
+def _with_fallback(node: Node, fallback: str) -> Node:
+    handling = {"strategy": "fallback", "fallback_node": fallback, "max_retries": 0}
+    return {**node, "error_handling": handling}
+
+
+@pytest.mark.parametrize("kind", [_conditional, _switch])
+def test_a_fallback_decides_itself(kind: Callable[[str, str], Node]) -> None:
+    main = _with_fallback(_conditional("main", "bad"), "other")
+    run = Run([main, kind("other", "good"), _call("bad"), _call("good")], {"bad": ALWAYS})
+    assert run.result.success, run.result.error
+    assert run.calls == ["bad", "good"]
+
+
+def test_a_fallback_checks_its_own_condition() -> None:
+    met = {"condition_type": "until_condition", "success_condition": "workflow_input.n == 3"}
+    main = _with_fallback(_loop("main", "bad", **{**met, "success_condition": "false"}), "other")
+    run = Run([main, _loop("other", "good", **met), _call("bad"), _call("good")], {"bad": ALWAYS})
+    assert run.result.success, run.result.error
+    assert run.calls == ["bad"]
+
+
+def test_a_fallback_that_starts_over_keeps_what_worked_before_it() -> None:
+    group = _group("around", "main", error_handling={"strategy": "retry", "max_retries": 1})
+    main = _with_fallback(_group("main", "first", "bad"), "other")
+    other = _loop("other", "good", condition_type="until_success", max_iterations=1)
+    nodes = [group, main, other, _call("first"), _call("bad"), _call("good")]
+    run = Run(nodes, {"bad": [1], "good": ALWAYS})
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad", "good", "bad"]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("main", [_loop("main", "bad"), _call("main"), _conditional("main", "bad")])
+def test_a_resumed_run_goes_on_in_a_fallback(main: Node, changed: bool) -> None:
+    checkpoints = CheckpointStore(TinyDBEngine(":memory:"))
+
+    def engine() -> WorkflowEngine:
+        return WorkflowEngine(checkpoints=checkpoints)
+
+    nodes = [_with_fallback(main, "other"), _group("other", "first", "last", **FAIL)]
+    nodes += [_call("first"), _call("last")] + [_call("bad")] * (main["node_type"] != "function")
+    broken = {"main": ALWAYS, "bad": ALWAYS}
+    failed = Run(nodes, {**broken, "last": ALWAYS}, engine)
+    assert not failed.result.success and failed.calls[1:] == ["first", "last"]
+
+    if changed:
+        nodes[2] = _call("first", input_mapping={"n": {"from": "workflow_input.n"}})
+    run_engine = engine()
+    plan = run_engine.resumption(checkpoints, None).plan("r1", _workflow("parent", *nodes))
+    actions = {n["node_id"]: n["action"] for n in plan.nodes}
+    assert actions["first"] == ("run" if changed else "reuse")
+    whole = run_engine.resumption(checkpoints, None).plan(
+        "r1", _workflow("parent", *nodes), from_node="main"
+    )
+    assert "first" in whole.repeated["r1"]  # to warn of what it may have done
+    checkpoints.resume("r1", "r2", plan.docs, plan.fresh, plan.repeated["r1"])
+    resumed = Run(nodes, broken, engine, run_id="r2")
+    assert resumed.result.success, resumed.result.error
+    assert resumed.calls[1:] == ["first"] * changed + ["last"]
+
+
+def test_a_retried_until_success_loop_decides_again() -> None:
+    config = {"condition": "first.output.call == 3", "if_true": "good", "if_false": "bad"}
+    check = {**_conditional("check", "bad"), "conditional_config": config, **FAIL}
+    settings: Dict[str, Any] = {"condition_type": "until_success", "max_iterations": 2}
+    loop = _loop("loop", "first", "check", **settings)
+    loop["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    run = Run([loop, _call("first"), check, _call("good"), _call("bad")], {"bad": ALWAYS})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad"] * 2 + ["first", "good"]
+
+
+def test_a_run_that_resumes_a_failed_until_success_loop_starts_it_over() -> None:
+    checkpoints = CheckpointStore(TinyDBEngine(":memory:"))
+
+    def engine() -> WorkflowEngine:
+        return WorkflowEngine(checkpoints=checkpoints)
+
+    loop = _loop("loop", "first", "bad", condition_type="until_success", max_iterations=2)
+    nodes = [_call("before"), loop, _call("first"), _call("bad")]
+    assert not Run(nodes, {"bad": ALWAYS}, engine).result.success
+    checkpoints.resume("r1", "r2")
+    resumed = Run(nodes, {}, engine, run_id="r2")
+    assert resumed.result.success, resumed.result.error
+    assert resumed.calls == ["first", "bad"]
+
+
+def test_a_retried_conditional_keeps_its_branch() -> None:
+    nodes = [_conditional("outer", "group"), _group("group", "first", "bad", **FAIL)]
+    run = Run([*nodes, _call("first"), _call("bad")], {"bad": [1]})
+
+    assert run.result.success, run.result.error
+    assert run.calls == ["first", "bad", "bad"]
 
 
 def test_a_failed_parallel_group_names_all_failed_members() -> None:
@@ -239,6 +466,7 @@ def test_a_new_run_resumes_a_retried_parallel_group_at_its_failed_members() -> N
     assert not failed.result.success
     assert (failed.count("first"), failed.count("soft")) == (1, 1)
     assert failed.count("bad") == 9  # both groups retry
+    assert failed.count("second") == 1
 
     checkpoints.resume("r1", "r2")
     resumed = Run(nodes, {}, engine, run_id="r2")

@@ -226,6 +226,48 @@ def test_resuming_warns_of_side_effects_it_may_repeat(ctx: AppContext, model: Mo
     assert uc.resume_run(ctx, run_id).warnings == expected
 
 
+def test_a_call_is_counted_once_however_often_its_child_run_was_retried(
+    ctx: AppContext, model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    child = json.loads((ctx.workflows_dir / "w.json").read_text())
+    child["nodes"] = [_task("first"), _task("last", "first")]
+    (ctx.workflows_dir / "w.json").write_text(json.dumps(child))
+    answer = model.chat.completions.create
+
+    def once(**request: Any) -> Any:
+        try:
+            return answer(**request)
+        finally:
+            model.down = True
+
+    model.chat.completions.create = once
+    call = {
+        "node_id": "call",
+        "node_type": "workflow",
+        "dependencies": [],
+        "input_mapping": {},
+        "workflow_config": {"workflow": "w.json"},
+        "error_handling": {"strategy": "retry", "max_retries": 2},
+    }
+    parent = {**child, "workflow_id": "parent", "nodes": [call]}
+    (ctx.workflows_dir / "parent.json").write_text(json.dumps(parent))
+    run_id = uc.start_run(ctx, "parent.json", {})
+    _status(ctx, run_id, "failed")
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    children = status.child_runs(run_id)
+    assert len(children) == 3
+    [first] = [n for n in status.get_node_runs(children[0].run_id) if n.node_id == "first"]
+    token = current_node_run_id.set(first.node_run_id)
+    booked = {"node_id": "first", "server": "mail", "tool": "send", "status": "succeeded"}
+    status.tool_called(children[0].run_id, booked)
+    current_node_run_id.reset(token)
+
+    plan = uc.resume_plan(ctx, run_id, from_node="call")
+    [warning] = plan.warnings
+    assert "'first' runs again" in warning and "(1 call)" in warning
+
+
 # ------------------------------------------------------ with a changed workflow
 
 

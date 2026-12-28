@@ -139,10 +139,14 @@ class RunLogger(WorkflowStatusLogger):
         self.on_start: Callable[[str], None] = on_start or (lambda run_id: None)
 
     def workflow_started(
-        self, run_id: str, workflow_definition: Record, parent: Optional[Tuple[str, str]] = None
+        self,
+        run_id: str,
+        workflow_definition: Record,
+        parent: Optional[Tuple[str, str]] = None,
+        resumed_from: Optional[str] = None,
     ) -> None:
         try:
-            super().workflow_started(run_id, workflow_definition, parent)
+            super().workflow_started(run_id, workflow_definition, parent, resumed_from)
         finally:
             if parent is None:  # a workflow node's child run is not the run started
                 self.on_start(run_id)
@@ -984,7 +988,7 @@ def _resume_warnings(
     repeat: those of node executions that didn't succeed, in the run and its child
     runs, and of finished nodes that run again."""
     checkpoints = CheckpointStore(status.store)
-    calls: Dict[Tuple[str, str], int] = {}
+    calls: Dict[Tuple[str, str], Set[Optional[str]]] = {}  # the IDs: runs can resume the same one
     servers = ctx.mcp_config()
 
     def repeated(call: ToolCall) -> bool:
@@ -1006,7 +1010,7 @@ def _resume_warnings(
         for call in made:
             if again(str(call.node_id), call.node_run_id in finished):
                 key = (str(call.node_id), f"{call.server}/{call.tool}")
-                calls[key] = calls.get(key, 0) + 1
+                calls.setdefault(key, set()).add(call.tool_call_id)
 
     def visit(each: RunSummary, whole: bool) -> None:
         """``whole``: nothing of the run is reused."""
@@ -1023,8 +1027,8 @@ def _resume_warnings(
     visit(run, False)
     return [
         f"Node '{node_id}' runs again and may repeat what it already did with {tool} "
-        f"({number} call{'s' if number > 1 else ''})"
-        for (node_id, tool), number in calls.items()
+        f"({len(made)} call{'s' if len(made) > 1 else ''})"
+        for (node_id, tool), made in calls.items()
     ]
 
 

@@ -73,7 +73,7 @@ If people always reject when some field is empty, a human node can do so itself.
 - **What happens.** The node takes `action` with `response`, as if a person had, with `auto-reject` as the `responder`. There is no escalation. A run that fails by it counts as rejected, and its error names the field.
 - **Random checks.** `check_share` (0 to 1) of these cases still goes to a person, picked at random. The Studio says so on the request, and the escalation has the field as `checked_field`. If people don't reject enough of them, the recommendations suggest to always ask again, also at a node that approves tool calls, but not with `suggest_changes: false`.
 - **Only rejections.** `action` must have the outcome `fail` or the ID `reject`, and must not be the first action. `response` must match its `response_schema`: if a schema in a file doesn't fit, a person is asked.
-- **Never instead of** the random check of a [new limit](analytics.md#decision-limits), nor of a person who was asked in this run before, as when a group around the node is retried or a worker takes the run over. A run that someone resumes is a new one: if nobody had answered yet, the node may reject the case itself. A dry run ignores `auto_reject`.
+- **Never instead of** the random check of a [new limit](analytics.md#decision-limits), nor of a person who was asked in this run before, as when an `until_success` loop around the node starts over or a worker takes the run over. A run that someone resumes is a new one: if nobody had answered yet, the node may reject the case itself. A dry run ignores `auto_reject`.
 
 ## When a node fails
 

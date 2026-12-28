@@ -11,7 +11,8 @@ whether the new run restores it:
   timeouts, retries, token limits or orchestration hints.
 - A loop that hadn't finished keeps its finished iterations, whatever changed in its
   body, and goes on with the others (iterations that ran side by side may leave gaps);
-  a different body or list of items starts it over.
+  a different body or list of items starts it over. An ``until_success`` loop that used
+  up its iterations has none left to keep.
 - A workflow node that hadn't finished resumes its child run by the same rules. A
   finished one runs again if its child workflow changed.
 - A node chosen to resume from (#358) runs again as if it had changed. In a loop
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .assets import AssetCatalog, used_assets
-from .checkpoints import CheckpointStore, belongs_to, furthest, is_restorable
+from .checkpoints import CheckpointStore, belongs_to, is_restorable
 from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
 from .status_logger import WorkflowStatusLogger
 from .subworkflows import child_run_id
@@ -167,19 +168,26 @@ class Resumption:
             resumes = self.checkpoints.resumes(resumes["resumed_from"])
         return None
 
+    def ran_same(self, run_id: str, definition: Definition, workflow_input: Any = None) -> bool:
+        """Whether an ended run's checkpoints are of the same workflow, and with the same
+        input, if given."""
+        start = self.checkpoints.start(run_id) or {}
+        return (start.get("definition") or {}).get("workflow_id") == definition.get(
+            "workflow_id"
+        ) and (workflow_input is None or _same(start.get("workflow_input"), workflow_input))
+
     def _furthest_child(
         self, run_id: str, path: str, definition: Definition, workflow_input: Any = None
     ) -> Optional[str]:
         children, attempt = [], 1
+        recorded = self.checkpoints.children(run_id).get(path, [])
         while True:
             child = child_run_id(run_id, path, attempt)
-            start = self.checkpoints.start(child) or {}
-            ran = start.get("definition") or {}
-            if ran.get("workflow_id") == definition.get("workflow_id") and (
-                workflow_input is None or _same(start.get("workflow_input"), workflow_input)
-            ):
+            if self.ran_same(child, definition, workflow_input):
                 children.append(child)
-            if self.status is None or self.status.get_run(child, include_nodes=False) is None:
+            if not (child in recorded or self.checkpoints.started(child)) and (
+                self.status is None or self.status.get_run(child, include_nodes=False) is None
+            ):
                 break
             attempt += 1
         return max(children, key=self.checkpoints.restorable) if children else None
@@ -287,7 +295,9 @@ class _Walk:
         self.resumption, self.run_id, self.changes = resumption, run_id, changes
         self.edits = changes  # without the node chosen to run again
         self.nodes = {n["node_id"]: n for n in definition["nodes"]}
-        docs = furthest(resumption.checkpoints.documents(run_id))
+        settings = definition.get("global_config") or {}
+        self.default_handling = settings.get("default_error_handling") or {}
+        docs = resumption.checkpoints.documents(run_id)
         self.docs = [
             d
             for d in docs
@@ -371,11 +381,16 @@ class _Walk:
         if rerun is not None:
             entry.update(action=RUN, reason=rerun)
             self._drop(path)
-            self.result.repeated[self.run_id].update(inside)
+            # Also what finished in the fallback of a node that hadn't
+            finished = [d["node_id"] for p, d in self.finished.items() if p.startswith(f"{path}/")]
+            self.result.repeated[self.run_id].update(inside, finished)
         elif path in self.finished:
             entry.update(action=REUSE, reason="finished")
         else:
             self._go_on(node_id, path, entry)
+            fallback = self._fallback(node_id)
+            if fallback and self.started(fallback, f"{path}/{fallback}"):
+                self.visit(fallback, f"{path}/{fallback}", node_id)
         if rerun is not None or changed is not None:
             origin = self.tainted[source] if source is not None else changed or node_id
             for n in inside:
@@ -433,14 +448,9 @@ class _Walk:
 
     def _last_iteration(self, path: str) -> int:
         """The last iteration of the loop at ``path`` that a checkpoint is from, -1 without."""
-        return max(
-            (
-                int(key[len(path) + 1 :].split("/", 1)[0])
-                for d in self.docs
-                if (key := d.get("path") or d.get("choice_path") or "").startswith(f"{path}/")
-            ),
-            default=-1,
-        )
+        keys = [d.get("path") or d.get("choice_path") or "" for d in self.docs]
+        below = [k[len(path) + 1 :].split("/", 1)[0] for k in keys if k.startswith(f"{path}/")]
+        return max((int(at) for at in below if at.isdigit()), default=-1)  # else its fallback
 
     def _chosen_in(self, path: str) -> bool:
         """Whether the run resumes from a node in the container at ``path``."""
@@ -490,6 +500,12 @@ class _Walk:
                 found.append(current)
                 pending += self._children(self.nodes[current])
         return found
+
+    def _fallback(self, node_id: str) -> Optional[str]:
+        """The node that runs in place of this one if it fails."""
+        handling = {**self.default_handling, **(self.nodes[node_id].get("error_handling") or {})}
+        fallback = handling.get("fallback_node") if handling.get("strategy") == "fallback" else None
+        return fallback if fallback in self.nodes else None
 
     def _fallbacks(self, path: str) -> List[str]:
         """The fallback node whose output the finished node at ``path`` has, if any."""

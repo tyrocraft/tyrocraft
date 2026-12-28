@@ -89,12 +89,6 @@ _node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar
     "node_deadline", default=None
 )
 
-# The members of the running node (a parallel group) that finished, by ID: a retry of the
-# node keeps their results and runs only the others again
-_finished_members: ContextVar[Optional[Dict[str, "NodeExecutionResult"]]] = ContextVar(
-    "finished_members", default=None
-)
-
 # Whether the running human node is only asked at random, to check a limit
 _is_check: ContextVar[bool] = ContextVar("is_check", default=False)
 
@@ -171,6 +165,17 @@ class RunClock:
                 self._waiting -= 1
                 if not self._waiting:
                     self._paused += time.time() - self._since
+
+
+@dataclass
+class LoopProgress:
+    """What a loop decided, so that a retry of it or of a node around it decides the same."""
+
+    #: A for_each loop's items
+    items: Optional[List[Any]] = None
+    #: By item index: whether it passed the filter. Of an until_condition loop: the
+    #: iterations that started
+    runs: Dict[int, bool] = field(default_factory=dict)
 
 
 @dataclass
@@ -290,7 +295,6 @@ class NodeBase:
             extra_checks: Random checks of the cases that a limit asks nobody about
         """
         self._extra_checks = extra_checks
-        self._extra_asked: Set[str] = set()  # the cases that they sent to a person
         self._unattended_tools = frozenset(unattended_tools)
         self._definition = definition or {}
         self._resumed_runs = resumed_runs
@@ -356,7 +360,9 @@ class NodeBase:
         self._branch_runner: Optional[BranchRunner] = None
         self._workflow_runner: Optional[WorkflowRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
-        self._retry_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
+        self._forget_callback: Optional[Callable[[], Awaitable[None]]] = None
+        # What the loops that started decided, by path
+        self._loops: Dict[Tuple[str, ...], LoopProgress] = {}
 
     def _current_deadline(self) -> Optional[float]:
         """The earliest of the workflow deadline and the enclosing node attempt's."""
