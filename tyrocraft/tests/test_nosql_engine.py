@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -19,6 +20,7 @@ from tyrocraft.core.nosql_engine import (
     TinyDBEngine,
     copy_store,
     is_sqlite_store,
+    open_engine,
     open_store,
     store_problem,
 )
@@ -816,6 +818,42 @@ class TestSQLiteStore:
             assert isinstance(second, TinyDBEngine)
             first.insert("c", {"x": 1})
             assert second.count("c") == 1
+
+    def test_opening_a_new_tinydb_store_writes_nothing(self, tmp_path):
+        # Another instance may have written its first documents by then (Studio pages and runs)
+        path = tmp_path / "new.json"
+        for _ in range(2):
+            open_engine(path).close()
+            assert path.read_bytes() == b""
+
+    def test_a_first_write_survives_another_instance(self, tmp_path):
+        class Late(threading.Thread):
+            def __init__(self, path):
+                super().__init__()
+                self.path = path
+                self.start()
+
+            def run(self):
+                TinyDBEngine(self.path).insert("c", {"x": 1})
+
+        stat, late = Path.stat, []
+
+        def stat_then_write(path, **kwargs):
+            found = stat(path, **kwargs)
+            if path.name == "status.db" and not late:
+                late.append(Late(str(path)))
+                late[0].join(0.3)  # it waits until this instance is ready
+            return found
+
+        path = tmp_path / "status.db"
+        with patch.object(Path, "stat", stat_then_write), TinyDBEngine(str(path)) as engine:
+            late[0].join()
+            engine.refresh()
+            assert engine.count("c") == 1
+
+    @pytest.mark.parametrize("location", ["a\0b", "a\0b.json", "sqlite:new.db"])
+    def test_a_location_that_cannot_be_meant(self, location):
+        assert store_problem(location, creatable=True)
 
     def test_a_directory_is_no_store(self, tmp_path):
         for location in (str(tmp_path), f"sqlite:///{tmp_path}"):

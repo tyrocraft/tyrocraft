@@ -332,6 +332,9 @@ class NoSQLEngine(ABC):
         pass
 
 
+_new_tinydb_lock = threading.Lock()
+
+
 class TinyDBEngine(NoSQLEngine):
     """
     TinyDB implementation of the NoSQL engine.
@@ -378,10 +381,12 @@ class TinyDBEngine(NoSQLEngine):
         if db_path == ":memory:":
             self._db = TinyDB(storage=MemoryStorage)
         else:
-            self._db = TinyDB(db_path)
-            if not Path(db_path).stat().st_size:
-                # So that is_sqlite_store() doesn't take it for a new store before its first write
-                self._db.storage.write({})
+            with _new_tinydb_lock:  # or another instance could write before the size is known
+                self._db = TinyDB(db_path)
+                path = Path(db_path)
+                if path.suffix.lower() != ".json" and not path.stat().st_size:
+                    # Or is_sqlite_store() takes it for a new SQLite store before its first write
+                    self._db.storage.write({})
 
     def _get_table(self, collection: str) -> Any:
         """Get or create a table for a collection."""
@@ -1262,6 +1267,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     it creates it (:func:`is_sqlite_store`).
     """
     path = Path(store_file(location))
+    if "\0" in location:
+        return "not a path that can be used"
     try:
         if str(path) == ":memory:" or path.is_file():
             return None
@@ -1270,6 +1277,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
         path.parent.is_dir()
     except (OSError, ValueError):  # a name too long, a null byte
         return "not a path that can be used"
+    if creatable and path.name.startswith("sqlite:"):
+        return f"write {SQLITE_SCHEME}path, with three slashes"
     if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"

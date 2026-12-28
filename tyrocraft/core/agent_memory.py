@@ -363,7 +363,7 @@ class NodeMemory:
 
     Args:
         store: NoSQL engine for the lessons (default: in-memory TinyDB); any
-            :class:`NoSQLEngine` works, e.g. a file-backed TinyDB or your own backend
+            :class:`NoSQLEngine` works, e.g. a SQLite store or your own backend
         collection: Collection of the lessons
     """
 

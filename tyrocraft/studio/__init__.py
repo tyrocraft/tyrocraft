@@ -8,7 +8,7 @@ It also shows the workflow definitions in a directory: each one's validation
 result, graph and execution plan; and the JSON schemas workflows use.
 Needs the ``studio`` extra (``pip install -e ".[studio]"`` in a checkout)::
 
-    tyrocraft studio --store ./data/status.json --workflows ./workflows
+    tyrocraft studio --store ./data/status.sqlite --workflows ./workflows
 
 or, in Python, ``create_app(store_path, workflows_dir)`` for any ASGI server.
 
