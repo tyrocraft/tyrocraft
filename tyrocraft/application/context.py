@@ -55,6 +55,15 @@ def _file_id(store: str) -> Optional[Tuple[int, int]]:
     return found.st_dev, found.st_ino
 
 
+def _check_store(store: str) -> None:
+    """Upgrade the store at a location if need be, or say at once that it can't be used."""
+    if Path(store_file(store)).is_file():
+        try:
+            open_store(store, auto_create_dir=False).close()
+        except StoreFormatError as e:
+            raise SettingsError({"store": str(e)}) from e
+
+
 def _openai_client(settings: StudioSettings, send_key: bool = True) -> ChatCompletionsClient:
     api_key = (send_key and os.environ.get(settings.api_key_env)) or "not-needed"
     return cast(ChatCompletionsClient, openai_client(settings.base_url, api_key))
@@ -182,11 +191,7 @@ class AppContext:
         store = initial.resolve_store(root, initial.store)
         if store is None:
             raise SettingsError({"store": "not set: pass a store or set one in the settings"})
-        if Path(store_file(store)).is_file():
-            try:
-                open_store(store, auto_create_dir=False).close()
-            except StoreFormatError as e:  # say so at once, not in the middle of something
-                raise SettingsError({"store": str(e)}) from e
+        _check_store(store)
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
         return cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
 
@@ -196,6 +201,7 @@ class AppContext:
 
         root = Path.cwd()
         store = cast(str, StudioSettings().resolve_store(root, str(location)))
+        _check_store(store)
         return cls(root, StudioSettings(store=store), store)
 
     def key_withheld(self) -> bool:

@@ -125,4 +125,9 @@ def test_an_old_store_that_can_only_be_read_is_refused(tmp_path: Path) -> None:
     check_format(store)
     store._conn.execute("PRAGMA query_only = ON")  # type: ignore[attr-defined]
     check_format(store)  # of this format: nothing to write
+    store._conn.execute("PRAGMA query_only = OFF")  # type: ignore[attr-defined]
+    store.update(FORMAT_COLLECTION, {}, {"format": 99, "version": "9.0.0"})
+    store._conn.execute("PRAGMA query_only = ON")  # type: ignore[attr-defined]
+    with pytest.raises(StoreFormatError, match="use a newer version"):  # a copy wouldn't help
+        check_format(store)
     store.close()

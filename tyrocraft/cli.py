@@ -671,10 +671,14 @@ class _Store:
         self._engine: Any = None
 
     def run_store(self) -> Any:
-        from .core.nosql_engine import open_store
+        from .application.errors import Invalid
+        from .core.nosql_engine import StoreFormatError, open_store
 
         if self._engine is None:
-            self._engine = open_store(self.store, auto_create_dir=self._auto_create_dir)
+            try:
+                self._engine = open_store(self.store, auto_create_dir=self._auto_create_dir)
+            except StoreFormatError as e:
+                raise Invalid(str(e)) from e
         return self._engine
 
     def close(self) -> None:

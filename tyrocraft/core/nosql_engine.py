@@ -1062,17 +1062,29 @@ def _lesson_changes(store: NoSQLEngine) -> None:
     """A lesson's ``suggestion`` is its ``proposed_change``, and decisions are about a
     ``lesson_change`` (#41)."""
     names = {"suggestion_id": "change_id", "suggested_at": "proposed_at"}  # former names
-    for lesson in store.find("agent_memories"):
-        if "suggestion" not in lesson:
+    collections = store.list_collections()
+    # A NodeMemory of another collection has one named after it for its nodes, too
+    memories = {"agent_memories", *(c for c in collections if f"{c}_nodes" in collections)}
+    for collection in sorted(memories & set(collections)):
+        lessons = store.find(collection)
+        old = [lesson for lesson in lessons if "suggestion" in lesson]
+        if not old:
             continue
-        change = lesson.pop("suggestion")
-        if change is not None:
-            change = {names.get(key, key): value for key, value in change.items()}
-        # One that was renamed already was changed since, by a version between the releases
-        lesson.setdefault("proposed_change", change)
-        # An update can't take a field away
-        store.delete("agent_memories", {"lesson_id": lesson["lesson_id"]})
-        store.insert_many("agent_memories", [lesson], keep_metadata=True)
+        # TinyDB can't roll back: whenever this stops, each lesson is there in one of its forms,
+        # and those that have the new one already are left out the next time
+        done = {lesson.get("lesson_id") for lesson in lessons if "suggestion" not in lesson}
+        renamed = []
+        for lesson in old:
+            change = lesson.pop("suggestion")
+            if change is not None:
+                change = {names.get(key, key): value for key, value in change.items()}
+            # One that was renamed already was changed since, by a version between the releases
+            lesson.setdefault("proposed_change", change)
+            if lesson["lesson_id"] not in done:
+                renamed.append(lesson)
+        if renamed:
+            store.insert_many(collection, renamed, keep_metadata=True)
+        store.delete(collection, {"suggestion": {"$exists": True}})
     for collection in ("workflow_decisions", "workflow_sources_shown_again"):
         store.update(collection, {"about": "suggestion"}, {"about": "lesson_change"})
 
@@ -1099,6 +1111,8 @@ def check_format(store: NoSQLEngine) -> None:
     found = store.find_one(FORMAT_COLLECTION, {})
     if found is not None and found["format"] == STORE_FORMAT:
         return
+    if found is not None and found["format"] > STORE_FORMAT:
+        raise _newer(found, __version__)
     try:
         _set_format(store, __version__)
     except (sqlite3.OperationalError, OSError) as e:
@@ -1112,18 +1126,23 @@ def check_format(store: NoSQLEngine) -> None:
         ) from e
 
 
+def _newer(found: Dict[str, Any], version: str) -> StoreFormatError:
+    return StoreFormatError(
+        f"This store has format {found['format']}, written by version {found['version']}; "
+        f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
+    )
+
+
 def _set_format(store: NoSQLEngine, version: str) -> None:
     with store.transaction():  # several processes may open it at once
         store.refresh()
         found = store.find_one(FORMAT_COLLECTION, {})
         current = found["format"] if found else 1
-        if current > STORE_FORMAT:
-            raise StoreFormatError(
-                f"This store has format {current}, written by version {found and found['version']}; "
-                f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
-            )
-        for step in range(current, STORE_FORMAT):
-            UPGRADES[step](store)
+        if found is not None and current > STORE_FORMAT:
+            raise _newer(found, version)
+        if store.list_collections():  # a new store has nothing to upgrade
+            for step in range(current, STORE_FORMAT):
+                UPGRADES[step](store)
         document = {"format": STORE_FORMAT, "version": version}
         if found is None:
             store.insert(FORMAT_COLLECTION, document)
@@ -1255,7 +1274,8 @@ def open_store(
         auto_create_dir: Create the file's parent directory if it is missing
 
     Raises:
-        StoreFormatError: A newer version of the framework wrote it (:func:`check_format`)
+        StoreFormatError: A newer version of the framework wrote it, or it is an older one that
+            can only be read (:func:`check_format`)
     """
     store = open_engine(location, auto_create_dir)
     if store_file(location) != ":memory:":

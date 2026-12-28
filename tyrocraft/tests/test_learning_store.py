@@ -12,11 +12,21 @@ from typing import Any, Dict, Iterator
 
 import pytest
 
+from tyrocraft import cli
 from tyrocraft.application import lessons as uc
+from tyrocraft.application.assets import copy_store
 from tyrocraft.application.context import AppContext
+from tyrocraft.application.errors import Invalid
 from tyrocraft.core.agent_memory import NodeMemory
 from tyrocraft.core.decisions import acceptance_rates, decisions, held_back
-from tyrocraft.core.nosql_engine import FORMAT_COLLECTION, STORE_FORMAT, NoSQLEngine, open_store
+from tyrocraft.core.nosql_engine import (
+    FORMAT_COLLECTION,
+    STORE_FORMAT,
+    NoSQLEngine,
+    check_format,
+    open_engine,
+    open_store,
+)
 from tyrocraft.core.recommendations import (
     mark_applied,
     recommendation_item,
@@ -147,3 +157,92 @@ def test_a_change_made_between_the_releases_wins(location: Path) -> None:
         assert store.find(FORMAT_COLLECTION)[0]["format"] == STORE_FORMAT
         found = _lessons(store)["Use euros"]
         assert found["proposed_change"] is None and "suggestion" not in found
+
+
+class _Stopped(BaseException):
+    """As Ctrl-C: not an error that something handles."""
+
+
+def test_an_interrupted_upgrade_loses_nothing(location: Path, tmp_path: Path) -> None:
+    """Stopped before each of its writes in turn, and opened again."""
+    writes = ("insert", "insert_many", "update", "delete")
+    stops = 0
+    while True:
+        copy = Path(shutil.copy(location, tmp_path / f"stopped{stops}{location.suffix}"))
+        store = open_engine(copy)
+        left = stops
+
+        def stopping(write: Any) -> Any:
+            def stop_or_write(*args: Any, **kwargs: Any) -> Any:
+                nonlocal left
+                if left == 0:
+                    raise _Stopped
+                left -= 1
+                return write(*args, **kwargs)
+
+            return stop_or_write
+
+        for name in writes:
+            setattr(store, name, stopping(getattr(store, name)))
+        try:
+            check_format(store)
+            finished = True
+        except _Stopped:
+            finished = False
+        store.close()
+        with open_store(copy) as again:
+            assert again.count("agent_memories") == 6
+            assert len(_lessons(again)) == 5 and len(_lessons(again, "other")) == 1
+            change = _lessons(again)["Answer is required"]["proposed_change"]
+            assert (change["status"], change["text"]) == ("open", "Always give an answer")
+            assert len([d for d in decisions(again) if d.about == "lesson_change"]) == 20
+        if finished:
+            break
+        stops += 1
+    assert stops >= 4
+
+
+def test_lessons_of_another_collection_are_upgraded(location: Path) -> None:
+    with open_engine(location) as store:
+        for name in ("agent_memories", "agent_memories_nodes"):
+            documents = store.find(name)
+            store.drop_collection(name)
+            store.insert_many(name.replace("agent_memories", "mine"), documents)
+    with open_store(location) as store:
+        found = NodeMemory(store=store, collection="mine").lessons()
+        assert len(found) == 6 and all("suggestion" not in lesson for lesson in found)
+        assert sum(bool(lesson.get("proposed_change")) for lesson in found) == 3
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_refused_copy_leaves_its_target_as_it_was(
+    location: Path, tmp_path: Path, dry_run: bool
+) -> None:
+    ctx = AppContext.from_store(tmp_path / "source.json")
+    try:
+        with pytest.raises(Invalid, match="not empty"):
+            copy_store(ctx, str(location), dry_run)
+    finally:
+        ctx.close()
+    with open_engine(location) as store:
+        assert store.find(FORMAT_COLLECTION)[0]["format"] == 1
+
+
+def test_a_context_on_the_store_alone_upgrades_it(location: Path) -> None:
+    ctx = AppContext.from_store(location)
+    try:
+        assert len(uc.list_lessons(ctx, "flow", "waiting").lessons) == 2
+    finally:
+        ctx.close()
+
+
+def test_a_command_on_a_newer_store_says_so(
+    location: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with open_store(location) as store:
+        store.update(FORMAT_COLLECTION, {}, {"format": 99, "version": "9.0.0"})
+    empty = str(tmp_path / "empty.json")
+    for command in ([str(location), empty], [empty, str(location)]):
+        with pytest.raises(SystemExit) as ended:
+            cli.main(["store", "copy", *command])
+        assert ended.value.code != 0 and "error" in capsys.readouterr().err
