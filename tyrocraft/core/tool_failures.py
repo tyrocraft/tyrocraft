@@ -6,15 +6,20 @@ when a retry then succeeded, by its kind (:data:`KINDS`):
 - ``timeout``: the call reached its server's time limit;
 - ``connection``: the server couldn't be reached, or the connection was lost;
 - ``tool_error``: the tool answered with an error;
-- ``step_timeout``: the call succeeded, but took longer than the node's own ``timeout``;
+- ``step_timeout``: the call succeeded, but took longer than the node may;
 - ``invalid_output``: the result didn't match the node's ``output_schema``.
 
 What it suggests depends on what the workflow does about a failure now. If executions often
 fail in the end, a person chooses: ask someone when that happens, go on without the result
-(only if no other node needs it), or retry, if nothing does yet. A node's own time limit can be
-raised; the server's belongs to the project, so there is only a hint. Calls with side effects
-are never retried by a suggestion: after most errors nobody knows whether the call went
-through, so the suggestion is to stop retries that nobody approves, and to ask a person.
+(only if nothing else needs it), or retry, if nothing does yet. A node's own time limit can be
+raised; the server's belongs to the project, so there is only a hint.
+
+Calls with side effects are never retried by a suggestion: after most errors nobody knows
+whether the call went through. So the suggestion is to stop retries that nobody approves. A
+retry is only suggested if the calls' records say that the tool has no side effects.
+
+A suggestion only adds to the node's ``error_handling``: a ``fallback_node`` that it no longer
+named would run in every run.
 """
 
 import logging
@@ -23,9 +28,9 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from .analytics import _percentile
 from .decision_limits import percent
-from .dependency_graph import DependencyGraph
+from .dependency_graph import DependencyGraph, get_child_node_ids
 from .node_executor import DEFAULT_MAX_RETRIES, timeout_to_seconds
-from .status_logger import FAILED, SKIPPED, SUCCEEDED
+from .status_logger import SUCCEEDED
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +63,11 @@ _HEADROOM = 1.5
 class _Handling(NamedTuple):
     """What the workflow does when the node fails."""
 
+    #: The node's own error handling over the workflow's default
     config: Dict[str, Any]
-    retries: int
-    #: Whether something else than failing the run follows, e.g. a fallback
+    #: Whether the node itself deals with it, e.g. by a fallback, so that no node around it does
+    by_itself: bool
+    #: Whether anything else than failing the run follows
     handled: bool
     #: Whether the node may run again without anybody deciding it, also by a node around it
     repeats: bool
@@ -105,115 +112,145 @@ def _node_findings(
 ) -> List[Dict[str, Any]]:
     config = node.get("tool_config") or {}
     server, tool = config.get("server"), config.get("tool")
-    limit = timeout_to_seconds(node.get("timeout"))
+    own_limit = timeout_to_seconds(node.get("timeout"))
+    most = (definition.get("inherited_constraints") or {}).get("max_node_execution_time_seconds")
+    limit = min((float(t) for t in (own_limit, most) if t), default=None)
     got: Dict[str, List[Tuple[Record, List[Record]]]] = {}
     of_tool: List[Record] = []
-    for record in records:
-        calls = [
-            c
-            for c in by_execution.get(record.get("node_run_id"), [])
-            if (c.get("server"), c.get("tool")) == (server, tool)
-        ]
+    total = 0
+    succeeded = {_place(r): n for n, r in enumerate(records) if r["status"] == SUCCEEDED}
+    in_the_end = set()  # the executions that failed, and no node around them ran them again
+    for number, record in enumerate(records):
+        made = by_execution.get(record.get("node_run_id"), [])
+        calls = [c for c in made if (c.get("server"), c.get("tool")) == (server, tool)]
+        if made and not calls:
+            continue  # an earlier version called another tool
+        total += 1
         of_tool += calls
-        for kind, failed_calls in _errors(record, calls, limit, "output_schema" in config).items():
+        if record["status"] != SUCCEEDED and succeeded.get(_place(record), -1) < number:
+            in_the_end.add(record.get("node_run_id"))
+        for kind, failed_calls in _errors(
+            record, calls, server, limit, "output_schema" in config
+        ).items():
             got.setdefault(kind, []).append((record, failed_calls))
 
     def often(count: int) -> bool:
-        return count >= min_executions and count / len(records) >= error_share - _EPSILON
+        return count >= min_executions and count / total >= error_share - _EPSILON
 
-    changes_something = any(
-        c.get("side_effects") or c.get("unattended") or c.get("escalation_id") for c in of_tool
-    )
+    side_effects = _side_effects(of_tool)
     durations = [
         s for c in of_tool if c.get("status") == SUCCEEDED and (s := _seconds(c)) is not None
     ]
     handling = _handling(definition, graph, node)
     found = []
     for kind in (k for k in KINDS if often(len(got.get(k, [])))):
-        failed = sum(r["status"] in (FAILED, SKIPPED) for r, _ in got[kind])
+        failed = sum(r.get("node_run_id") in in_the_end for r, _ in got[kind])
         failed_calls = [c for _, calls in got[kind] for c in calls]
-        # Nobody knows whether they went through, or they did; and nobody approved each of them
-        blind = kind != "tool_error" and any(not c.get("escalation_id") for c in failed_calls)
+        # The tool answered, or was never called: else nobody knows whether the call went through
+        uncertain = kind != "tool_error" and bool(failed_calls)
+        approved = all(c.get("escalation_id") for c in failed_calls)  # each by a person
         options: List[Dict[str, Any]] = []
         notes: List[str] = []
-        if kind == "step_timeout":
-            raised = _raised(definition, limit, durations)
-            if raised:
-                options.append(
-                    _option(
-                        node,
-                        f"Allow {raised:g} seconds for the step",
-                        "timeout",
-                        {"value": raised, "unit": "seconds"},
-                    )
-                )
         if kind == "timeout":
             notes.append(_server_limit(server, failed_calls, durations))
-        if changes_something and blind and handling.repeats:
+        elif kind == "step_timeout":
+            raised = _raised(own_limit, most, durations)
+            if raised:
+                value = {"value": raised, "unit": "seconds"}
+                options.append(
+                    _option(node, f"Allow {raised:g} seconds for the step", "timeout", value)
+                )
+            else:
+                notes.append(
+                    f"The workflow allows each step {limit:g} seconds "
+                    "(max_node_execution_time_seconds)."
+                )
+        if side_effects and uncertain and not approved and handling.repeats:
             notes.append(
                 "The tool changes something, and the call may have gone through all the same: "
                 "a retry can then do it twice."
             )
-            options.append(_ask(node, handling, "Don't retry, ask a person instead", 0))
-        elif not handling.handled and often(failed):
-            if not handling.repeats and not changes_something:
-                options.append(_retry(node, handling))
-            options.append(_ask(node, handling, "Ask a person when it fails"))
-            if not (changes_something and kind != "tool_error"):
-                readers = _readers(definition, node["node_id"])
-                if readers:
-                    notes.append(
-                        f"The workflow can't go on without the result: {_names(readers)} "
-                        f"{'reads' if len(readers) == 1 else 'read'} it."
-                    )
-                else:
-                    options.append(_skip(node, handling))
-        if not options and kind != "timeout":
+            options.append(_stop(node, handling))
+        else:
+            if side_effects is None and uncertain and handling.repeats:
+                notes.append(
+                    "It isn't known whether the tool changes something. If it does, the call may "
+                    "have gone through all the same, and a retry can do it twice."
+                )
+            if not handling.handled and often(failed):
+                if side_effects is False and not handling.repeats:
+                    options.append(_retry(node, handling))
+                options.append(_ask(node, handling, side_effects is not False))
+                if not (side_effects and uncertain):
+                    needed, note = _without_result(definition, graph, node["node_id"])
+                    if not needed:
+                        options.append(_skip(node, handling))
+                    if note:
+                        notes.append(note)
+        if not options and kind not in ("timeout", "step_timeout"):
             continue
         evidence = {
             "server": server,
             "tool": tool,
             "error": kind,
             "executions": len(got[kind]),
-            "share": len(got[kind]) / len(records),
+            "share": len(got[kind]) / total,
             "failed": failed,
             "limit_seconds": limit if kind == "step_timeout" else _last_limit(failed_calls),
             "p95_seconds": round(_percentile(durations, 0.95), 3) if durations else None,
-            "side_effects": changes_something,
+            "side_effects": side_effects,
         }
-        found.append(_finding(node, evidence, len(records), options, notes))
+        found.append(_finding(node, evidence, total, options, notes))
     return found
 
 
+def _place(record: Record) -> Tuple[Any, ...]:
+    """Where in its run an execution was: a node around it that retries runs it there again."""
+    return tuple(record.get(k) for k in ("run_id", "parent_node_id", "loop_iteration"))
+
+
+def _side_effects(calls: List[Record]) -> Optional[bool]:
+    """Whether the tool has side effects (None: the records don't say)."""
+    if any(c.get("side_effects") or c.get("unattended") or c.get("escalation_id") for c in calls):
+        return True
+    return False if calls and calls[-1].get("side_effects") is False else None
+
+
 def _errors(
-    record: Record, calls: List[Record], limit: Optional[float], has_schema: bool
+    record: Record, calls: List[Record], server: Any, limit: Optional[float], has_schema: bool
 ) -> Dict[str, List[Record]]:
     """The kinds of error that an execution's attempts ended with, each with its calls."""
     found: Dict[str, List[Record]] = {}
-    failed = record.get("status") in (FAILED, SKIPPED) and not record.get("rejected")
-    cause = record.get("error_cause")
+    failed = record["status"] != SUCCEEDED
+    cause = record.get("error_cause")  # none if a person skipped the node
     for position, call in enumerate(calls):
         last = position == len(calls) - 1
         kind: Optional[str] = None
         if call.get("status") != SUCCEEDED:
             kind = _CALL_ERRORS.get(str(call.get("error_type")))
-        elif last and not failed:
-            continue  # its result is the node's output
-        elif last and cause not in ("TimeoutError", "ValueError"):
+        elif last and failed and cause not in ("TimeoutError", "ValueError", None):
             continue  # another failure, after the call
         else:
             seconds = _seconds(call)
             late = limit is not None and (
                 seconds > limit if seconds is not None else last and cause == "TimeoutError"
             )
+            if last and not failed:
+                # Its result is the node's output, unless a person had to provide that
+                late = late and bool(record.get("escalation_id"))
             if late:
                 kind = "step_timeout"
-            elif has_schema and (cause == "ValueError" if last else seconds is not None):
+            elif has_schema and (failed and cause == "ValueError" if last else seconds is not None):
                 kind = "invalid_output"
         if kind:
             found.setdefault(kind, []).append(call)
-    if not calls and failed and cause == "ToolConnectionError":
-        found["connection"] = []  # not even connected, so nothing was called
+    if calls or not failed:
+        # Attempts without a call: the server couldn't be reached
+        unmade = record["status"] == SUCCEEDED and (record.get("attempts") or 0) > len(calls) > 0
+    else:
+        unmade = cause == "ToolConnectionError" and f"'{server}'" in str(record.get("error"))
+    if unmade:
+        found.setdefault("connection", [])
     return found
 
 
@@ -224,33 +261,49 @@ def _seconds(call: Record) -> Optional[float]:
     return float(call["duration_ms"]) / 1000
 
 
+def _around(graph: DependencyGraph, node_id: str) -> List[Tuple[Dict[str, Any], bool]]:
+    """The nodes that run a node, also inside others, the nearest first; each with whether it
+    runs it only as its fallback, so never again."""
+    found: List[Tuple[Dict[str, Any], bool]] = []
+    pending, seen = [node_id], {node_id}
+    while pending:
+        inside = pending.pop(0)
+        for other_id, other in graph.nodes.items():
+            if other_id not in seen and inside in get_child_node_ids(other):
+                members = get_child_node_ids({**other, "error_handling": {}})
+                found.append((other, inside not in members))
+                seen.add(other_id)
+                pending.append(other_id)
+    return found
+
+
 def _handling(
     definition: Dict[str, Any], graph: DependencyGraph, node: Dict[str, Any]
 ) -> _Handling:
     default = (definition.get("global_config") or {}).get("default_error_handling") or {}
 
-    def merged(some: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    def of(some: Dict[str, Any]) -> Tuple[Dict[str, Any], bool, bool]:
+        """Its error handling, whether it deals with a failure, and whether it runs again."""
         config = {**default, **(some.get("error_handling") or {})}
-        repeats = (some.get("loop_config") or {}).get("condition_type") == "until_success"
-        retries = int(config.get("max_retries", 0 if repeats else DEFAULT_MAX_RETRIES))
-        return config, 0 if config.get("strategy") == "fail" else retries
+        strategy = config.get("strategy")
+        asks = strategy == "escalate" and bool(config.get("wait_for_human"))
+        hints = some.get("orchestration_hints") or {}
+        deals = asks or strategy in ("skip", "fallback") or bool(hints.get("can_fail_gracefully"))
+        until_success = (some.get("loop_config") or {}).get("condition_type") == "until_success"
+        retries = config.get("max_retries", 0 if until_success else DEFAULT_MAX_RETRIES)
+        repeats = until_success or (strategy != "fail" and int(retries) > 0)
+        by_timeout = asks and (config.get("escalation") or {}).get("on_timeout") == "retry"
+        return config, deals, repeats or by_timeout
 
-    config, retries = merged(node)
-    around = [
-        other
-        for node_id, other in graph.nodes.items()
-        if node["node_id"] in graph.get_contained_node_ids(node_id)
-    ]
-    strategy = config.get("strategy")
-    asks = strategy == "escalate" and bool(config.get("wait_for_human"))
-    handled = asks or strategy in ("skip", "fallback")
-    repeated = any(
-        merged(other)[1]
-        or (other.get("loop_config") or {}).get("condition_type") == "until_success"
-        for other in around
-    )
-    # If the node itself deals with its failure, those around it don't see one to retry
-    return _Handling(config, retries, handled, retries > 0 or (repeated and not handled))
+    config, by_itself, repeats = of(node)
+    handled = by_itself
+    for other, as_fallback in _around(graph, node["node_id"]):
+        if handled:
+            break  # those further out don't see a failure
+        if not as_fallback:
+            _, handled, again = of(other)
+            repeats = repeats or again
+    return _Handling(config, by_itself, handled, repeats)
 
 
 def _option(node: Dict[str, Any], label: str, path: str, value: Any) -> Dict[str, Any]:
@@ -260,38 +313,58 @@ def _option(node: Dict[str, Any], label: str, path: str, value: Any) -> Dict[str
     }
 
 
-def _with(handling: _Handling, *kept: str, **values: Any) -> Dict[str, Any]:
-    """The node's error handling with other values: of the rest, only its retries and ``kept``."""
-    config = {k: v for k, v in handling.config.items() if k in ("max_retries", *kept)}
-    if handling.config.get("strategy") == "fail":
-        config["max_retries"] = 0  # it doesn't retry now, whatever it says
-    return {**config, **values}
-
-
-def _ask(
-    node: Dict[str, Any], handling: _Handling, label: str, retries: Optional[int] = None
+def _handle(
+    node: Dict[str, Any], handling: _Handling, label: str, once: bool = False, **values: Any
 ) -> Dict[str, Any]:
-    kept = ("escalation", "escalation_handler")
-    value = _with(handling, *kept, strategy="escalate", wait_for_human=True)
-    if retries is not None:
-        value["max_retries"] = retries
+    """The option to set these ``values`` of the node's own error handling. ``once``: also
+    never call the tool again because nobody answered in time."""
+    if handling.config.get("strategy") == "fail":
+        values = {"max_retries": 0, **values}  # it doesn't retry now, whatever it says
+    escalation = handling.config.get("escalation") or {}
+    if once and escalation.get("on_timeout") == "retry":
+        if "fail" in escalation.get("actions", ["fail"]):
+            escalation = {**escalation, "on_timeout": "fail"}
+        else:
+            limits = ("on_timeout", "timeout_seconds")
+            escalation = {k: v for k, v in escalation.items() if k not in limits}
+        values["escalation"] = escalation
+    value = {**(node.get("error_handling") or {}), **values}
     return _option(node, label, "error_handling", value)
 
 
+def _ask(node: Dict[str, Any], handling: _Handling, once: bool) -> Dict[str, Any]:
+    label = "Ask a person when it fails"
+    return _handle(node, handling, label, once, strategy="escalate", wait_for_human=True)
+
+
+def _stop(node: Dict[str, Any], handling: _Handling) -> Dict[str, Any]:
+    """No retries. What the node itself does about a failure stays; else a person is asked."""
+    if handling.by_itself and handling.config.get("strategy") != "escalate":
+        return _handle(node, handling, "Don't retry", once=True, max_retries=0)
+    asking = {"strategy": "escalate", "wait_for_human": True, "max_retries": 0}
+    return _handle(node, handling, "Don't retry, ask a person instead", once=True, **asking)
+
+
 def _skip(node: Dict[str, Any], handling: _Handling) -> Dict[str, Any]:
-    value = _with(handling, strategy="skip")
-    return _option(node, "Go on without the result", "error_handling", value)
+    return _handle(node, handling, "Go on without the result", strategy="skip")
 
 
 def _retry(node: Dict[str, Any], handling: _Handling) -> Dict[str, Any]:
-    kept = {} if handling.config.get("strategy") == "fail" else handling.config
-    value = {"strategy": "retry", **kept, "max_retries": DEFAULT_MAX_RETRIES}
-    return _option(node, f"Retry up to {DEFAULT_MAX_RETRIES} times", "error_handling", value)
+    strategy = handling.config.get("strategy")
+    return _handle(
+        node,
+        handling,
+        f"Retry up to {DEFAULT_MAX_RETRIES} times",
+        strategy="retry" if strategy in ("fail", None) else strategy,
+        max_retries=DEFAULT_MAX_RETRIES,
+    )
 
 
-def _readers(definition: Dict[str, Any], node_id: str) -> List[str]:
-    """The nodes that may read the node's output and can't do without it (``default``,
-    ``optional``)."""
+def _without_result(
+    definition: Dict[str, Any], graph: DependencyGraph, node_id: str
+) -> Tuple[bool, Optional[str]]:
+    """Whether the workflow needs the node's result, and what to say about it. The output of a
+    node around it has the result too."""
 
     def needed(node: Dict[str, Any]) -> Dict[str, Any]:
         mapping = node.get("input_mapping")
@@ -304,23 +377,32 @@ def _readers(definition: Dict[str, Any], node_id: str) -> List[str]:
         }
         return {**node, "input_mapping": kept}
 
-    graph = DependencyGraph({**definition, "nodes": [needed(n) for n in definition["nodes"]]})
-    return [n for n in graph.nodes if n != node_id and node_id in graph.named_nodes(n)]
+    results = {node_id, *(other["node_id"] for other, _ in _around(graph, node_id))}
+    strict = DependencyGraph({**definition, "nodes": [needed(n) for n in definition["nodes"]]})
+    readers = [n for n in strict.nodes if strict.named_nodes(n) & (results - {n})]
+    if readers:
+        reads = "reads" if len(readers) == 1 else "read"
+        return True, f"The workflow can't go on without the result: {_names(readers)} {reads} it."
+    inside = {child for n in graph.nodes.values() for child in get_child_node_ids(n)}
+    if not results & set(graph.get_workflow_output_nodes(exclude=inside)):
+        return False, None
+    if any((n.get("output_mapping") or {}).get("is_workflow_output") for n in graph.nodes.values()):
+        return True, "The workflow can't go on without the result: it is the workflow's output."
+    return False, "Without the result, the workflow's output lacks it."
 
 
 def _raised(
-    definition: Dict[str, Any], limit: Optional[float], durations: List[float]
+    own_limit: Optional[float], most: Optional[float], durations: List[float]
 ) -> Optional[float]:
     """A time limit of the node with room for the calls that succeeded (None: not to raise)."""
-    if limit is None or not durations:
+    if own_limit is None or not durations:
         return None
     seconds = max(durations) * _HEADROOM
     step = 1 if seconds <= 10 else 5 if seconds <= 60 else 30
     raised = float(math.ceil(seconds / step) * step)
-    most = (definition.get("inherited_constraints") or {}).get("max_node_execution_time_seconds")
     if most:  # the smaller of both applies
         raised = min(raised, float(most))
-    return raised if raised > limit else None
+    return raised if raised > own_limit else None
 
 
 def _last_limit(calls: List[Record]) -> Optional[float]:
@@ -358,7 +440,7 @@ def _finding(
     if failed == executions:
         ended = "All of them failed in the end."
     else:
-        went_on = "went on, for example after a retry."
+        went_on = "went on, for example after a retry or with a fallback."
         ended = (
             f"{failed} of them failed in the end, {executions - failed} {went_on}"
             if failed

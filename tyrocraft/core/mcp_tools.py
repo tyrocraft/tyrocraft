@@ -925,6 +925,8 @@ class NodeToolbox:
             "result_chars": 0,
             "error_type": None,
         }
+        if spec.side_effects or spec.classified:  # else nobody says
+            record["side_effects"] = spec.side_effects
         started = time.monotonic()
         try:
             arguments = json.loads(raw_arguments) if raw_arguments else {}
@@ -935,7 +937,6 @@ class NodeToolbox:
             return ToolResult(f"invalid arguments for '{function_name}': {e}", is_error=True)
 
         if spec.side_effects:
-            record["side_effects"] = True
             decision = yield from self._approved(spec, arguments)
             record.update(decision.record())
             if not decision.approved:

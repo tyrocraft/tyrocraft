@@ -118,7 +118,7 @@ The run time is that of the critical path: the chain of nodes with the largest s
 
 If the calls of a [tool node](../../tyrocraft/docs/workflow_definition_schema.md#tool-node) often fail with the same kind of error, the `tool` rule says so and suggests what to change:
 
-> 15 of 40 executions (37.5%) got an error from the tool. 12 of them failed in the end, 3 went on, for example after a retry.
+> 15 of 40 executions (37.5%) got an error from the tool. 12 of them failed in the end, 3 went on, for example after a retry or with a fallback.
 
 It needs no model, and like `speed` the `definition`. Tools that a model calls in a task node don't count: the model sees the error and can react.
 
@@ -127,13 +127,14 @@ It needs no model, and like `speed` the `definition`. Tools that a model calls i
 | `timeout` | The call reached the `timeout_seconds` of its [server](mcp.md) |
 | `connection` | The server couldn't be reached, or the connection was lost |
 | `tool_error` | The tool answered with an error |
-| `step_timeout` | The call succeeded, but took longer than the node's own `timeout` |
+| `step_timeout` | The call succeeded, but took longer than the node's `timeout`, or the workflow's limit for each node |
 | `invalid_output` | The result doesn't match the node's `output_schema` |
 
-- **Enough evidence.** At least `min_executions` executions got the same kind of error, `error_share` of all ([thresholds](#thresholds)), whether or not a retry then succeeded. Calls that a person rejected don't count. Records of version 0.1.1 and before have timeouts as `tool_error`.
-- **When it fails in the end.** If that is as frequent, and the workflow does nothing about it yet, you choose: [ask a person](human-in-the-loop.md#when-a-node-fails) (the run then waits, also a scheduled one), go on without the result, or retry, if neither the node nor one around it does. Going on is only offered if no other node needs the result: one that reads it has a `default` or `optional` for it. A `fallback` node is a choice too, but yours to add ([error handling](../../tyrocraft/docs/workflow_definition_schema.md#error-handling)).
-- **Side effects.** After a timeout, a lost connection, or a result that came too late or is invalid, the call may have gone through all the same, and a retry does it twice. So for tools with [side effects](mcp.md#mcp-tools) no retry is ever suggested. If such calls are retried without a person who approves each, the suggestion is to stop that and ask a person instead.
-- **Time limits.** The server's limit is for all workflows, so there is only a hint: how often it was reached, and how long 95% of the successful calls took, which shows whether a longer one may help. A node's own `timeout` can be raised with a button, to one and a half times the longest successful call, at most to the workflow's `max_node_execution_time_seconds`.
+- **Enough evidence.** At least `min_executions` executions got the same kind of error, `error_share` of all ([thresholds](#thresholds)), also those where a retry then succeeded. Calls that a person rejected don't count, nor do those of another tool that an earlier version called. Records of version 0.1.1 and before have timeouts as `tool_error`.
+- **When it fails in the end.** If that is as frequent, and neither the node nor one around it does something else than fail, you choose: [ask a person](human-in-the-loop.md#when-a-node-fails) (the run then waits, also a scheduled one), go on without the result, or retry, if nothing does yet. Going on is only offered if no other node needs the result, or that of a node around it, without a `default` or `optional`, and if it isn't marked as the workflow's output. A `fallback` node is a choice too, but yours to add ([error handling](../../tyrocraft/docs/workflow_definition_schema.md#error-handling)).
+- **Side effects.** After a timeout, a lost connection, or a result that came too late or is invalid, the call may have gone through all the same, and a retry does it twice. So a retry is only suggested if [`mcp.json` or the server](mcp.md#mcp-tools) says that the tool has no side effects. If calls with side effects are retried without a person who approves each, the suggestion is to stop that. What the node does then stays, such as a `fallback`; if it only fails, a person is asked instead.
+- **Retries further out.** A retry of a `sequential` group, a loop or a [workflow node](../../tyrocraft/docs/workflow_definition_schema.md#workflow-node) runs all its steps again, also a tool that had succeeded, because another step failed. The rule doesn't look for that.
+- **Time limits.** The server's limit is for all workflows, so there is only a hint: how often it was reached, and how long 95% of the successful calls took, which shows whether a longer one may help. A node's own `timeout` can be raised with a button, to one and a half times the longest successful call, at most to the workflow's `max_node_execution_time_seconds`. If that is the limit, there is only a hint too.
 
 ### Decision limits
 

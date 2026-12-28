@@ -26,8 +26,9 @@ from tyrocraft.tests.test_tool_node import _tool_node  # noqa: E402
 
 NUMBER = {"type": "object", "properties": {"result": {"type": "number"}}}
 TIMEOUT = {"status": "failed", "error_type": "timeout", "timeout_seconds": 60.0}
-ERROR = {"status": "failed", "error_type": "tool_error"}
+ERROR = {"status": "failed", "error_type": "tool_error", "side_effects": False}
 LOST = {"status": "failed", "error_type": "ToolConnectionError"}
+CANT_CONNECT = "Cannot connect to MCP server 'calc': OSError"
 DONE = {"status": "succeeded", "duration_ms": 40_000.0}
 #: Calls of a tool with side effects that nobody approves one by one
 ALONE = {"side_effects": True, "unattended": True}
@@ -35,9 +36,12 @@ ASKED = {"side_effects": True, "escalation_id": "e", "approved_by": "ada"}
 
 
 def _definition(*others: Dict[str, Any], schema: Any = None, **node: Any) -> Dict[str, Any]:
-    workflow: Dict[str, Any] = _workflow({**_tool_node("book", schema), **node})
+    """A workflow with the tool node and another one, which has its output."""
+    tool = {**_tool_node("book", schema), "output_mapping": {"consumed_by": []}, **node}
+    end = _group([], node_id="end", output_mapping={"is_workflow_output": True, "consumed_by": []})
+    workflow: Dict[str, Any] = _workflow(tool)
     workflow["workflow_id"] = "flow"
-    workflow["nodes"] += others
+    workflow["nodes"] += [*others, end]
     return workflow
 
 
@@ -53,7 +57,9 @@ class Tools(Recorder):
         node = {"status": "failed", "error_cause": "ValueError", **node} if failed else node
         for _ in range(count):
             record = {"node_id": "call", "node_type": "tool", "llm_attempts": None, **node}
-            run_id = self.run([record], status=record.get("status", "succeeded"))
+            run_id = self.run(
+                [record], status="failed" if record.get("status") == "failed" else "succeeded"
+            )
             for number, call in enumerate(calls):
                 self.status.store.insert(
                     self.status.tool_calls_collection,
@@ -110,7 +116,7 @@ class TestFailures:
         assert found["title"] == "calc/book often returns an error"
         assert found["detail"] == (
             "15 of 40 executions (37.5%) got an error from the tool. "
-            "12 of them failed in the end, 3 went on, for example after a retry."
+            "12 of them failed in the end, 3 went on, for example after a retry or with a fallback."
         )
         evidence = found["evidence"]
         assert (evidence["executions"], evidence["failed"]) == (15, 12)
@@ -148,14 +154,28 @@ class TestFailures:
         assert not tools.found()
 
     def test_a_server_that_is_down(self, tools: Tools) -> None:
-        tools.add(12, status="failed", error_cause="ToolConnectionError")  # no call was made
+        down = {"error_cause": "ToolConnectionError", "error": CANT_CONNECT}
+        tools.add(12, status="failed", **down)  # no call was made
         [found] = tools.found()
         assert found["title"] == "calc/book often can't be reached"
         assert _choices(found) == [ASK, SKIP]
+        [found] = tools.found(_definition(error_handling={"strategy": "fail"}))
+        assert _choices(found) == [ASK, SKIP]  # no retry: it isn't known what the tool does
+
+    def test_a_server_that_a_retry_reached(self, tools: Tools) -> None:
+        tools.add(12, {**DONE, "side_effects": True}, attempts=2)
+        tools.add(11, status="failed", error_cause="ToolConnectionError", error=CANT_CONNECT)
+        [found] = tools.found()
+        assert (found["evidence"]["executions"], found["evidence"]["failed"]) == (23, 11)
 
     def test_another_tool_of_an_earlier_version_does_not_count(self, tools: Tools) -> None:
         tools.add(20, {**ERROR, "tool": "old"})
+        other = "Cannot connect to MCP server 'gone': OSError"
+        tools.add(20, status="failed", error_cause="ToolConnectionError", error=other)
         assert not tools.found()
+        tools.add(12, ERROR)
+        [found] = tools.found(error_share=0.3)
+        assert "12 of 32 executions" in found["detail"]  # without the calls of the other tool
 
     def test_a_result_that_does_not_match(self, tools: Tools) -> None:
         tools.add(12, DONE, DONE, DONE, status="failed", error_cause="ValueError")
@@ -204,7 +224,7 @@ class TestWhatHappensNow:
         kept = {k: v for k, v in handling.items() if k == "escalation_handler"}
         asked = {"strategy": "escalate", "wait_for_human": True, "max_retries": 0, **kept}
         assert _applied(definition, found, ASK)["error_handling"] == asked
-        skipped = {"strategy": "skip", "max_retries": 0}
+        skipped = {**kept, "strategy": "skip", "max_retries": 0}
         assert _applied(definition, found, SKIP)["error_handling"] == skipped
 
     def test_a_node_around_it_retries_too(self, tools: Tools) -> None:
@@ -231,6 +251,56 @@ class TestWhatHappensNow:
         [found] = tools.found(_definition(reader))
         assert _choices(found) == ([ASK] if needed else [ASK, SKIP])
         assert ("can't go on without the result: sum reads it" in found["detail"]) is needed
+
+    def test_nor_without_one_that_a_node_around_it_returns(self, tools: Tools) -> None:
+        tools.add(20, ERROR)
+        reader = _tool_node("add")
+        mapping = {"a": {"from": "all.output.results"}, "b": {"value": 1}}
+        reader.update(node_id="sum", dependencies=["all"], input_mapping=mapping)
+        [found] = tools.found(_definition(_group(["call"]), reader))
+        assert _choices(found) == [ASK]
+
+    def test_nor_without_the_output_of_the_workflow(self, tools: Tools) -> None:
+        tools.add(20, ERROR)
+        definition = _definition(output_mapping={"is_workflow_output": True, "consumed_by": []})
+        [found] = tools.found(definition)
+        assert _choices(found) == [ASK] and "it is the workflow's output" in found["detail"]
+        for node in definition["nodes"]:  # now it is only the last step
+            node["output_mapping"] = {"consumed_by": []}
+        [found] = tools.found(definition)
+        assert (
+            _choices(found) == [ASK, SKIP] and "the workflow's output lacks it" in found["detail"]
+        )
+
+    def test_a_node_around_it_deals_with_the_failure(self, tools: Tools) -> None:
+        tools.add(20, ERROR)
+        group = _group(["call"], error_handling={"strategy": "skip"})
+        assert not tools.found(_definition(group))
+        assert not tools.found(_definition(orchestration_hints={"can_fail_gracefully": True}))
+
+    def test_a_retry_of_a_node_around_it_can_succeed(self, tools: Tools) -> None:
+        tools.add(9, ERROR)
+        tools.add(11, ERROR)
+        store = tools.status.store
+        for record in store.find(tools.status.nodes_collection, {})[-11:]:
+            again = {k: v for k, v in record.items() if k not in ("doc_id", "_id")}
+            again |= {"node_run_id": record["node_run_id"] + "x", "status": "succeeded"}
+            again["started_at"] = record["started_at"] + "x"
+            store.insert(tools.status.nodes_collection, again)
+        definition = _definition(_group(["call"]), error_handling={"strategy": "fail"})
+        assert not tools.found(definition)  # 20 errors, but only 9 in the end
+
+    def test_a_fallback_runs_once(self, tools: Tools) -> None:
+        """The retries of the node that it stands in for aren't its own."""
+        tools.add(12, {**LOST, **ALONE})
+        main = _tool_node("add")
+        main.update(
+            node_id="main", error_handling={"strategy": "fallback", "fallback_node": "call"}
+        )
+        definition = _definition(main, error_handling={"strategy": "fail"})
+        assert _choices(tools.found(definition)[0]) == [ASK]
+        inside = _definition(main, _group(["main"]), error_handling={"strategy": "fail"})
+        assert _choices(tools.found(inside)[0]) == [STOP]  # but the group's retries run both
 
 
 class TestSideEffects:
@@ -261,6 +331,49 @@ class TestSideEffects:
         node = _applied(_definition(), found, STOP)
         assert node["error_handling"] == {**asks, "max_retries": 0}
 
+    def test_a_fallback_node_stays_one(self, tools: Tools) -> None:
+        """Without a reference to it, it would run in every run."""
+        tools.add(12, {**LOST, **ALONE})
+        other = _group([], node_id="other")
+        uses = {"strategy": "fallback", "fallback_node": "other"}
+        definition = _definition(other, error_handling=uses)
+        [found] = tools.found(definition)
+        assert _choices(found) == ["Don't retry"]  # the author has decided what follows
+        node = _applied(definition, found, "Don't retry")
+        assert node["error_handling"] == {**uses, "max_retries": 0}
+        unused = {"strategy": "fail", "fallback_node": "other"}
+        definition = _definition(other, error_handling=unused)
+        [found] = tools.found(definition)
+        assert _applied(definition, found, ASK)["error_handling"]["fallback_node"] == "other"
+        # That of the workflow's default is not made one of this node's own
+        definition = _definition({**other, "error_handling": {"strategy": "fail"}})
+        definition["global_config"] = {"default_error_handling": uses}
+        [found] = tools.found(definition)
+        assert _applied(definition, found, "Don't retry")["error_handling"] == {"max_retries": 0}
+
+    @pytest.mark.parametrize(
+        "actions, left",
+        [(None, {"timeout_seconds": 9, "on_timeout": "fail"}), (["retry", "skip"], {})],
+    )
+    def test_no_retry_because_nobody_answered(self, tools: Tools, actions: Any, left: Any) -> None:
+        tools.add(12, {**LOST, **ALONE})
+        escalation = {"title": "Look", **({"actions": actions} if actions else {})}
+        waits = {**escalation, "timeout_seconds": 9, "on_timeout": "retry"}
+        asks = {"strategy": "escalate", "wait_for_human": True, "max_retries": 0}
+        definition = _definition(error_handling={**asks, "escalation": waits})
+        [found] = tools.found(definition)
+        node = _applied(definition, found, STOP)
+        assert node["error_handling"] == {**asks, "escalation": {**escalation, **left}}
+        assert not tools.found({**definition, "nodes": [node]})
+
+    def test_unknown_side_effects_are_no_reason_to_retry(self, tools: Tools) -> None:
+        unknown = {k: v for k, v in ERROR.items() if k != "side_effects"}
+        tools.add(12, unknown)
+        never = _definition(error_handling={"strategy": "fail"})
+        assert _choices(tools.found(never)[0]) == [ASK, SKIP]
+        tools.add(12, LOST)
+        assert "It isn't known whether the tool changes something" in tools.found()[0]["detail"]
+
     def test_also_if_a_node_around_it_retries(self, tools: Tools) -> None:
         tools.add(12, {**LOST, **ALONE})
         alone = _definition(error_handling={"strategy": "fail"})
@@ -284,6 +397,21 @@ class TestSideEffects:
         assert _choices(tools.found()[0]) == [ASK, SKIP]
         never = _definition(error_handling={"strategy": "fail"})
         assert _choices(tools.found(never)[0]) == [ASK, SKIP]  # but no retry
+
+    @pytest.mark.parametrize(
+        "ended",
+        [
+            {},
+            {"status": "skipped"},
+            {"status": "failed", "rejected": True, "error_cause": "TimeoutError"},
+        ],
+    )
+    def test_a_late_result_that_a_person_replaced(self, tools: Tools, ended: Any) -> None:
+        """After the change, more time is still suggested."""
+        tools.add(12, {**DONE, **ALONE}, escalation_id="e", **ended)
+        asks = {"strategy": "escalate", "wait_for_human": True, "max_retries": 0}
+        [found] = tools.found(_definition(timeout={"value": 30}, error_handling=asks))
+        assert _choices(found) == ["Allow 60 seconds for the step"]
 
     def test_a_late_result_before_a_retry_that_a_person_rejected(self, tools: Tools) -> None:
         """The person didn't know that the first call went through."""
@@ -336,10 +464,20 @@ class TestTimeLimits:
         assert found["evidence"]["error"] == "step_timeout"
         label = f"Allow {raised} seconds for the step"
         assert _choices(found) == ([label] if raised else []) + [ASK, SKIP]
+        assert ("allows each step 30 seconds" in found["detail"]) is not bool(raised)
         if raised:
             node = _applied(definition, found, label)
             assert node["timeout"] == {"value": raised, "unit": "seconds"}
             assert not tools.found({**definition, "nodes": [node]})  # these calls fit now
+
+    def test_the_limit_of_the_workflow_alone(self, tools: Tools) -> None:
+        late = {**DONE, "side_effects": False}
+        tools.add(12, late, late, status="failed", error_cause="TimeoutError")
+        definition = _definition(schema=NUMBER)
+        definition["inherited_constraints"] = {"max_node_execution_time_seconds": 30}
+        [found] = tools.found(definition)
+        assert found["evidence"]["error"] == "step_timeout"
+        assert _choices(found) == [ASK, SKIP]
 
     def test_a_late_result_with_side_effects(self, tools: Tools) -> None:
         """The call went through, and the retry does it again."""
@@ -385,6 +523,64 @@ def _server(calls: List[str]) -> MCPServer:
         return "booked"
 
     return server
+
+
+def test_a_suggested_change_runs_nothing_more() -> None:
+    """In real runs: neither the fallback node nor the tool again, also if nobody answers."""
+    calls: List[str] = []
+    status = WorkflowStatusLogger()
+    engine = WorkflowEngine(
+        default_model="gpt-4",
+        llm_client=ScriptedLLM().client,
+        mcp_servers={
+            "calc": {"server": _server(calls), "side_effects": True, "timeout_seconds": 0.05}
+        },
+        unattended_tools=["calc/book"],
+        status_logger=status,
+        escalations=EscalationStore(status.store),
+    )
+    asks = {"strategy": "escalate", "wait_for_human": True, "max_retries": 0}
+    again = {**asks, "escalation": {"timeout_seconds": 0.01, "on_timeout": "retry"}}
+    fallback = {"strategy": "fallback", "fallback_node": "other"}
+    tools = Tools()
+    tools.add(12, {**TIMEOUT, **ALONE})
+    for handling, seconds, called, ran in [
+        (fallback, 5, 1, ["call", "other", "end"]),
+        (fallback, 0, 1, ["call", "end"]),
+        (again, 5, 1, ["call"]),
+    ]:
+        definition = _definition(
+            _group([], node_id="other"),
+            input_mapping={"seconds": {"from": "workflow_input.seconds"}},
+            error_handling=handling,
+        )
+        if handling is again:
+            definition["nodes"].pop(1)
+        [found] = tools.found(definition)
+        action = found["action"]
+        definition["nodes"][0] = _applied(definition, found, action["label"])
+        calls.clear()
+        result = engine.execute(definition, {"seconds": seconds})
+        assert len(calls) == called
+        records = plain(status.get_node_runs(result.metadata["run_id"]))
+        assert sorted(r["node_id"] for r in records) == sorted(ran)
+
+
+@pytest.mark.parametrize("declared, recorded", [(True, True), (False, False), (None, None)])
+def test_a_call_says_whether_it_changes_something(declared: Any, recorded: Any) -> None:
+    says = {} if declared is None else {"side_effects": declared}
+    status = WorkflowStatusLogger()
+    engine = WorkflowEngine(
+        default_model="gpt-4",
+        llm_client=ScriptedLLM().client,
+        mcp_servers={"calc": {"server": _server([]), **says}},
+        unattended_tools=["calc/book"],
+        status_logger=status,
+    )
+    definition = _definition(input_mapping={"seconds": {"value": 0}})
+    result = engine.execute(definition, {})
+    [call] = plain(status.get_tool_calls(result.metadata["run_id"]))
+    assert call["status"] == "succeeded" and call.get("side_effects") is recorded
 
 
 def test_timeouts_of_real_runs_are_told_from_other_errors() -> None:
