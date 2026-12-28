@@ -17,7 +17,12 @@ from urllib.parse import urlsplit
 from .. import __version__
 from ..core.analytics import DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
-from ..core.decision_limits import DEFAULT_CHECK_SHARE, DEFAULT_LIMIT_CASES, DEFAULT_LIMIT_SHARE
+from ..core.decision_limits import (
+    DEFAULT_CHECK_SHARE,
+    DEFAULT_EXTRA_CHECKS,
+    DEFAULT_LIMIT_CASES,
+    DEFAULT_LIMIT_SHARE,
+)
 from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
 from ..core.nosql_engine import resolve_store, store_problem
@@ -48,6 +53,8 @@ INT_SETTINGS = {
     "recommendation_limit_cases": None,
     "recommendation_limit_share": 100,  # percent
     "recommendation_check_share": 100,  # percent
+    "recommendation_extra_check_share": 100,  # percent
+    "recommendation_extra_checks_per_week": None,
     "recommendation_reason_cases": None,
     "recommendation_reason_share": 100,  # percent
     "hold_back_decisions": None,
@@ -239,6 +246,20 @@ class StudioSettings:
         metadata={
             "help": "Recommendations from people's decisions: the percentage of the cases that a suggested change spares people (beyond a new limit, of a category that nobody is asked about, or rejected without asking) which still goes to a person, as random checks. A suggested change sets it; workflows changed before keep theirs",
             "default_text": f"{DEFAULT_CHECK_SHARE * 100:.0f}",
+        },
+    )
+    recommendation_extra_check_share: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations from people's decisions: the percentage of the cases that a limit asks nobody about today which goes to a person all the same, picked at random, to learn whether the limit should be [stricter](analytics.md#stricter-limits); 0 (unset): none. Applies to all workflows, from their next run; the run waits for the answer",
+            "default_text": "0",
+        },
+    )
+    recommendation_extra_checks_per_week: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "The most of these extra questions in seven days, in all workflows together",
+            "default_text": f"{DEFAULT_EXTRA_CHECKS}",
         },
     )
     recommendation_reason_cases: Optional[int] = field(

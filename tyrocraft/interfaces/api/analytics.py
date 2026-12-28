@@ -13,6 +13,7 @@ from ...application.models import (
     ApplyPromptRequest,
     DecisionList,
     DismissRequest,
+    ExtraCheckEstimate,
     NodeAnalysis,
     PromptApplied,
     RecommendationItem,
@@ -171,6 +172,12 @@ async def apply_prompt(workflow_id: str, request: Request, ctx: Ctx) -> PromptAp
         None if new.nodes is None else [dump(n) for n in new.nodes],
         new.overwrite,
     )
+
+
+@router.get("/extra-checks", **returns(ExtraCheckEstimate))
+async def extra_checks(ctx: Ctx) -> ExtraCheckEstimate:
+    """How many cases extra checks of the limits would pick from, for the Settings page."""
+    return await run_in_threadpool(analytics_uc.extra_checks, ctx)
 
 
 @router.post(

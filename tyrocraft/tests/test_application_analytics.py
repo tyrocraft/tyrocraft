@@ -110,6 +110,8 @@ class TestReads:
             "recommendation_limit_cases": 25,
             "recommendation_limit_share": 95,
             "recommendation_check_share": 50,
+            "recommendation_extra_check_share": 5,
+            "recommendation_extra_checks_per_week": 3,
             "recommendation_reason_cases": 5,
             "recommendation_reason_share": 10,
         }
@@ -119,6 +121,8 @@ class TestReads:
             "limit_cases": 25,
             "limit_share": 0.95,
             "check_share": 0.5,
+            "extra_check_share": 0.05,
+            "extra_checks_per_week": 3,
             "reason_cases": 5,
             "reason_share": 0.1,
         }

@@ -353,7 +353,7 @@ If one branch is a human node, `control` still sends it some cases after its lim
 }
 ```
 
-A random `share` (0 to 1) of the cases that only the condition in `control` sends to the human node go there too. Then `condition_result` is that of the branch taken, and the output has `control: true`. It is ignored if the other branch asks a person too, also inside a group for example, and in a dry run.
+A random `share` (0 to 1) of the cases that only the condition in `control` sends to the human node go there too. Then `condition_result` is that of the branch taken, and the output has `control: true`. It is ignored if the other branch asks a person too, also inside a group for example, and in a dry run. A project can also have the cases checked that no condition sends to a person ([stricter limits](../../docs/guide/analytics.md#stricter-limits)); their output is the same.
 
 ### Switch Node
 

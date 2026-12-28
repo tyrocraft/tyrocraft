@@ -10,7 +10,15 @@ SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("Build workflows", ("init", "workflows", "build", "bpmn", "schemas", "models", "tools")),
     (
         "Review and improve",
-        ("analytics", "recommendations", "lessons", "improvement", "decisions", "show-again"),
+        (
+            "analytics",
+            "recommendations",
+            "lessons",
+            "improvement",
+            "decisions",
+            "show-again",
+            "extra-checks",
+        ),
     ),
     ("Serve", ("studio", "worker", "mcp")),
     (
@@ -97,6 +105,7 @@ COMMAND_HELP: Dict[str, str] = {
     "tools": "List the tools that workflows can call",
     "mcp-servers": "List the MCP servers, and whether they can be reached",
     "builder-workflows": "List the workflows that the workflow builder may use as steps",
+    "extra-checks": "Estimate how many cases extra checks of the limits would pick from",
     "browse": "List the folders and files at a path of the project",
     "analytics": "Show how workflows do as JSON: all, one, or one step of it. Exit code 1 if one "
     "got worse or has recommendations, e.g. for a scheduled check",

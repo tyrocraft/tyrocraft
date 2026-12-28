@@ -1185,6 +1185,17 @@ class Operations:
 
     @operation
     @staticmethod
+    def extra_checks() -> Call[models.ExtraCheckEstimate]:
+        """``GET /api/extra-checks``: how many cases extra checks of the limits would pick from."""
+        return Call(
+            lambda ctx: analytics_uc.extra_checks(ctx),
+            models.ExtraCheckEstimate,
+            "GET",
+            "/api/extra-checks",
+        )
+
+    @operation
+    @staticmethod
     def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
         return Call(

@@ -2520,6 +2520,78 @@ def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) ->
     assert out["errors"] == []
 
 
+_EXTRA_CHECKS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [], says: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  await page.goto(`${url}/#/settings/project`);
+  const share = page.getByLabel(/Extra checks \(% of/), most = page.getByLabel(/Extra checks a week/);
+  const estimate = page.locator(".setting-estimate");
+  await estimate.locator("p").waitFor();
+  const says = async () => out.says.push(await estimate.locator("p").textContent());
+  await says();
+  await share.fill("5");
+  await says();
+  await share.fill("50");
+  await says();
+  await most.fill("100");
+  await says();
+  await estimate.locator("summary").click();
+  out.steps = await estimate.locator("li").allTextContents();
+  if (shots) { await estimate.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${shots}/extra-checks.png` }); }
+  await most.fill("");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved to").waitFor();
+  const { settings } = await (await page.request.get(`${url}/api/settings`)).json();
+  out.saved = [settings.recommendation_extra_check_share, settings.recommendation_extra_checks_per_week];
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@needs_browser
+def test_the_settings_say_how_many_more_questions_to_expect(tmp_path: Path) -> None:
+    from tyrocraft.core import EscalationStore, WorkflowEngine
+    from tyrocraft.core.nosql_engine import TinyDBEngine
+    from tyrocraft.tests.test_decision_limits import _workflow
+
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "expenses.json").write_text(json.dumps(_workflow()))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"workflows": "workflows"}))
+    store = tmp_path / "status.json"
+    status = WorkflowStatusLogger(store=TinyDBEngine(str(store)))
+    engine = WorkflowEngine(status_logger=status, escalations=EscalationStore(status.store))
+    for _ in range(40):
+        engine.execute(_workflow(), {"amount": 10})
+    app = create_app(store, settings_path=settings)
+    with TestClient(app), _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _EXTRA_CHECKS_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["says"] == [
+        "Off. In the last 7 days, there were about 40 cases a week to pick from.",
+        "At 5%: about 2 more questions a week, going by the last 7 days.",
+        "At 50%: about 20 more questions a week, but at most 10, going by the last 7 days.",
+        "At 50%: about 20 more questions a week, going by the last 7 days.",
+    ]
+    assert out["steps"] == ["Expenses: check, about 40 cases a week"]
+    assert out["saved"] == [50, None]
+    assert out["errors"] == []
+
+
 _IMPORT_JSON_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, shots] = process.argv.slice(1);

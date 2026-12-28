@@ -763,6 +763,10 @@ class ClientContract:
         assert not any(w.offered for w in workflows.values())
         assert workflows["prebuilt:clarify_task.json"].problem is None
 
+    def test_extra_checks(self, client: Client) -> None:
+        estimate = client.extra_checks()
+        assert estimate.days in (7, 30) and estimate.cases_per_week == 0
+
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)
         assert "workflows" in listed.folders and "studio.json" in listed.files

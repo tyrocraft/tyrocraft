@@ -10,7 +10,7 @@ people decided there (their escalations) with the value the condition compared:
   the new limit goes a ``control`` of the conditional: the old condition, and the share of the
   cases between the two that still go to a person, at random.
 - **Restore** it, if people don't approve too many of these random checks.
-- **Tighten** it, only with ``extra_checks`` (:class:`ExtraChecks`): the engine then also sends
+- **Tighten** it, only with :class:`ExtraChecks`: the engine then also sends
   a few of the cases to a person that the limit asks nobody about, and if people stop approving
   from some value on, that is the new limit. After a raised limit it may lie between the two.
 
@@ -31,7 +31,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import accumulate
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from .dependency_graph import asks_person
 from .escalations import PATH, RESOLVED, EscalationStore
@@ -73,9 +73,17 @@ class ExtraChecks:
 
     def __post_init__(self) -> None:
         if not 0 < self.share <= 1:
-            raise ValueError(f"share must be a fraction over 0, up to 1, got {self.share}")
+            raise ValueError(f"extra_check_share must be a fraction (0 to 1), got {self.share}")
         if self.per_week < 1:
-            raise ValueError(f"per_week must be at least 1, got {self.per_week}")
+            raise ValueError(f"extra_checks_per_week must be 1 or more, got {self.per_week}")
+
+    @classmethod
+    def of(cls, options: Any) -> "Optional[ExtraChecks]":
+        """Those of the engine's ``recommendations`` options, None if they are off."""
+        share = options.get("extra_check_share") if isinstance(options, Mapping) else None
+        if not share:
+            return None
+        return cls(share, options.get("extra_checks_per_week", DEFAULT_EXTRA_CHECKS))
 
 
 class _Limit(NamedTuple):
@@ -195,8 +203,8 @@ def _finding(
         for some in ([c for c in checks if earlier and earlier.asks(c.value)], checks):
             if tighter := _stricter_limit(limit, some, min_cases, equal_share):
                 needs = (
-                    f"{min_cases} random checks, and {MIN_WRONG_CHECKS} and more than "
-                    f"{percent(1 - equal_share)} of them not approved"
+                    f"{min_cases} random checks, {MIN_WRONG_CHECKS} of them and more than "
+                    f"{percent(1 - equal_share)} not approved"
                 )
                 return _tightened(node["node_id"], person, limit, tighter, some, needs)
     cases = _cases(*place)
@@ -560,9 +568,9 @@ def _tightened(
         "key": f"stricter:{before}",
         "title": f"{verb} the limit of {node_id} from {before} to {after}",
         "detail": (
-            f"Of {counted(evidence)} that nobody would have been asked about, picked at random "
-            f"to check the limit, {wrong} of the {len(beyond)} beyond {after} were not simply "
-            f"approved at {person['node_id']}, but only "
+            f"{counted(evidence)} that nobody would have been asked about were picked at random "
+            f"to check the limit. At {person['node_id']}, people didn't simply approve {wrong} of "
+            f"the {len(beyond)} beyond {after}, and "
             f"{len(checks) - evidence['approved'] - wrong} of the other "
             f"{len(checks) - len(beyond)}. With the new limit, a person decides about every "
             f"such case beyond {after}." + _names_it(person, before)

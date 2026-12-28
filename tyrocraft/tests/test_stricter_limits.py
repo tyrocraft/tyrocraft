@@ -2,14 +2,18 @@
 lead to."""
 
 import copy
+import json
 import random
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from tyrocraft.application.analytics import extra_checks
+from tyrocraft.application.context import AppContext
 from tyrocraft.core import EscalationStore, WorkflowEngine, WorkflowStatusLogger
 from tyrocraft.core.decision_limits import ExtraChecks, _between, _Limit, extra_check_at
 from tyrocraft.core.nosql_engine import SQLiteEngine, TinyDBEngine
@@ -29,7 +33,7 @@ from tyrocraft.tests.test_decision_limits import (
     _workflow,
 )
 
-ON = {"extra_checks": ExtraChecks(0.05)}
+ON = {"extra_check_share": 0.05}
 #: The control of a limit that was raised from 100
 CONTROL = {"condition": "workflow_input.amount > 100", "share": 0.2}
 
@@ -53,9 +57,9 @@ class TestRule:
         assert found["action"]["label"] == "Lower it to 70"
         assert found["evidence"]["cases"] == 30
         assert len(found["evidence"]["exceptions"]) == 7
-        assert "7 of the 8 beyond 70 were not simply approved at ask" in found["detail"]
-        assert "but only 0 of the other 22" in found["detail"]
-        needs = "10 random checks, and 2 and more than 10% of them not approved"
+        assert "At ask, people didn't simply approve 7 of the 8 beyond 70" in found["detail"]
+        assert ", and 0 of the other 22." in found["detail"]
+        needs = "10 random checks, 2 of them and more than 10% not approved"
         assert found["evidence"]["needs"] == needs
         changed = _applied(_workflow(), found)
         assert (
@@ -267,7 +271,12 @@ class TestExtraChecks:
     @staticmethod
     def _runs(extra: Optional[ExtraChecks]) -> Runs:
         runs = Runs()
-        options = {"extra_checks": extra} if extra else True
+        options: Any = True
+        if extra:
+            options = {
+                "extra_check_share": extra.share,
+                "extra_checks_per_week": extra.per_week,
+            }
         runs.engine = WorkflowEngine(
             status_logger=runs.status, escalations=runs.escalations, recommendations=options
         )
@@ -362,7 +371,7 @@ class TestExtraChecks:
             DryRunClient(),
             status_logger=status,
             escalations=EscalationStore(status.store),
-            recommendations={"extra_checks": ExtraChecks(1)},
+            recommendations={"extra_check_share": 1},
         )
         definition = _workflow()
         definition["nodes"][0]["output_mapping"] = {"is_workflow_output": True}
@@ -378,10 +387,11 @@ class TestExtraChecks:
         with self._runs(ExtraChecks(1)) as runs:
             assert runs.asked(_workflow(), [50]) == []
 
-    @pytest.mark.parametrize("share, per_week", [(0, 10), (5, 10), (-0.1, 10), (0.1, 0)])
+    @pytest.mark.parametrize("share, per_week", [(5, 10), (-0.1, 10), (0.1, 0)])
     def test_impossible_numbers_are_refused(self, share: float, per_week: int) -> None:
-        with pytest.raises(ValueError):
-            ExtraChecks(share, per_week)
+        options = {"extra_check_share": share, "extra_checks_per_week": per_week}
+        with pytest.raises(ValueError, match="extra_check"):
+            WorkflowEngine(recommendations=options)
 
 
 def _config(**changes: Any) -> Dict[str, Any]:
@@ -417,3 +427,66 @@ def test_not_if_another_person_decides_the_other_cases() -> None:
 def test_where_answers_teach_something(definition: Any, person: Optional[str]) -> None:
     nodes: List[Dict[str, Any]] = definition["nodes"]
     assert extra_check_at(nodes[0], {n["node_id"]: n for n in nodes}) == person
+
+
+class TestEstimate:
+    """How many questions the Studio's settings announce."""
+
+    @staticmethod
+    def _context(tmp_path: Path, **files: Any) -> AppContext:
+        folder = tmp_path / "workflows"
+        folder.mkdir()
+        for name, definition in files.items():
+            (folder / f"{name}.json").write_text(json.dumps(definition), encoding="utf-8")
+        return AppContext.from_settings(tmp_path / "status.sqlite", workflows_dir=folder)
+
+    def test_the_cases_that_nobody_was_asked_about(self, tmp_path: Path) -> None:
+        other = {**_workflow(human={"suggest_changes": False}), "workflow_id": "left_out"}
+        never = {**_workflow(), "workflow_id": "never_ran"}
+        context = self._context(tmp_path, a=_workflow(), b=_workflow(), c=other, d=never)
+        store = context.run_store()
+        status, escalations = WorkflowStatusLogger(store=store), EscalationStore(store)
+        more: Dict[str, Any] = {"status_logger": status, "escalations": escalations}
+        with Runs(WorkflowEngine(recommendations={"extra_check_share": 1}, **more)) as runs:
+            runs.escalations = escalations
+            assert len(runs.asked(_workflow(), [20, 30, 120])) == 3
+            runs.engine = WorkflowEngine(**more)
+            assert len(runs.asked(_workflow(), [*range(10, 90), 120, 130])) == 2
+            runs.engine.execute(other, {"amount": 10})
+            dry = {**_workflow(), "tags": ["dry-run"]}
+            WorkflowEngine(DryRunClient(), **more).execute(dry, {"amount": 10})
+        estimate = extra_checks(context)
+        assert estimate.days == 7 and estimate.cases_per_week == 82
+        assert [(s.workflow_id, s.node_id, s.cases_per_week) for s in estimate.steps] == [
+            ("expenses", "check", 82)
+        ]
+
+    def test_only_the_last_30_days(self, tmp_path: Path) -> None:
+        context = self._context(tmp_path, a=_workflow())
+        store = context.run_store()
+        status = WorkflowStatusLogger(store=store)
+        engine = WorkflowEngine(status_logger=status, escalations=EscalationStore(store))
+        for age, times in ((40, 5), (13, 4), (0, 2)):
+            started = (datetime.now(UTC) - timedelta(days=age)).isoformat()
+            for _ in range(times):
+                run_id = engine.execute(_workflow(), {"amount": 10}).metadata["run_id"]
+                for collection in (status.runs_collection, status.nodes_collection):
+                    store.update(collection, {"run_id": run_id}, {"started_at": started})
+        estimate = extra_checks(context)
+        assert (estimate.days, estimate.cases_per_week) == (14, 3)
+
+    def test_a_broken_workflow_does_not_hide_the_rest(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        broken = {**_workflow(), "workflow_id": "broken"}
+        context = self._context(tmp_path, a=broken, b=_workflow())
+        (tmp_path / "workflows" / "c.json").write_text("{", encoding="utf-8")
+        listed = context.workflow_files()
+        [entry] = [e for f, e in listed.items() if f.endswith("a.json")]
+        entry["definition"]["nodes"][0]["conditional_config"]["if_true"] = ["ask"]
+        store = context.run_store()
+        WorkflowEngine(
+            status_logger=WorkflowStatusLogger(store=store), escalations=EscalationStore(store)
+        ).execute(_workflow(), {"amount": 10})
+        monkeypatch.setattr(AppContext, "workflow_files", lambda _: listed)
+        assert "expenses" in [s.workflow_id for s in extra_checks(context).steps]
