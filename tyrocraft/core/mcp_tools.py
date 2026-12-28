@@ -357,6 +357,9 @@ class ToolSpec:
     output_schema: Optional[Dict[str, Any]] = None
     #: Whether the configuration or the server says if the tool has side effects
     classified: bool = True
+    #: Whether the configuration or the server says that the tool changes nothing, so that
+    #: calling it again does no harm. Not to be destructive isn't enough: it may create something
+    read_only: bool = False
 
     @property
     def function_name(self) -> str:
@@ -390,6 +393,8 @@ class ToolResult:
     structured: Any = None
     #: Whether the call was not approved, so not made
     denied: bool = False
+    #: Whether the call reached its time limit; it may have gone through all the same
+    timed_out: bool = False
 
     def output(self) -> Dict[str, Any]:
         """The result as a node's output: the tool's JSON object, else ``{"result": ...}``
@@ -513,6 +518,8 @@ class _Connection:
                     classified=config.all_side_effects is not None
                     or tool.name in config.side_effect_tools
                     or destructive is not None
+                    or bool(hints and hints.read_only_hint),
+                    read_only=config.all_side_effects is False
                     or bool(hints and hints.read_only_hint),
                 )
             cursor = listing.next_cursor
@@ -713,7 +720,7 @@ class MCPToolManager:
     def _calling(self, spec: ToolSpec, arguments: Dict[str, Any]) -> Tuple[Any, float]:
         """The coroutine calling the tool and the server's time limit."""
         mcp = _mcp()
-        connection_closed = importlib.import_module("mcp_types").CONNECTION_CLOSED
+        types = importlib.import_module("mcp_types")
         timeout = self.servers[spec.server].timeout_seconds
 
         async def call() -> ToolResult:
@@ -721,14 +728,15 @@ class MCPToolManager:
             try:
                 result = await connection.client.call_tool(spec.name, arguments)
             except mcp.MCPError as e:
-                if e.code == connection_closed:
+                if e.code == types.CONNECTION_CLOSED:
                     # Lost connection: fail the node; a retry or later node reconnects
                     await self._drop(spec.server, connection)
                     raise ToolConnectionError(
                         f"Lost the connection to MCP server '{spec.server}' during '{spec.name}'"
                     ) from e
                 # Any other protocol error (e.g. a timeout): the model can react to it
-                return ToolResult(text=str(e), is_error=True)
+                timed_out = e.code == types.REQUEST_TIMEOUT
+                return ToolResult(text=str(e), is_error=True, timed_out=timed_out)
             return ToolResult(
                 text=_result_text(result),
                 is_error=bool(result.is_error),
@@ -743,7 +751,8 @@ class MCPToolManager:
         if isinstance(error, (MCPConfigError, ToolConnectionError)):
             raise error
         if isinstance(error, TimeoutError):
-            return ToolResult(text=f"The tool call timed out after {timeout:g}s", is_error=True)
+            text = f"The tool call timed out after {timeout:g}s"
+            return ToolResult(text=text, is_error=True, timed_out=True)
         raise ToolConnectionError(
             f"MCP server '{spec.server}' failed during '{spec.name}': {_describe_error(error)}"
         ) from error
@@ -921,6 +930,8 @@ class NodeToolbox:
             "result_chars": 0,
             "error_type": None,
         }
+        if spec.side_effects or spec.read_only:  # else it isn't known
+            record["side_effects"] = spec.side_effects
         started = time.monotonic()
         try:
             arguments = json.loads(raw_arguments) if raw_arguments else {}
@@ -952,7 +963,10 @@ class NodeToolbox:
             raise
         record["result_chars"] = len(result.text)
         if result.is_error:
-            yield self._report(record, started, TOOL_FAILED, "tool_error")
+            if result.timed_out:
+                record["timeout_seconds"] = self._manager.servers[spec.server].timeout_seconds
+            error_type = "timeout" if result.timed_out else "tool_error"
+            yield self._report(record, started, TOOL_FAILED, error_type)
         else:
             yield self._report(record, started, TOOL_SUCCEEDED, None)
         return cast(ToolResult, result)

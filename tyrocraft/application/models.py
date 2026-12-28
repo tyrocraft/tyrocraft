@@ -1375,6 +1375,7 @@ class McpServer(Model):
     server: str
     source: Literal["bundled", "yours"]
     builder: bool = Field(description="Whether the workflow builder may choose its tools")
+    timeout_seconds: float = Field(description="How long a call of its tools may take")
     enabled: bool
     tools: List[McpTool] = Field(description="Empty while the server is off: it isn't asked")
     error: Optional[str] = Field(None, description="Why its tools are missing")

@@ -118,7 +118,8 @@ function mcpSwitches(disabled, unattended, editable, mayApprove) {
     return el("div", { class: "mcp-server" },
       toggle(server.server, [el("code", {}, server.server), " ",
         el("span", { class: "muted small" }, server.source === "bundled" ? "bundled" : "yours",
-          server.builder ? "" : " · not offered to the workflow builder")]),
+          server.builder ? "" : " · not offered to the workflow builder",
+          ` · a call may take ${server.timeout_seconds} s`)]),
       server.error ? el("p", { class: "error small" }, server.error) : null,
       !server.enabled ? el("p", { class: "muted small" }, "Off. Switch it on and save to see its tools.") : null,
       server.tools.length ? el("details", {}, summary, server.tools.map((tool) =>
@@ -189,8 +190,8 @@ const PROJECT_FIELDS = [
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
   // Placeholders are the defaults of project_settings.py (test_studio_settings.py compares them)
   { group: "Recommendations", name: "degradation_delta", number: true, placeholder: "10", label: "Difference (percentage points)", hint: "How much a failure or first-pass rate must differ. For a trend (↑ or ↓): between the newest 10 runs and the earlier ones. For a recommendation: between two models, versions or prompts, for example." },
-  { group: "Recommendations", name: "degradation_min_executions", number: true, placeholder: "10", label: "Executions to compare", hint: "How many executions (runs, for the workflow) each side of such a comparison needs, or how many must have got the same error." },
-  { group: "Recommendations", name: "recommendation_error_share", number: true, placeholder: "20", label: "Same error (% of executions)", hint: "From validation errors: when this percentage of a step's executions got the same error, a change of its prompt or schema is recommended." },
+  { group: "Recommendations", name: "degradation_min_executions", number: true, placeholder: "10", label: "Executions to compare", hint: "How many executions (runs, for the workflow) each side of such a comparison needs, or how many must have got the same error, of a model's answer or a tool." },
+  { group: "Recommendations", name: "recommendation_error_share", number: true, placeholder: "20", label: "Same error (% of executions)", hint: "From validation errors and failed tool calls: when this percentage of a step's executions got the same error, a change of its prompt or schema, or of what a tool step does then, is recommended." },
   { group: "Recommendations", name: "recommendation_limit_cases", number: true, placeholder: "10", label: "Decisions to stop asking", hint: "From people's decisions: when a step asks a person about amounts over 100, for example, and nearly all up to 150 are approved, 150 is suggested as the new limit. It needs this many decisions. So does the suggestion to stop asking about a category, such as travel." },
   { group: "Recommendations", name: "recommendation_limit_share", number: true, placeholder: "90", label: "Approved (% of decisions)", hint: "From people's decisions: the percentage of these decisions that must be approvals, the first answer of the request. One with an edit or a note doesn't count as an approval, and decisions by timeout don't count at all." },
   { group: "Recommendations", name: "recommendation_check_share", number: true, placeholder: "20", label: "Random checks (% of cases)", hint: "From people's decisions: when you apply a suggestion that spares people cases (a new limit, a category that nobody is asked about, or rejecting without asking), this percentage of them still goes to a person, so that a mistake is noticed. It applies to changes from now on; a workflow keeps the share it has." },

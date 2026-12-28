@@ -283,7 +283,15 @@ class ToolCall(Record):
     server: Optional[str] = None
     tool: Optional[str] = None
     status: Optional[str] = None
-    error_type: Optional[str] = None
+    error_type: Optional[str] = Field(
+        None,
+        description="timeout, tool_error (the tool's own), ToolConnectionError, "
+        "invalid_arguments or not_approved",
+    )
+    timeout_seconds: Optional[float] = Field(None, description="The limit that a timeout reached")
+    side_effects: Optional[bool] = Field(
+        None, description="Whether the tool changes something, if known"
+    )
     duration_ms: Optional[Number] = None
     called_at: Optional[str] = None
     escalation_id: Optional[str] = Field(None, description="Where a person approved or rejected it")
