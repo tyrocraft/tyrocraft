@@ -772,6 +772,7 @@ def recommendations(
     reason_share: float = DEFAULT_REASON_SHARE,
     extra_check_share: float = 0,
     extra_checks_per_week: int = DEFAULT_EXTRA_CHECKS,
+    without: Collection[str] = (),
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
@@ -782,7 +783,9 @@ def recommendations(
     ``check_share`` of the cases it exempts to a person. A reason for rejection needs
     ``reason_cases`` of them, and ``reason_share`` of all. With an
     ``extra_check_share`` stricter limits are suggested too: the engine sends that share of the
-    cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``."""
+    cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
+    A stricter limit takes the place of other suggestions for the limit, unless its ID is in
+    ``without``."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -816,7 +819,7 @@ def recommendations(
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
         definition = {**definition, "workflow_id": workflow_id}
         limits = (last, since, limit_cases, limit_share, check_share)
-        moved = limit_findings(status.store, definition, *limits, extra_check_share > 0)
+        moved = limit_findings(status.store, definition, *limits, extra_check_share > 0, without)
         spared = category_findings(status.store, definition, *limits)
         reasons = reason_findings(
             status.store,
@@ -912,7 +915,16 @@ def without_dismissed(
             return all(r["id"] != recommendation["id"] for r in since)
         return bool(abs(recommendation["value"] - dismissal["value"]) < delta - _EPSILON)
 
-    return [r for r in found if not hidden(r)]
+    shown = [r for r in found if not hidden(r)]
+    dismissed_ids = {i for i, dismissal in dismissed.items() if not dismissal.get("accepted")}
+    stood_in = {r["id"] for r in found if r["id"].split(":")[-2:-1] == ["stricter"]}
+    if (without := (stood_in & dismissed_ids) - {r["id"] for r in shown}) and not options.get(
+        "without"
+    ):  # what it stood in for may be shown now
+        options["without"] = without
+        found = recommendations(status, workflow_id, **options)
+        return without_dismissed(status, workflow_id, found, dismissed, **options)
+    return shown
 
 
 def recommendation_item(

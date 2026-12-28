@@ -36,7 +36,7 @@ for escalation in escalations.query(status="open"):
 
 ## Asking less often
 
-When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). If a switch asks about some categories, they suggest to [stop asking about one](analytics.md#categories). Nothing changes until a person applies it. For [stricter limits](analytics.md#stricter-limits), a project can let people check a few of the cases that nobody is asked about. Afterwards a random share of the exempted cases still comes to a person, so that a mistake is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_changes` switches the suggestions off for a node, or on for one that approves tool calls.
+When a condition with a limit decides whether a person is asked, and people nearly always approve (take the first action), the workflow's recommendations [suggest a new limit](analytics.md#decision-limits). If a switch asks about some categories, they suggest to [stop asking about one](analytics.md#categories). Nothing changes until a person applies it. Afterwards a random share of the exempted cases still comes to a person, so that a mistake is noticed: the Studio says so on the request, and the escalation has `control: true`. `human_config.suggest_changes` switches the suggestions off for a node, or on for one that approves tool calls. For [stricter limits](analytics.md#stricter-limits), a project can let people check a few of the cases that nobody is asked about.
 
 ### Reasons for a rejection
 

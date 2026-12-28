@@ -105,6 +105,10 @@ class TestReads:
     def test_thresholds_of_recommendations(self, store: Path) -> None:
         context = AppContext.from_settings(store, settings_path=_settings(store))
         assert context.recommendation_options() == {}  # the defaults of the rules
+        off = AppContext.from_settings(
+            store, settings_path=_settings(store, recommendation_extra_check_share=0)
+        )
+        assert off.recommendation_options() == {"extra_check_share": 0}
         settings = {
             "recommendation_error_share": 30,
             "recommendation_limit_cases": 25,

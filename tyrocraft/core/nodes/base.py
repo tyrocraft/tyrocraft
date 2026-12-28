@@ -21,6 +21,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Union,
     cast,
 )
 
@@ -120,6 +121,8 @@ def checkpoint_path(node_id: str) -> str:
 
 
 HookFunction = Callable[[Dict[str, Any]], Any]
+#: Chooses a branch: the decision, or what gives it when awaited
+Decide = Callable[[], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]
 
 
 async def _awaited(result: Any) -> Any:
@@ -199,7 +202,7 @@ class NodeExecutionResult:
 
 #: Chooses and runs a conditional's or switch's branch (``NodeExecutor.set_branch_runner``)
 BranchRunner = Callable[
-    [Callable[[], Dict[str, Any]]],
+    [Decide],
     Awaitable[Tuple[Dict[str, Any], Optional[NodeExecutionResult]]],
 ]
 

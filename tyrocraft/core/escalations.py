@@ -610,17 +610,19 @@ class EscalationStore:
         query = {"run_id": run_id, PATH: path, "kind": kind}
         return self.store.find_one(self.escalations_collection, query) is not None
 
-    def reserve_check(self, per_week: int) -> bool:
+    def reserve_check(self, per_week: int, case: str) -> bool:
         """Whether one more extra check (:class:`~.decision_limits.ExtraChecks`) may be asked:
-        fewer than ``per_week`` were reserved in the last seven days. Reserves it, so that
-        cases running at the same time don't exceed the number."""
+        fewer than ``per_week`` were reserved in the last seven days, or this ``case`` was.
+        Reserves it, so that cases running at the same time don't exceed the number."""
         now = _now()
         with self.store.transaction():
             outdated = {"at": {"$lt": (now - timedelta(days=7)).isoformat()}}
             self.store.delete(self.checks_collection, outdated)
+            if self.store.find_one(self.checks_collection, {"case": case}):
+                return True
             if self.store.count(self.checks_collection) >= per_week:
                 return False
-            self.store.insert(self.checks_collection, {"at": now.isoformat()})
+            self.store.insert(self.checks_collection, {"case": case, "at": now.isoformat()})
         return True
 
     def drop_resumable(self, run_id: str) -> int:

@@ -2544,6 +2544,9 @@ const [url, shots] = process.argv.slice(1);
   await estimate.locator("summary").click();
   out.steps = await estimate.locator("li").allTextContents();
   if (shots) { await estimate.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${shots}/extra-checks.png` }); }
+  await share.fill("-5");
+  await says();
+  await share.fill("50");
   await most.fill("");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Saved to").waitFor();
@@ -2586,6 +2589,7 @@ def test_the_settings_say_how_many_more_questions_to_expect(tmp_path: Path) -> N
         "At 5%: about 2 more questions a week, going by the last 7 days.",
         "At 50%: about 20 more questions a week, but at most 10, going by the last 7 days.",
         "At 50%: about 20 more questions a week, going by the last 7 days.",
+        "",
     ]
     assert out["steps"] == ["Expenses: check, about 40 cases a week"]
     assert out["saved"] == [50, None]

@@ -15,6 +15,7 @@ import pytest
 from tyrocraft.application.analytics import extra_checks
 from tyrocraft.application.context import AppContext
 from tyrocraft.core import EscalationStore, WorkflowEngine, WorkflowStatusLogger
+from tyrocraft.core.checkpoints import CheckpointStore
 from tyrocraft.core.decision_limits import ExtraChecks, _between, _Limit, extra_check_at
 from tyrocraft.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from tyrocraft.core.recommendations import (
@@ -180,6 +181,61 @@ class TestRule:
         _checks(desk, range(10, 69, 5), range(75, 100, 5))
         assert [r["id"] for r in desk.suggested(**ON)] == ["limit:check:stricter:100"]
 
+    def test_dismissed_it_makes_room_for_a_looser_one(self, desk: Desk) -> None:
+        _checks(desk, range(10, 69, 5), range(75, 100, 5))
+        desk.decide(range(110, 148))
+        options = {"definition": _workflow(), **ON}
+        refresh_recommendations(desk.status, "expenses", **options)
+        dismiss_recommendation(desk.status, "expenses", "limit:check:stricter:100", "ada")
+        item = refresh_recommendations(desk.status, "expenses", **options)
+        assert item is not None
+        assert [r.id for r in item.recommendations] == ["limit:check:100"]
+
+    def test_accepted_it_does_not(self, desk: Desk) -> None:
+        """Until the changed workflow runs, a looser one would be the opposite."""
+        _checks(desk, range(10, 69, 5), range(75, 100, 5))
+        desk.decide(range(110, 148))
+        options = {"definition": _workflow(), **ON}
+        refresh_recommendations(desk.status, "expenses", **options)
+        accept_recommendation(desk.status, "expenses", "limit:check:stricter:100", "ada")
+        item = refresh_recommendations(desk.status, "expenses", **options)
+        assert item is not None and item.recommendations == []
+
+    def test_no_back_and_forth(self, desk: Desk) -> None:
+        """People became milder: what they decided since then outweighs the old checks."""
+        _checks(desk, range(10, 69, 5), range(75, 100, 5))
+        definition, titles = _workflow(), []
+        for _ in range(8):
+            for found in desk.suggested(definition, **ON):
+                titles.append(found["title"])
+                definition = _applied(definition, found)
+            limit = float(definition["nodes"][0]["conditional_config"]["condition"].split()[-1])
+            desk.decide([limit + 1 + i % 60 for i in range(210)])
+        assert titles[0] == "Lower the limit of check from 100 to 70"
+        assert len(titles) > 3 and all(title.startswith("Raise") for title in titles[1:])
+
+    def test_newer_approvals_outweigh_more_old_rejections(self, desk: Desk) -> None:
+        _checks(desk, range(10, 69, 5), range(71, 101))
+        [found] = desk.suggested(**ON)
+        desk.decide(range(75, 79))
+        [still] = desk.suggested(**ON)  # not yet, but only the checks are the evidence
+        assert still["evidence"] == found["evidence"]
+        desk.decide(range(81, 83))
+        assert desk.suggested(**ON) == []
+
+    def test_newer_rejections_of_a_value_that_most_approved(self, desk: Desk) -> None:
+        desk.decide([50] * 20, control=True)
+        desk.decide([99] * 12)
+        desk.decide([99] * 10, "reject", control=True)
+        assert desk.suggested(**ON) == []
+
+    def test_stricter_again_after_newer_rejections(self, desk: Desk) -> None:
+        desk.decide(range(71, 101))
+        _checks(desk, range(10, 69, 5), range(75, 100, 5))
+        assert desk.suggested(**ON) == []  # the 30 approvals weigh more
+        _checks(desk, (), [*range(71, 101)] * 2)
+        assert _conditions(desk.suggested(**ON)) == ["workflow_input.amount > 70"]
+
     def test_the_new_limit_is_not_raised_past_its_evidence(self, desk: Desk) -> None:
         _checks(desk, range(10, 69, 5), range(75, 100, 5))
         [found] = desk.suggested(**ON)
@@ -321,7 +377,7 @@ class TestExtraChecks:
     def test_not_even_side_by_side(self, engine: Any, tmp_path: Any) -> None:
         store = EscalationStore(engine(str(tmp_path / "store")))
         with ThreadPoolExecutor(8) as pool:
-            reserved = list(pool.map(lambda _: store.reserve_check(5), range(40)))
+            reserved = list(pool.map(lambda i: store.reserve_check(5, str(i)), range(40)))
         assert sum(reserved) == 5
 
     def test_cases_of_a_control_keep_its_share(self) -> None:
@@ -379,16 +435,70 @@ class TestExtraChecks:
         assert result.success and "ask" not in str(result.output)
         assert EscalationStore(status.store).query() == []
 
-    def test_a_store_that_fails_costs_a_check_not_the_run(self, monkeypatch: Any) -> None:
+    @pytest.mark.parametrize("method", ["reserve_check", "was_asked"])
+    def test_a_store_that_fails_costs_a_check_not_the_run(
+        self, monkeypatch: Any, method: str
+    ) -> None:
         def fail(*_: Any) -> bool:
             raise OSError("disk full")
 
-        monkeypatch.setattr(EscalationStore, "reserve_check", fail)
+        monkeypatch.setattr(EscalationStore, method, fail)
         with self._runs(ExtraChecks(1)) as runs:
             assert runs.asked(_workflow(), [50]) == []
 
-    @pytest.mark.parametrize("share, per_week", [(5, 10), (-0.1, 10), (0.1, 0)])
-    def test_impossible_numbers_are_refused(self, share: float, per_week: int) -> None:
+    def test_a_case_that_the_person_can_not_be_shown_passes(self) -> None:
+        """The node's input names a field that only the large cases have."""
+        mapping = {
+            "amount": {"from": "workflow_input.amount"},
+            "receipt": {"from": "workflow_input.receipt"},
+        }
+        with self._runs(ExtraChecks(1)) as runs:
+            result = runs.engine.execute(_workflow(mapping=mapping), {"amount": 50})
+            assert result.success, result.error
+            assert runs.status.store.count(runs.escalations.checks_collection) == 0
+
+    def test_a_retry_of_the_step_reserves_no_more(self, monkeypatch: Any) -> None:
+        """If the person's node fails before it asks."""
+        create, calls = EscalationStore.create, []
+
+        def flaky(self: Any, *args: Any, **more: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("the first time")
+            return create(self, *args, **more)
+
+        monkeypatch.setattr(EscalationStore, "create", flaky)
+        definition = _workflow()
+        definition["nodes"][1]["error_handling"] = {"strategy": "fail"}
+        definition["nodes"][0]["error_handling"] = {"strategy": "retry", "max_retries": 1}
+        with self._runs(ExtraChecks(1, 1)) as runs:
+            assert runs.asked(definition, [50]) == [(50, True)] and len(calls) == 2
+
+    def test_a_case_is_reserved_once(self) -> None:
+        store = EscalationStore(TinyDBEngine(":memory:"))
+        assert [store.reserve_check(2, case) for case in "aabbca"] == [True] * 4 + [False, True]
+
+    def test_a_resumed_run_keeps_the_decision(self) -> None:
+        """And needs no other reservation."""
+        with self._runs(ExtraChecks(1)) as runs:
+            store = CheckpointStore(runs.status.store)
+            kept = {"branch": "ask", "condition_result": True, "control": True}
+            store.save_choice("run", "check", kept)
+            engine = WorkflowEngine(
+                status_logger=runs.status,
+                escalations=runs.escalations,
+                checkpoints=store,
+                recommendations={"extra_check_share": 1},
+            )
+            assert engine.execute(_workflow(), {"amount": 50}, run_id="run").success
+            assert [e.control for e in runs.escalations.query()] == [True]
+            assert runs.status.store.count(runs.escalations.checks_collection) == 0
+
+    @pytest.mark.parametrize(
+        "share, per_week",
+        [(5, 10), (-0.1, 10), (True, 10), ("5%", 10), (0.1, 0), (0.1, 2.5), (0.1, None)],
+    )
+    def test_impossible_numbers_are_refused(self, share: Any, per_week: Any) -> None:
         options = {"extra_check_share": share, "extra_checks_per_week": per_week}
         with pytest.raises(ValueError, match="extra_check"):
             WorkflowEngine(recommendations=options)
@@ -475,15 +585,22 @@ class TestEstimate:
         estimate = extra_checks(context)
         assert (estimate.days, estimate.cases_per_week) == (14, 3)
 
+    @pytest.mark.parametrize(
+        "nodes",
+        [None, "x", ["x"], [{}], [{"node_id": ["x"]}], [{"node_id": "x", "node_type": "human"}]],
+    )
     def test_a_broken_workflow_does_not_hide_the_rest(
-        self, tmp_path: Path, monkeypatch: Any
+        self, tmp_path: Path, monkeypatch: Any, nodes: Any
     ) -> None:
         broken = {**_workflow(), "workflow_id": "broken"}
         context = self._context(tmp_path, a=broken, b=_workflow())
         (tmp_path / "workflows" / "c.json").write_text("{", encoding="utf-8")
         listed = context.workflow_files()
         [entry] = [e for f, e in listed.items() if f.endswith("a.json")]
-        entry["definition"]["nodes"][0]["conditional_config"]["if_true"] = ["ask"]
+        if nodes == ["x"]:
+            entry["definition"]["nodes"][0]["conditional_config"]["if_true"] = ["ask"]
+        else:
+            entry["definition"]["nodes"] = nodes
         store = context.run_store()
         WorkflowEngine(
             status_logger=WorkflowStatusLogger(store=store), escalations=EscalationStore(store)

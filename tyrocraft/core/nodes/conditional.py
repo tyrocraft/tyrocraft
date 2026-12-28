@@ -1,13 +1,14 @@
 """Conditional nodes: one of two branches."""
 
+import asyncio
 import uuid
 from typing import Any, Dict, Optional, Set
 
 from ...dry_run import DryRunClient
 from ..agent_memory import in_control_group
 from ..decision_limits import extra_check_at
-from ..status_logger import current_node_run_id, report_status_async
-from .base import NodeExecutionResult
+from ..status_logger import current_node_run_id, current_path
+from .base import NodeExecutionResult, logger
 from .conditions import ConditionBase
 
 
@@ -33,14 +34,13 @@ class ConditionalNodes(ConditionBase):
 
         branches = (conditional_config.get("if_true"), conditional_config.get("if_false"))
         control = conditional_config.get("control")
-        person = self._extra_person(node)
-        asked = await self._asked_before(filter(None, branches)) if control or person else set()
-        extra = person is not None and await self._is_extra_check(node, person, asked)
+        asked = await self._asked_before(filter(None, branches)) if control else set()
 
-        def decide() -> Dict[str, Any]:
+        async def decide() -> Dict[str, Any]:
             condition_result = self._evaluate_condition(condition, node_id)
-            if checked := extra or self._is_checked(
-                conditional_config, condition_result, node_id, asked
+            if checked := (
+                self._is_checked(conditional_config, condition_result, node_id, asked)
+                or await self._is_extra_check(node)
             ):
                 condition_result = not condition_result
             branch = conditional_config.get("if_true" if condition_result else "if_false")
@@ -87,35 +87,35 @@ class ConditionalNodes(ConditionBase):
             return False
         return self._is_check(config.get(other), config.get(taken), control["share"], asked)
 
-    def _extra_person(self, node: Dict[str, Any]) -> Optional[str]:
-        """The human node that extra checks of this conditional ask, None without them."""
-        if (
-            self._extra_checks is None
-            or self._escalations is None
-            or isinstance(self._llm_client, DryRunClient)
-        ):
-            return None
-        return extra_check_at(node, {n["node_id"]: n for n in self._definition.get("nodes", [])})
-
-    async def _is_extra_check(self, node: Dict[str, Any], person: str, asked: Set[str]) -> bool:
-        """Whether the engine's ``extra_checks`` send this case to the ``person``: one that
-        neither the condition nor the ``control`` does. Beyond the share, their number a week is
-        limited, except for a case about which the person was ``asked`` before."""
-        config, extra = node["conditional_config"], self._extra_checks
-        assert extra is not None and self._escalations is not None
-        conditions = [config["condition"]]
-        if config.get("control"):
-            conditions.append(config["control"]["condition"])
-        for condition in conditions:
-            result = self._evaluate_condition(condition, node["node_id"])
-            if config.get("if_true" if result else "if_false") == person:
-                return False
-        if person in asked:
-            return True
-        if not in_control_group(current_node_run_id.get() or uuid.uuid4().hex, extra.share):
+    async def _is_extra_check(self, node: Dict[str, Any]) -> bool:
+        """Whether the engine's ``extra_checks`` send this case to a person: one that neither
+        the condition nor the ``control`` does. Beyond the share, their number a week is limited,
+        except for a case about which the person was asked before. If anything about it fails,
+        such as the store, that costs the check, not the run."""
+        extra, store = self._extra_checks, self._escalations
+        if extra is None or store is None or isinstance(self._llm_client, DryRunClient):
             return False
-        # A store that fails costs a check, not the run
-        return bool(await report_status_async(self._escalations.reserve_check, extra.per_week))
+        nodes = {n["node_id"]: n for n in self._definition.get("nodes", [])}
+        node_id, config = node["node_id"], node["conditional_config"]
+        try:
+            person = extra_check_at(node, nodes)
+            if person is None:
+                return False
+            for by in (config, config.get("control")):
+                result = by and self._evaluate_condition(by["condition"], node_id)
+                if by and config.get("if_true" if result else "if_false") == person:
+                    return False
+            if person in await self._asked_before([person]):
+                return True
+            if not in_control_group(current_node_run_id.get() or uuid.uuid4().hex, extra.share):
+                return False
+            # A field that only the usual cases have would fail the person's node
+            self._data_router.route_input(nodes[person].get("input_mapping", {}), person)
+            case = "/".join((self._run_id, *current_path.get()))
+            return await asyncio.to_thread(store.reserve_check, extra.per_week, case)
+        except Exception:
+            logger.warning("Node %s: an extra check failed", node_id, exc_info=True)
+            return False
 
     def _is_human(self, node_id: Optional[str]) -> bool:
         nodes = self._definition.get("nodes", [])

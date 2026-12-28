@@ -3,7 +3,7 @@
 import asyncio
 import re
 import uuid
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, cast
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, cast
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
@@ -14,7 +14,7 @@ from ..dependency_graph import asks_person
 from ..schema_utils import get_value_by_path
 from ..status_logger import current_node_run_id, current_path
 from ..workflow_exceptions import ConditionEvaluationError, NodeExecutionError
-from .base import NodeBase, NodeExecutionResult, _awaited, asked_as_check
+from .base import Decide, NodeBase, NodeExecutionResult, _awaited, asked_as_check
 
 
 class ConditionBase(NodeBase):
@@ -225,7 +225,7 @@ class ConditionBase(NodeBase):
         )
 
     async def _choose_branch(
-        self, node_id: str, node_type: str, decide: Callable[[], Dict[str, Any]]
+        self, node_id: str, node_type: str, decide: Decide
     ) -> Tuple[Dict[str, Any], Optional[NodeExecutionResult]]:
         """Choose the branch of a conditional or switch with ``decide`` and run it
         (through the branch runner, if set: see :meth:`set_branch_runner`).
@@ -239,7 +239,7 @@ class ConditionBase(NodeBase):
         if self._branch_runner is not None:
             decision, result = await self._branch_runner(decide)
         else:
-            decision, result = decide(), None
+            decision, result = await _awaited(decide()), None
             if decision["branch"]:
                 if callback is None:
                     raise NodeExecutionError(

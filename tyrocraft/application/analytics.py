@@ -124,7 +124,7 @@ def workflow_recommendations(
         workflow_id=workflow_id,
         last=last,
         recommendations=listed,
-        dismissed=len(found) - len(shown),
+        dismissed=len({r["id"] for r in found} - {r["id"] for r in shown}),
         item=recs.without_held_back(item, held.get(workflow_id, ())) if item else None,
     )
 
@@ -169,16 +169,14 @@ def extra_checks(ctx: AppContext) -> ExtraCheckEstimate:
             if entry["error"] is not None:
                 continue
             definition = entry["definition"]
-            nodes = {node["node_id"]: node for node in definition["nodes"]}
-            for node_id, node in nodes.items():
+            try:
+                nodes = {node["node_id"]: node for node in definition["nodes"]}
+                people = {n: extra_check_at(node, nodes) for n, node in nodes.items()}
+            except Exception:  # a definition that no run would accept
+                logging.getLogger(__name__).warning("%s can't be read", file, exc_info=True)
+                continue
+            for node_id, person in people.items():
                 key = (definition["workflow_id"], node_id)
-                try:
-                    person = extra_check_at(node, nodes)
-                except Exception:  # a definition that no run would accept
-                    logging.getLogger(__name__).warning(
-                        "%s: the limit of node %s can't be read", file, node_id, exc_info=True
-                    )
-                    continue
                 if person is not None and key not in found:  # else of another version
                     cases = _unasked(logger, *key, person, since, dry)
                     found[key] = (definition.get("workflow_name"), cases)

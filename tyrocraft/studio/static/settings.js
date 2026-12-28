@@ -167,7 +167,8 @@ function extraChecksEstimate(share, most) {
       const percent = Number(share.value) || 0;
       const limit = Number(most.value || most.placeholder);
       const wanted = cases * percent / 100;
-      fill(text, !steps.length ? `In the last ${days} days, no step had cases that these checks could pick from.`
+      const usable = Number.isInteger(percent) && percent >= 0 && percent <= 100 && Number.isInteger(limit) && limit >= 1;
+      fill(text, !usable ? "" : !steps.length ? `In the last ${days} days, no step had cases that these checks could pick from.`
         : !percent ? `Off. In the last ${days} days, there were ${about(cases)} cases a week to pick from.`
         : wanted > limit ? `At ${percent}%: ${about(wanted)} more questions a week, but at most ${limit}, going by the last ${days} days.`
         : `At ${percent}%: ${about(wanted)} more question${wanted < 1.5 ? "" : "s"} a week, going by the last ${days} days.`);
@@ -221,7 +222,7 @@ const PROJECT_FIELDS = [
   { group: "Recommendations", name: "recommendation_limit_cases", number: true, placeholder: "10", label: "Decisions to stop asking", hint: "From people's decisions: when a step asks a person about amounts over 100, for example, and nearly all up to 150 are approved, 150 is suggested as the new limit. It needs this many decisions. So does the suggestion to stop asking about a category, such as travel." },
   { group: "Recommendations", name: "recommendation_limit_share", number: true, placeholder: "90", label: "Approved (% of decisions)", hint: "From people's decisions: the percentage of these decisions that must be approvals, the first answer of the request. One with an edit or a note doesn't count as an approval, and decisions by timeout don't count at all." },
   { group: "Recommendations", name: "recommendation_check_share", number: true, placeholder: "20", label: "Random checks (% of cases)", hint: "From people's decisions: when you apply a suggestion that spares people cases (a new limit, a category that nobody is asked about, or rejecting without asking), this percentage of them still goes to a person, so that a mistake is noticed. It applies to changes from now on; a workflow keeps the share it has." },
-  { group: "Recommendations", name: "recommendation_extra_check_share", number: true, placeholder: "0", label: "Extra checks (% of other cases)", hint: "From people's decisions: nobody is asked about amounts up to a limit of 100, for example, so nobody notices if it should be 70. This percentage of these cases goes to a person all the same, picked at random, in all workflows from their next run. If people often don't approve them, a stricter limit is suggested. The run waits for the answer. Empty: none." },
+  { group: "Recommendations", name: "recommendation_extra_check_share", number: true, placeholder: "0", label: "Extra checks (% of other cases)", hint: "From people's decisions: nobody is asked about amounts up to a limit of 100, for example, so nobody notices if it should be 70. This percentage of these cases goes to a person all the same, picked at random, in all workflows from their next run. If people often don't approve them, a stricter limit is suggested. The run waits for the answer. 0: none.", least: 0 },
   { group: "Recommendations", name: "recommendation_extra_checks_per_week", number: true, placeholder: "10", label: "Extra checks a week (at most)", hint: "The most of these extra questions in seven days, in all workflows together.", estimate: true },
   { group: "Recommendations", name: "recommendation_reason_cases", number: true, placeholder: "10", label: "Rejections for the same reason", hint: "From people's decisions: when people reject for the same reason, such as a missing receipt, this many times, it is suggested to check that before a person is asked. Also how many rejections it takes to suggest a list of reasons." },
   { group: "Recommendations", name: "recommendation_reason_share", number: true, placeholder: "20", label: "Same reason (% of decisions)", hint: "From people's decisions: the percentage of all decisions at the step that these rejections must be." },
@@ -263,7 +264,7 @@ function projectSection(data) {
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : field.number
-      ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
+      ? el("input", { type: "number", min: String(field.least ?? 1), step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
     if (!field.options && !field.servers && !field.switches) control.value = field.list ? (value || []).join("\n") : value ?? "";
     if ((!editable || locked) && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
