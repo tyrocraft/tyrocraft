@@ -162,7 +162,7 @@ A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub rel
 
 **PyPI, set up once.** The repository has to be public and called `tyrocraft`. On PyPI, under *Your account → Publishing*, add a pending publisher for GitHub: project `tyrocraft`, owner as in the repository's address, repository `tyrocraft`, workflow `release.yml`, environment `pypi`. On GitHub, create the environment `pypi` ([settings](#the-repositorys-settings)) and set the repository variable `PUBLISH_TO_PYPI` to `true`. The first upload creates the project; until then the name is not reserved.
 
-**The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.
+**The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`. What learning stores (lessons, decisions, recommendations) follows the same rule: `test_learning_store.py` fails if one of its fields is renamed without a step.
 
 ## The repository's settings
 

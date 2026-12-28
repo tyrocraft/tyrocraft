@@ -14,8 +14,11 @@ from ..core.assets import copy_assets as _copy
 from ..core.nosql_engine import (
     NOT_COPIED,
     NoSQLEngine,
+    StoreFormatError,
     StoreNotEmpty,
     check_empty,
+    check_not_newer,
+    open_engine,
     open_store,
     resolve_store,
     store_file,
@@ -154,13 +157,15 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
                     for c in source.list_collections()
                     if c not in NOT_COPIED and (n := source.count(c))
                 }
-            if Path(store_file(location)).is_file():
-                with open_store(location, auto_create_dir=False) as existing:
-                    check_empty(existing)
-        else:
+        # Before its format is looked at: a store that isn't copied to mustn't be upgraded
+        if Path(store_file(location)).is_file():
+            with open_engine(location, auto_create_dir=False) as existing:
+                check_empty(existing)
+                check_not_newer(existing)
+        if not dry_run:
             with open_store(location, auto_create_dir=False) as new:
                 copied = _copy_store(source, new)
-    except StoreNotEmpty as e:
+    except (StoreNotEmpty, StoreFormatError) as e:
         raise Invalid(str(e)) from e
     if not dry_run:
         logger.info("Store copied to %s: %d documents", location, sum(copied.values()))

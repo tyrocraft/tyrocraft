@@ -31,10 +31,12 @@ Example:
     ... })
 """
 
+import contextlib
 import hashlib
 import json
 import math
 import sqlite3
+import sys
 import threading
 import time
 import weakref
@@ -1053,37 +1055,93 @@ _open_sqlite_lock = threading.Lock()
 
 #: The format of what the framework stores. A change that older versions of it can't read, or
 #: that needs what is stored to be changed, raises it, with a step in ``UPGRADES``
-STORE_FORMAT = 1
+STORE_FORMAT = 2
 #: The collection whose one document names a store's format
 FORMAT_COLLECTION = "store_format"
-#: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``
-UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {}
+
+
+def _lesson_changes(store: NoSQLEngine) -> None:
+    """A lesson's ``suggestion`` is its ``proposed_change``, and decisions are about a
+    ``lesson_change`` (#41)."""
+    names = {"suggestion_id": "change_id", "suggested_at": "proposed_at"}  # former names
+    # Lessons, in whatever collection a NodeMemory has them, and nothing else that looks similar
+    fields = ("lesson_id", "fingerprint", "suggestion")
+    former: Dict[str, Any] = {field: {"$exists": True} for field in fields}
+    for collection in store.list_collections():
+        old = store.find(collection, former)
+        if not old:
+            continue
+        lessons = store.find(collection, {"lesson_id": {"$exists": True}})
+        # TinyDB can't roll back: whenever this stops, each lesson is there in one of its forms,
+        # and those that have the new one already are left out the next time
+        done = {lesson["lesson_id"] for lesson in lessons if "suggestion" not in lesson}
+        renamed = []
+        for lesson in old:
+            change = lesson.pop("suggestion")
+            if change is not None:
+                change = {names.get(key, key): value for key, value in change.items()}
+            # One that was renamed already was changed since, by a version between the releases
+            lesson.setdefault("proposed_change", change)
+            if lesson["lesson_id"] not in done:
+                renamed.append(lesson)
+        if renamed:
+            store.insert_many(collection, renamed, keep_metadata=True)
+        store.delete(collection, former)
+    for collection in ("workflow_decisions", "workflow_sources_shown_again"):
+        store.update(collection, {"about": "suggestion"}, {"about": "lesson_change"})
+
+
+#: ``{n: step}``: what turns a store of format ``n`` into one of ``n + 1``. A step names what
+#: it changes itself, not by constants that may change after it, and leaves alone what has the
+#: new form already
+UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {1: _lesson_changes}
 
 
 class StoreFormatError(ValueError):
-    """The store was written by a newer version of the framework."""
+    """The store was written by a newer version of the framework, or can't be upgraded."""
 
 
 def check_format(store: NoSQLEngine) -> None:
     """Upgrade ``store`` to :data:`STORE_FORMAT`, or give a new one its format.
 
-    A store without a format is of the first one: it was written before formats were. One that
-    can only be read stays without.
+    A store without a format is of the first one: it was written before formats were.
 
     Raises:
-        StoreFormatError: Its format is newer
+        StoreFormatError: Its format is newer, or older and the store can only be read
     """
     from tyrocraft import __version__
 
     found = store.find_one(FORMAT_COLLECTION, {})
     if found is not None and found["format"] == STORE_FORMAT:
         return
+    check_not_newer(store)
     try:
         _set_format(store, __version__)
     except (sqlite3.OperationalError, OSError) as e:
         read_only = isinstance(e, PermissionError) or "readonly" in str(e)
-        if not read_only or found is not None or STORE_FORMAT > 1:
+        if not read_only:
             raise
+        raise StoreFormatError(
+            f"This store has format {found['format'] if found else 1} and can only be read, so "
+            f"version {__version__} can't upgrade it to format {STORE_FORMAT}: make it "
+            "writable, or open a copy"
+        ) from e
+
+
+def check_not_newer(store: NoSQLEngine) -> None:
+    """Raise ``StoreFormatError`` if a newer version wrote ``store``, without upgrading it."""
+    from tyrocraft import __version__
+
+    found = store.find_one(FORMAT_COLLECTION, {})
+    if found is not None and found["format"] > STORE_FORMAT:
+        raise _newer(found, __version__)
+
+
+def _newer(found: Dict[str, Any], version: str) -> StoreFormatError:
+    return StoreFormatError(
+        f"This store has format {found['format']}, written by version {found['version']}; "
+        f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
+    )
 
 
 def _set_format(store: NoSQLEngine, version: str) -> None:
@@ -1091,13 +1149,11 @@ def _set_format(store: NoSQLEngine, version: str) -> None:
         store.refresh()
         found = store.find_one(FORMAT_COLLECTION, {})
         current = found["format"] if found else 1
-        if current > STORE_FORMAT:
-            raise StoreFormatError(
-                f"This store has format {current}, written by version {found and found['version']}; "
-                f"version {version} reads up to format {STORE_FORMAT}: use a newer version"
-            )
-        for step in range(current, STORE_FORMAT):
-            UPGRADES[step](store)
+        if found is not None and current > STORE_FORMAT:
+            raise _newer(found, version)
+        if store.list_collections():  # a new store has nothing to upgrade
+            for step in range(current, STORE_FORMAT):
+                UPGRADES[step](store)
         document = {"format": STORE_FORMAT, "version": version}
         if found is None:
             store.insert(FORMAT_COLLECTION, document)
@@ -1118,7 +1174,7 @@ def check_empty(store: NoSQLEngine) -> None:
 
 
 #: Collections of process state (the scheduler's lease, the event log), not copied with a store,
-#: nor is its format: the new one has its own, and what is copied was upgraded when it was opened
+#: nor is its format: the new one has its own
 NOT_COPIED = frozenset({"leases", "events", "events_seq", FORMAT_COLLECTION})
 
 
@@ -1132,15 +1188,24 @@ def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
     ``StoreNotEmpty`` names the collections that hold documents. The source
     is read in one transaction, the target written in one. Returns the
     number of documents copied per collection. ``NOT_COPIED`` collections
-    are left out.
+    are left out. If the source has an older format, the copy is upgraded and the source isn't.
+
+    Raises:
+        StoreNotEmpty: ``target`` holds documents
+        StoreFormatError: A newer version of the framework wrote the source
     """
+    check_not_newer(source)
     with source.transaction():
+        found = source.find_one(FORMAT_COLLECTION, {})
         documents = {c: source.find(c) for c in source.list_collections() if c not in NOT_COPIED}
     with target.transaction():
         check_empty(target)
         for collection, docs in documents.items():
             if docs:
                 target.insert_many(collection, [dict(d) for d in docs], keep_metadata=True)
+        # A source without a format may also be a new one in memory: a step finds nothing then
+        for step in range(found["format"] if found else 1, STORE_FORMAT):
+            UPGRADES[step](target)
     return {c: len(docs) for c, docs in documents.items() if docs}
 
 
@@ -1229,13 +1294,64 @@ def open_store(
         auto_create_dir: Create the file's parent directory if it is missing
 
     Raises:
-        StoreFormatError: A newer version of the framework wrote it (:func:`check_format`)
+        StoreFormatError: A newer version of the framework wrote it, or it is an older one that
+            can only be read (:func:`check_format`)
     """
-    store = open_engine(location, auto_create_dir)
-    if store_file(location) != ":memory:":
-        try:
-            check_format(store)
-        except BaseException:
-            store.close()
-            raise
+    with _one_at_a_time(location):
+        store = open_engine(location, auto_create_dir)
+        if store_file(location) != ":memory:":
+            try:
+                check_format(store)
+            except BaseException:
+                store.close()
+                raise
     return store
+
+
+@contextmanager
+def _one_at_a_time(location: Union[str, Path]) -> Iterator[None]:
+    """Processes that open the same TinyDB file wait for each other: one that upgrades it
+    rewrites it, and another one mustn't read half of it. SQLite has its own locks.
+
+    Raises:
+        StoreFormatError: Another process has had the lock for too long, and the store still
+            needs an upgrade
+    """
+    path = Path(store_file(location))
+    # Windows isn't supported; without a lock there
+    if sys.platform == "win32" or not path.is_file() or is_sqlite_store(location):
+        yield
+        return
+    import fcntl
+
+    with path.open("rb") as file:
+        deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:  # perhaps not by an upgrade, but by flock(1) around a command
+                if _has_this_format(path):
+                    break
+                if time.monotonic() >= deadline:
+                    raise StoreFormatError(
+                        f"{path} has to be upgraded to format {STORE_FORMAT}, but another "
+                        "process has it locked: end that one first"
+                    ) from None
+                time.sleep(0.05)
+            except OSError:  # a file system without locks: as before
+                break
+        try:
+            yield
+        finally:  # not only by closing the file: a child process may have it open, too
+            with contextlib.suppress(OSError):
+                fcntl.flock(file, fcntl.LOCK_UN)
+
+
+def _has_this_format(path: Path) -> bool:
+    """Whether a TinyDB file needs no upgrade; not while another process writes it."""
+    try:
+        [found] = json.loads(path.read_bytes())[FORMAT_COLLECTION].values()
+        return bool(found["format"] == STORE_FORMAT)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
