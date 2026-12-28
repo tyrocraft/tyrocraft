@@ -43,7 +43,7 @@ KINDS = {
     "tool_error": ("often returns an error", "got an error from the tool"),
     "step_timeout": (
         "often takes longer than the step may",
-        "got the result after the step's own time limit",
+        "got the result after the time limit of the step",
     ),
     "invalid_output": (
         "often returns something else than expected",
@@ -120,11 +120,14 @@ def _node_findings(
     total = 0
     succeeded = {_place(r): n for n, r in enumerate(records) if r["status"] == SUCCEEDED}
     in_the_end = set()  # the executions that failed, and no node around them ran them again
+    handling = _handling(definition, graph, node)
     for number, record in enumerate(records):
         made = by_execution.get(record.get("node_run_id"), [])
         calls = [c for c in made if (c.get("server"), c.get("tool")) == (server, tool)]
         if made and not calls:
             continue  # an earlier version called another tool
+        if handling.config.get("strategy") == "fallback":
+            record = {**record, "attempts": None}  # maybe those of the fallback node
         total += 1
         of_tool += calls
         if record["status"] != SUCCEEDED and succeeded.get(_place(record), -1) < number:
@@ -141,7 +144,6 @@ def _node_findings(
     durations = [
         s for c in of_tool if c.get("status") == SUCCEEDED and (s := _seconds(c)) is not None
     ]
-    handling = _handling(definition, graph, node)
     found = []
     for kind in (k for k in KINDS if often(len(got.get(k, [])))):
         failed = sum(r.get("node_run_id") in in_the_end for r, _ in got[kind])
@@ -160,11 +162,13 @@ def _node_findings(
                 options.append(
                     _option(node, f"Allow {raised:g} seconds for the step", "timeout", value)
                 )
-            else:
+            elif most and limit == float(most):
                 notes.append(
                     f"The workflow allows each step {limit:g} seconds "
                     "(max_node_execution_time_seconds)."
                 )
+            else:
+                notes.append(f"The step's own limit is {limit:g} seconds.")
         if side_effects and uncertain and not approved and handling.repeats:
             notes.append(
                 "The tool changes something, and the call may have gone through all the same: "
@@ -205,7 +209,8 @@ def _node_findings(
 
 
 def _place(record: Record) -> Tuple[Any, ...]:
-    """Where in its run an execution was: a node around it that retries runs it there again."""
+    """Where in its run an execution was: a node around it that retries runs it there again.
+    A record only has the iteration of the innermost loop, so those of loops in loops mix."""
     return tuple(record.get(k) for k in ("run_id", "parent_node_id", "loop_iteration"))
 
 
@@ -240,7 +245,11 @@ def _errors(
                 late = late and bool(record.get("escalation_id"))
             if late:
                 kind = "step_timeout"
-            elif has_schema and (failed and cause == "ValueError" if last else seconds is not None):
+            elif has_schema and (
+                failed and cause == "ValueError"
+                if last
+                else seconds is not None and cause != "TimeoutError"
+            ):
                 kind = "invalid_output"
         if kind:
             found.setdefault(kind, []).append(call)
@@ -261,20 +270,13 @@ def _seconds(call: Record) -> Optional[float]:
     return float(call["duration_ms"]) / 1000
 
 
-def _around(graph: DependencyGraph, node_id: str) -> List[Tuple[Dict[str, Any], bool]]:
-    """The nodes that run a node, also inside others, the nearest first; each with whether it
-    runs it only as its fallback, so never again."""
-    found: List[Tuple[Dict[str, Any], bool]] = []
-    pending, seen = [node_id], {node_id}
-    while pending:
-        inside = pending.pop(0)
-        for other_id, other in graph.nodes.items():
-            if other_id not in seen and inside in get_child_node_ids(other):
-                members = get_child_node_ids({**other, "error_handling": {}})
-                found.append((other, inside not in members))
-                seen.add(other_id)
-                pending.append(other_id)
-    return found
+def _parents(graph: DependencyGraph, node_id: str) -> List[Tuple[Dict[str, Any], bool]]:
+    """The nodes that run a node; each with whether only as its fallback, so never again."""
+    return [
+        (other, node_id not in get_child_node_ids({**other, "error_handling": {}}))
+        for other in graph.nodes.values()
+        if node_id in get_child_node_ids(other)
+    ]
 
 
 def _handling(
@@ -283,27 +285,42 @@ def _handling(
     default = (definition.get("global_config") or {}).get("default_error_handling") or {}
 
     def of(some: Dict[str, Any]) -> Tuple[Dict[str, Any], bool, bool]:
-        """Its error handling, whether it deals with a failure, and whether it runs again."""
+        """Its error handling, whether that deals with a failure, and whether it runs again."""
         config = {**default, **(some.get("error_handling") or {})}
         strategy = config.get("strategy")
         asks = strategy == "escalate" and bool(config.get("wait_for_human"))
-        hints = some.get("orchestration_hints") or {}
-        deals = asks or strategy in ("skip", "fallback") or bool(hints.get("can_fail_gracefully"))
         until_success = (some.get("loop_config") or {}).get("condition_type") == "until_success"
         retries = config.get("max_retries", 0 if until_success else DEFAULT_MAX_RETRIES)
         repeats = until_success or (strategy != "fail" and int(retries) > 0)
         by_timeout = asks and (config.get("escalation") or {}).get("on_timeout") == "retry"
-        return config, deals, repeats or by_timeout
+        return config, asks or strategy in ("skip", "fallback"), repeats or by_timeout
 
-    config, by_itself, repeats = of(node)
-    handled = by_itself
-    for other, as_fallback in _around(graph, node["node_id"]):
-        if handled:
-            break  # those further out don't see a failure
-        if not as_fallback:
-            _, handled, again = of(other)
-            repeats = repeats or again
-    return _Handling(config, by_itself, handled, repeats)
+    def tolerated(some: Dict[str, Any]) -> bool:
+        """Whether its failure is let pass: at the top level, in a group or in a loop."""
+        hints = some.get("orchestration_hints") or {}
+        return bool(hints.get("can_fail_gracefully")) and all(
+            other.get("node_type") in ("group", "loop") and not as_fallback
+            for other, as_fallback in _parents(graph, some["node_id"])
+        )
+
+    def after(some: Dict[str, Any]) -> Tuple[bool, bool]:
+        """Once it failed: whether that is dealt with, wherever it runs, and whether a node
+        around it may run it again."""
+        if tolerated(some):
+            return True, False
+        handled, repeats = [], []
+        for other, as_fallback in _parents(graph, some["node_id"]):
+            _, deals, again = of(other)
+            if as_fallback:
+                deals = again = False  # that was for its own failure
+            further = (True, False) if deals else after(other)
+            handled.append(further[0])
+            repeats.append(again or further[1])
+        return bool(handled) and all(handled), any(repeats)
+
+    config, deals, again = of(node)
+    handled, repeats = (True, False) if deals else after(node)
+    return _Handling(config, deals or tolerated(node), handled, again or repeats)
 
 
 def _option(node: Dict[str, Any], label: str, path: str, value: Any) -> Dict[str, Any]:
@@ -321,7 +338,8 @@ def _handle(
     if handling.config.get("strategy") == "fail":
         values = {"max_retries": 0, **values}  # it doesn't retry now, whatever it says
     escalation = handling.config.get("escalation") or {}
-    if once and escalation.get("on_timeout") == "retry":
+    asks = {**handling.config, **values}.get("strategy") == "escalate"  # else it has no effect
+    if once and asks and escalation.get("on_timeout") == "retry":
         if "fail" in escalation.get("actions", ["fail"]):
             escalation = {**escalation, "on_timeout": "fail"}
         else:
@@ -377,7 +395,11 @@ def _without_result(
         }
         return {**node, "input_mapping": kept}
 
-    results = {node_id, *(other["node_id"] for other, _ in _around(graph, node_id))}
+    results, pending = {node_id}, [node_id]
+    while pending:
+        around = {other["node_id"] for other, _ in _parents(graph, pending.pop())} - results
+        results |= around
+        pending += around
     strict = DependencyGraph({**definition, "nodes": [needed(n) for n in definition["nodes"]]})
     readers = [n for n in strict.nodes if strict.named_nodes(n) & (results - {n})]
     if readers:

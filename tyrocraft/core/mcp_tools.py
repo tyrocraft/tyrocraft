@@ -357,6 +357,9 @@ class ToolSpec:
     output_schema: Optional[Dict[str, Any]] = None
     #: Whether the configuration or the server says if the tool has side effects
     classified: bool = True
+    #: Whether the configuration or the server says that the tool changes nothing, so that
+    #: calling it again does no harm. Not to be destructive isn't enough: it may create something
+    read_only: bool = False
 
     @property
     def function_name(self) -> str:
@@ -515,6 +518,8 @@ class _Connection:
                     classified=config.all_side_effects is not None
                     or tool.name in config.side_effect_tools
                     or destructive is not None
+                    or bool(hints and hints.read_only_hint),
+                    read_only=config.all_side_effects is False
                     or bool(hints and hints.read_only_hint),
                 )
             cursor = listing.next_cursor
@@ -925,7 +930,7 @@ class NodeToolbox:
             "result_chars": 0,
             "error_type": None,
         }
-        if spec.side_effects or spec.classified:  # else nobody says
+        if spec.side_effects or spec.read_only:  # else it isn't known
             record["side_effects"] = spec.side_effects
         started = time.monotonic()
         try:

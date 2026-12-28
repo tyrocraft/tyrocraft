@@ -9,6 +9,7 @@ import pytest
 pytest.importorskip("mcp")
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.types import ToolAnnotations  # noqa: E402
 
 from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger  # noqa: E402
 from tyrocraft.core.decisions import decisions  # noqa: E402
@@ -168,6 +169,13 @@ class TestFailures:
         [found] = tools.found()
         assert (found["evidence"]["executions"], found["evidence"]["failed"]) == (23, 11)
 
+    def test_the_attempts_of_a_fallback_node_are_its_own(self, tools: Tools) -> None:
+        tools.add(12, {**DONE, **ALONE}, attempts=2)
+        tools.add(1, {**LOST, **ALONE})
+        assert len(tools.found()) == 1
+        uses = {"strategy": "fallback", "fallback_node": "other"}
+        assert not tools.found(_definition(_group([], node_id="other"), error_handling=uses))
+
     def test_another_tool_of_an_earlier_version_does_not_count(self, tools: Tools) -> None:
         tools.add(20, {**ERROR, "tool": "old"})
         other = "Cannot connect to MCP server 'gone': OSError"
@@ -257,8 +265,10 @@ class TestWhatHappensNow:
         reader = _tool_node("add")
         mapping = {"a": {"from": "all.output.results"}, "b": {"value": 1}}
         reader.update(node_id="sum", dependencies=["all"], input_mapping=mapping)
-        [found] = tools.found(_definition(_group(["call"]), reader))
-        assert _choices(found) == [ASK]
+        inner = _group(["call"], node_id="inner")
+        for groups in ([_group(["call"])], [_group(["inner"]), inner]):
+            [found] = tools.found(_definition(*groups, reader))
+            assert _choices(found) == [ASK]
 
     def test_nor_without_the_output_of_the_workflow(self, tools: Tools) -> None:
         tools.add(20, ERROR)
@@ -365,6 +375,40 @@ class TestSideEffects:
         node = _applied(definition, found, STOP)
         assert node["error_handling"] == {**asks, "escalation": {**escalation, **left}}
         assert not tools.found({**definition, "nodes": [node]})
+
+    def test_the_default_of_the_workflow_does_not_ask_here(self, tools: Tools) -> None:
+        tools.add(12, {**LOST, **ALONE})
+        definition = _definition(error_handling={"strategy": "skip"})
+        escalation = {"timeout_seconds": 9, "on_timeout": "retry"}
+        default = {"strategy": "escalate", "wait_for_human": True, "escalation": escalation}
+        definition["global_config"] = {"default_error_handling": default}
+        [found] = tools.found(definition)
+        node = _applied(definition, found, "Don't retry")
+        assert node["error_handling"] == {"strategy": "skip", "max_retries": 0}
+
+    def test_a_branch_does_not_let_a_failure_pass(self, tools: Tools) -> None:
+        """Unlike a group: the retries of the conditional call the tool again."""
+        tools.add(12, {**LOST, **ALONE})
+        alone = {"strategy": "fail"}
+        hints = {"can_fail_gracefully": True}
+        config = {"condition": "workflow_input.x > 1", "if_true": "call"}
+        branch = {"node_id": "all", "node_type": "conditional", "dependencies": []}
+        branch["conditional_config"] = config
+        definition = _definition(branch, error_handling=alone, orchestration_hints=hints)
+        assert _choices(tools.found(definition)[0]) == [STOP]
+        group = _definition(_group(["call"]), error_handling=alone, orchestration_hints=hints)
+        assert not tools.found(group)
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_all_nodes_that_run_it_count(self, tools: Tools, order: int) -> None:
+        tools.add(12, {**LOST, **ALONE})
+        skips = _group(["call"], node_id="skips", error_handling={"strategy": "skip"})
+        groups = [skips, _group(["call"])][::order]
+        [found] = tools.found(_definition(*groups, error_handling={"strategy": "fail"}))
+        assert _choices(found) == [STOP]
+        groups[groups.index(skips) - 1]["error_handling"] = {"strategy": "fail"}
+        [found] = tools.found(_definition(*groups, error_handling={"strategy": "fail"}))
+        assert _choices(found) == [ASK]  # one of them doesn't deal with it
 
     def test_unknown_side_effects_are_no_reason_to_retry(self, tools: Tools) -> None:
         unknown = {k: v for k, v in ERROR.items() if k != "side_effects"}
@@ -479,6 +523,17 @@ class TestTimeLimits:
         assert found["evidence"]["error"] == "step_timeout"
         assert _choices(found) == [ASK, SKIP]
 
+    def test_a_limit_that_is_not_known_to_be_too_short(self, tools: Tools) -> None:
+        tools.add(12, {**DONE, **ASKED}, status="failed", error_cause="TimeoutError")
+        [found] = tools.found(_definition(timeout={"value": 30}))
+        assert "The step's own limit is 30 seconds" in found["detail"]  # not the workflow's
+        assert _choices(found) == [ASK]
+
+    def test_a_step_that_was_slow_before_its_calls(self, tools: Tools) -> None:
+        quick = {**DONE, "duration_ms": 500.0}
+        tools.add(12, quick, quick, status="failed", error_cause="TimeoutError")
+        assert not tools.found(_definition(schema=NUMBER, timeout={"value": 1}))
+
     def test_a_late_result_with_side_effects(self, tools: Tools) -> None:
         """The call went through, and the retry does it again."""
         tools.add(
@@ -512,10 +567,10 @@ class TestOthers:
 # ------------------------------------------------------------------ real calls
 
 
-def _server(calls: List[str]) -> MCPServer:
+def _server(calls: List[str], **hints: bool) -> MCPServer:
     server = MCPServer("slow")
 
-    @server.tool()
+    @server.tool(annotations=ToolAnnotations(**hints) if hints else None)  # type: ignore[arg-type]
     async def book(seconds: float) -> str:
         """Answer after some seconds."""
         calls.append("book")
@@ -566,14 +621,23 @@ def test_a_suggested_change_runs_nothing_more() -> None:
         assert sorted(r["node_id"] for r in records) == sorted(ran)
 
 
-@pytest.mark.parametrize("declared, recorded", [(True, True), (False, False), (None, None)])
-def test_a_call_says_whether_it_changes_something(declared: Any, recorded: Any) -> None:
+@pytest.mark.parametrize(
+    "declared, hints, recorded",
+    [
+        (True, {"readOnlyHint": True}, True),
+        (False, {}, False),
+        (None, {"readOnlyHint": True}, False),
+        (None, {"destructiveHint": False}, None),  # it may still create something
+        (None, {}, None),
+    ],
+)
+def test_a_call_says_whether_it_changes_something(declared: Any, hints: Any, recorded: Any) -> None:
     says = {} if declared is None else {"side_effects": declared}
     status = WorkflowStatusLogger()
     engine = WorkflowEngine(
         default_model="gpt-4",
         llm_client=ScriptedLLM().client,
-        mcp_servers={"calc": {"server": _server([]), **says}},
+        mcp_servers={"calc": {"server": _server([], **hints), **says}},
         unattended_tools=["calc/book"],
         status_logger=status,
     )
