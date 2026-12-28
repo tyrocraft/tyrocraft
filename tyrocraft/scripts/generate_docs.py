@@ -102,7 +102,7 @@ def summary(text: str) -> Tuple[str, str]:
     title = next((t for _, t in headings(text, (1,))), "")
     paragraphs = re.split(r"\n\s*\n", text.split(f"# {title}", 1)[-1])
     first = next(
-        (" ".join(p.split()) for p in paragraphs if p.strip() and p.lstrip()[0] not in "#|-<!"),
+        (" ".join(p.split()) for p in paragraphs if p.strip() and p.lstrip()[0] not in "#|-<!>"),
         "",
     )
     first = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", first)  # links are relative to the document

@@ -6,6 +6,8 @@ What the Workflow Studio is for, the words it uses and your first steps in it. Y
 
 The Studio runs **workflows**: step-by-step tasks in which an AI model does part of the work and people decide where it matters. This guide uses *Reply Approval* as its example: the model drafts a reply to a customer's message, then a person approves, edits or rejects it. Your Studio lists other workflows, but they all work the same way.
 
+Workflows learn from use: steps learn from their mistakes, and the Studio suggests improvements from what happened in the runs. [You decide](track-quality.md#use-the-recommendations) which ones to make.
+
 | Word | Meaning |
 |---|---|
 | **Workflow** | The recipe: which steps run, in which order |

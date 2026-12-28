@@ -1,5 +1,7 @@
 # Running it as a service
 
+How to run the Studio and its workers for a team or all the time, who can reach them, and how to back up, upgrade and go back.
+
 > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. Keep it on `127.0.0.1`, or behind a proxy that asks for one, until it has its own (see the [roadmap](../ROADMAP.md)).
 
 ## Container

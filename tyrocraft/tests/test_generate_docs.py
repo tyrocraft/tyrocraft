@@ -111,6 +111,13 @@ class TestIndex:
         assert "| [Alpha](docs/guide/a.md) | Alpha does this. |" in index
         assert "| [Design](docs/DESIGN.md) | `code` first: decides. |" in index
 
+    def test_a_note_at_the_start_is_not_what_a_page_is_about(self, tmp_path: Path) -> None:
+        write(
+            tmp_path / "docs/guide/a.md", "# Alpha\n\n> **Experimental.** May go.\n\nDoes this.\n"
+        )
+        index = gen.docs_index(write(tmp_path / "README.md", ""), tmp_path)
+        assert "| [Alpha](docs/guide/a.md) | Does this. |" in index
+
     def test_links_are_relative_to_the_index(self, tmp_path: Path) -> None:
         write(tmp_path / "README.md", "# Root\n\nThe root.\n")
         page = write(tmp_path / "docs/guide/a.md", "")
