@@ -165,7 +165,7 @@ async function waitingLessons(filter) {
   if (!data.lessons.length) return null;
   return [
     el("h3", {}, "Lessons to review"),
-    el("p", { class: "muted" }, "New lessons from people who helped a failed step or corrected a draft, or from an AI assistant, and changes of lessons. Approve what the steps " +
+    el("p", { class: "muted" }, "Proposed lessons, from people who helped a failed step or corrected a draft or from an AI assistant, and lesson changes. Approve what the steps " +
       "should always be told, in other words if you like. Check for personal or confidential data: it would be sent with every run."),
     data.lessons.map((lesson) => lessonCard(lesson, route, { workflow: true })),
   ];
