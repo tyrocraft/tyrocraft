@@ -217,6 +217,8 @@ class TestPeople:
         {"id": "reject", "label": "Reject", "outcome": "continue"},  # as the builder makes it
     ]
 
+    M2 = {"model": "m2", "temperature": 0.2}
+
     def _definition(self, **human: Any) -> Dict[str, Any]:
         mapping = human.pop("input_mapping", {"text": {"from": "a.text"}})
         person = _node("ask", "a", node_type="human", input_mapping=mapping)
@@ -227,7 +229,13 @@ class TestPeople:
         return [i for i in _kinds(rec, **options) if i.startswith("model:")]
 
     def _answered(
-        self, rec: Recorder, count: int, action: str = "approve", response: Any = None, **task: Any
+        self,
+        rec: Recorder,
+        count: int,
+        action: str = "approve",
+        response: Any = None,
+        shown: Any = None,
+        **task: Any,
     ) -> None:
         """Runs whose draft a person decided on."""
         desk = EscalationStore(rec.status.store)
@@ -242,7 +250,7 @@ class TestPeople:
                 workflow_id="flow",
                 node_id="ask",
                 run_id=run_id,
-                context={"text": "Dear Ada", "note": "[redacted]"},
+                context=shown or {"text": "Dear Ada", "note": "[redacted]", "amount": 5},
             )
             desk.resolve(asked.escalation_id, action, response, "ada")
 
@@ -284,6 +292,26 @@ class TestPeople:
     ) -> None:
         self._m2_is_valid_more_often(rec, response={"text": "Hello Ada"})
         definition = self._definition(input_mapping={"text": {"from": "a.text", **entry}})
+        assert self._models(rec, definition=definition) == []
+
+    @pytest.mark.parametrize("entry", [{"from": "workflow_input.amount"}, {"value": 5}])
+    @pytest.mark.parametrize(
+        "corrected",
+        [
+            {"response": {"text": "Dear Ada", "amount": 6}},
+            {"action": "reject", "shown": {"amount": 5, "summary": "of another node"}},
+        ],
+        ids=["edited", "another node shown then"],
+    )
+    def test_what_the_model_did_not_write_does_not_count(
+        self, rec: Recorder, entry: Dict[str, Any], corrected: Dict[str, Any]
+    ) -> None:
+        self._m2_is_valid_more_often(rec, **corrected)
+        mapping = {"amount": entry, "text": {"from": "a.text"}}
+        definition = self._definition(input_mapping=mapping)
+        assert self._models(rec, definition=definition) == ["model:a:m1->m2"]
+        self._answered(rec, 20, response={"text": "Hello Ada", "amount": 5}, llm_parameters=self.M2)
+        self._answered(rec, 1, **BAD)  # m1 is still in use
         assert self._models(rec, definition=definition) == []
 
     def test_more_certainty_does_not_weaken_the_objection(self, rec: Recorder) -> None:
