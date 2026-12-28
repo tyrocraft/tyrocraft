@@ -302,6 +302,10 @@ def test_a_resumed_run_goes_on_in_a_fallback(main: Node, changed: bool) -> None:
     plan = run_engine.resumption(checkpoints, None).plan("r1", _workflow("parent", *nodes))
     actions = {n["node_id"]: n["action"] for n in plan.nodes}
     assert actions["first"] == ("run" if changed else "reuse")
+    whole = run_engine.resumption(checkpoints, None).plan(
+        "r1", _workflow("parent", *nodes), from_node="main"
+    )
+    assert "first" in whole.repeated["r1"]  # to warn of what it may have done
     checkpoints.resume("r1", "r2", plan.docs, plan.fresh, plan.repeated["r1"])
     resumed = Run(nodes, broken, engine, run_id="r2")
     assert resumed.result.success, resumed.result.error

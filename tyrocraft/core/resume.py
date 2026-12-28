@@ -381,7 +381,9 @@ class _Walk:
         if rerun is not None:
             entry.update(action=RUN, reason=rerun)
             self._drop(path)
-            self.result.repeated[self.run_id].update(inside)
+            # Also what finished in the fallback of a node that hadn't
+            finished = [d["node_id"] for p, d in self.finished.items() if p.startswith(f"{path}/")]
+            self.result.repeated[self.run_id].update(inside, finished)
         elif path in self.finished:
             entry.update(action=REUSE, reason="finished")
         else:
