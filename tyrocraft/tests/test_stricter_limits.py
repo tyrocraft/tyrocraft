@@ -19,8 +19,8 @@ from tyrocraft.core.checkpoints import CheckpointStore
 from tyrocraft.core.decision_limits import ExtraChecks, _between, _Limit, extra_check_at
 from tyrocraft.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from tyrocraft.core.recommendations import (
-    accept_recommendation,
     dismiss_recommendation,
+    mark_applied,
     recommendation_item,
     refresh_recommendations,
 )
@@ -198,7 +198,7 @@ class TestRule:
         desk.decide(range(110, 148))
         options = {"definition": _workflow(), **ON}
         refresh_recommendations(desk.status, "expenses", **options)
-        accept_recommendation(desk.status, "expenses", "limit:check:stricter:100", "ada")
+        mark_applied(desk.status, "expenses", "limit:check:stricter:100", "ada")
         item = refresh_recommendations(desk.status, "expenses", **options)
         assert item is not None and item.recommendations == []
 
@@ -276,7 +276,7 @@ class TestRule:
         [found] = desk.suggested(_workflow(human={"title": "Over 100: approve it?"}), **ON)
         assert found["detail"].endswith("names the limit 100: change it too.")
 
-    @pytest.mark.parametrize("decide", [accept_recommendation, dismiss_recommendation])
+    @pytest.mark.parametrize("decide", [mark_applied, dismiss_recommendation])
     def test_accept_and_dismiss(self, desk: Desk, decide: Any) -> None:
         _checks(desk, range(10, 69, 5), range(75, 100, 5))
         refresh_recommendations(desk.status, "expenses", definition=_workflow(), **ON)

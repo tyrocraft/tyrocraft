@@ -184,6 +184,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Building Workflows](docs/guide/building-workflows.md) | > **Experimental.** The workflow builder, with BPMN import and export, may change in any version (levels). |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |
 | [Running it as a service](docs/guide/deployment.md) | > **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. |
+| [Glossary](docs/guide/glossary.md) | What the framework calls the improvements that it, a person or an AI assistant thinks of, and that a person decides on. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
 | [Scheduled Improvement](docs/guide/improvement.md) | > **Experimental.** Scheduled improvement may change in any version (levels). |
 | [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `tyrocraft mcp`) serves the framework to MCP clients. |

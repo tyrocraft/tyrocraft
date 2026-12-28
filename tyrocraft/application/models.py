@@ -117,7 +117,7 @@ __all__ = [
     "RecommendationItem",
     "PromptApplied",
     "PromptNode",
-    "RecommendationProposalRequest",
+    "ProposeRecommendationRequest",
     "RecommendationList",
     "Record",
     "Reference",
@@ -363,7 +363,7 @@ class AcknowledgeRequest(Model):
 
 
 class DismissRequest(Model):
-    """``POST /api/recommendations/{workflow_id}/accept|dismiss``."""
+    """``POST /api/recommendations/{workflow_id}/mark-applied|dismiss``."""
 
     responder: Optional[str] = None
     id: str = Field(description="The recommendation ID")
@@ -393,13 +393,13 @@ class ShowAgainRequest(Model):
     """``POST /api/decisions/show-again``: an acceptance rate that is ``held_back``."""
 
     workflow_id: str
-    about: str = Field(description="lesson, suggestion or recommendation")
+    about: str = Field(description="lesson, lesson_change or recommendation")
     kind: str
     source: str
     responder: Optional[str] = None
 
 
-class RecommendationProposalRequest(Model):
+class ProposeRecommendationRequest(Model):
     """``POST /api/recommendations/{workflow_id}``."""
 
     node_id: str = Field(description="A task node that ran in the workflow")
@@ -676,23 +676,23 @@ class NodeAnalysis(Model):
 
 
 class MergedLesson(Record):
-    """A lesson that a suggestion would delete in favour of another one."""
+    """A lesson that a lesson change would delete in favour of another one."""
 
     lesson_id: str
     text: str
 
 
-class LessonSuggestion(Record):
-    """A suggested change of a lesson; nothing follows from it before a person accepts it."""
+class LessonChange(Record):
+    """A proposed change of a lesson; nothing follows from it before a person accepts it."""
 
-    suggestion_id: str
+    change_id: str
     status: str = Field(description="open (waits for a person), accepted or declined")
     action: str = Field(description="reword, merge, delete, approve or reject")
     text: Optional[str] = Field(None, description="The lesson's new words, if any")
     duplicates: List[MergedLesson] = Field(description="Merged into the lesson, then deleted")
     reason: str
     proposed_by: Optional[str] = None
-    suggested_at: str
+    proposed_at: str
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[str] = None
 
@@ -731,7 +731,7 @@ class MemoryLesson(Record):
     proposed_by: Optional[str] = None
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[str] = None
-    suggestion: Optional[LessonSuggestion] = Field(None, description="The latest, if any")
+    proposed_change: Optional[LessonChange] = Field(None, description="The latest, if any")
 
 
 class MemoryLessonList(Model):
@@ -740,14 +740,14 @@ class MemoryLessonList(Model):
     lessons: List[MemoryLesson]
     proposed_count: int = Field(description="How many wait for approval")
     waiting_count: int = Field(
-        description="Those, and lessons with an open suggestion, but not what is held back"
+        description="Those, and lessons with an open change, but not what is held back"
     )
     old_count: int = Field(
         description="Lessons of the first format: they may quote output values and are never used"
     )
 
 
-class LessonProposalRequest(Model):
+class ProposeLessonRequest(Model):
     """``POST /api/lessons``."""
 
     run_id: str = Field(description="The run that shows what the lesson is about")
@@ -757,14 +757,14 @@ class LessonProposalRequest(Model):
 
 
 class LessonReviewRequest(Model):
-    """``POST /api/lessons/{id}/approve|reject`` and ``.../suggestions/{id}/accept|decline``."""
+    """``POST /api/lessons/{id}/approve|reject`` and ``.../changes/{id}/accept|decline``."""
 
     responder: Optional[str] = None
     text: Optional[str] = Field(None, description="The lesson in other words (approve, accept)")
 
 
-class LessonSuggestionRequest(Model):
-    """``POST /api/lessons/{id}/suggestions``."""
+class ProposeLessonChangeRequest(Model):
+    """``POST /api/lessons/{id}/changes``."""
 
     action: str = Field(description="reword, merge, delete, approve or reject")
     reason: str = Field(description="Why, for the person who decides")
@@ -842,7 +842,7 @@ class ListedDecision(Decision):
 
 
 class AcceptanceRate(Model):
-    """How many proposals of one kind from one source people accepted."""
+    """How many suggestions of one kind from one source people accepted."""
 
     about: str
     kind: str

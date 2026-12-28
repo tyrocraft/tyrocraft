@@ -12,7 +12,7 @@ Each row is a workflow with its last finished runs. Dry runs, cancelled runs and
 | **Duration p50 / p95** | Half of the runs were faster than the first value, and 95 of 100 were faster than the second |
 | **Tokens p50 / p95** | The same for the amount of text the AI model processed, which usually decides the cost |
 | **Degrading** | The steps that do worse than before |
-| **Recommendations** | How many suggestions there are for this workflow |
+| **Recommendations** | How many recommendations there are for this workflow |
 
 Workflows that are getting worse come first. **–** means that there are too few runs to say, not that something is wrong: give it a few more runs.
 
@@ -34,17 +34,17 @@ Click a workflow to see how it developed. Beside the heading **Workflow** you ch
 When the runs show clearly enough what would help, the workflow's page lists it under **Recommendations**, with the evidence. New ones also appear in the **Inbox**.
 
 - **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
-- **A new limit**, such as *Raise it to 150*, is suggested when a condition asks a person and they nearly always approve. After the change some cases, picked at random, still go to a person. If too many of them aren't approved, the Studio suggests to go back.
-- **A check before asking** is suggested when people often reject for the same reason, such as a missing receipt. If a field was empty in these cases, a button lets the step reject them itself; some, picked at random, still go to a person. It works best when they choose the reason from a list: if a step has none, the Studio suggests one, with a button to add it.
-- Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
-- **Speed** suggestions say how much time a run could save at best, and which steps take the most. Before you apply one, check that steps which write or send something may run in another order.
-- A suggestion can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.
+- **A new limit**, such as *Raise it to 150*, is recommended when a condition asks a person and they nearly always approve. After the change some cases, picked at random, still go to a person. If too many of them aren't approved, the Studio recommends to go back.
+- **A check before asking** is recommended when people often reject for the same reason, such as a missing receipt. If a field was empty in these cases, a button lets the step reject them itself; some, picked at random, still go to a person. It works best when they choose the reason from a list: if a step has none, the Studio recommends one, with a button to add it.
+- Recommendations without such a button, for example to improve a step's instructions, need someone to edit the workflow.
+- **Speed** recommendations say how much time a run could save at best, and which steps take the most. Before you apply one, check that steps which write or send something may run in another order.
+- A recommendation can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.
 - **Use in the ticked steps** gives new instructions to every step you tick, also in other workflows, and saves those workflows at once. The steps then share the instructions, under the name you choose. You see this when the Studio keeps your workflows in its store.
-- **Mark as applied** tells the Studio that you made such a change yourself. The suggestion only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
-- **Dismiss** hides one suggestion until the numbers behind it change clearly.
-- **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
+- **Mark as applied** tells the Studio that you made such a change yourself. The recommendation only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
+- **Dismiss** hides one recommendation until the numbers behind it change clearly.
+- **Acknowledge** takes the workflow's recommendations off the open Inbox list, and they stay on this page.
 
-After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. For a speed suggestion it also compares the typical run time, with the number of runs: longer inputs take longer too. It also shows how often people agreed with the Studio's suggestions. If they declined nearly all of the latest ones of a kind, the Inbox no longer shows new ones, and this list says *Held back*. Choose **Show again** to give them another chance; after 30 days they get one by themselves.
+After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. For a speed recommendation it also compares the typical run time, with the number of runs: longer inputs take longer too. It also shows how often people agreed with the Studio's suggestions. If they declined nearly all of the latest ones of a kind, the Inbox no longer shows new ones, and this list says *Held back*. Choose **Show again** to give them another chance; after 30 days they get one by themselves.
 
 ## Look after the lessons
 

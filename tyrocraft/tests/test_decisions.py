@@ -16,9 +16,9 @@ from tyrocraft.core.decisions import (
 )
 from tyrocraft.core.nosql_engine import NoSQLEngine, open_store
 from tyrocraft.core.recommendations import (
-    accept_recommendation,
     applied_effect,
     dismiss_recommendation,
+    mark_applied,
     refresh_recommendations,
 )
 from tyrocraft.tests.test_analytics import START, Recorder, _task
@@ -63,13 +63,13 @@ def test_decisions_on_lessons_outlive_the_lesson() -> None:
     lesson_id = memory.propose("flow", "a", "Be brief", "r1", proposed_by="mcp")["lesson_id"]
     memory.review(lesson_id, True, "ana", "Answer briefly.")
     for action, text, accept in (("reword", "Be short", False), ("delete", None, True)):
-        lesson = memory.suggest(lesson_id, action, "Useless", "mcp", text)
-        memory.review_suggestion(lesson_id, lesson["suggestion"]["suggestion_id"], accept, "ben")
+        lesson = memory.propose_change(lesson_id, action, "Useless", "mcp", text)
+        memory.review_change(lesson_id, lesson["proposed_change"]["change_id"], accept, "ben")
     assert memory.lessons() == []
     found = decisions(memory.store, "flow")
     assert [(d.about, d.kind, d.accepted, d.by) for d in found] == [
-        ("suggestion", "delete", True, "ben"),
-        ("suggestion", "reword", False, "ben"),
+        ("lesson_change", "delete", True, "ben"),
+        ("lesson_change", "reword", False, "ben"),
         ("lesson", "lesson", True, "ana"),
     ]
     assert (found[1].lesson, found[1].text) == ("Answer briefly.", "Be short")
@@ -104,7 +104,7 @@ def test_an_applied_recommendation_comes_back_only_if_later_runs_speak_for_it(
 ) -> None:
     _runs(rec, 20, failing=True)
     assert _shown(rec) == [ERROR]
-    accept_recommendation(rec.status, "flow", ERROR, "ana")
+    mark_applied(rec.status, "flow", ERROR, "ana")
     assert _shown(rec) == []
     _runs(rec, 20)  # the share falls to a half: a dismissed one would be shown again
     assert _shown(rec) == []
@@ -118,7 +118,7 @@ def test_an_applied_recommendation_comes_back_only_if_later_runs_speak_for_it(
 def test_the_effect_compares_the_runs_before_and_after(rec: Recorder) -> None:
     _runs(rec, 60, failing=True)
     refresh_recommendations(rec.status, "flow")
-    accept_recommendation(rec.status, "flow", ERROR, "ana")
+    mark_applied(rec.status, "flow", ERROR, "ana")
     _runs(rec, 5)
     [decision] = decisions(rec.status.store)
     effect = applied_effect(rec.status, decision)
@@ -132,7 +132,7 @@ def test_the_effect_of_a_speed_recommendation_has_the_run_time(rec: Recorder) ->
 
     run(8)
     run(9)
-    accept_recommendation(rec.status, "flow", "speed::dag", "ana", value=0.5)
+    mark_applied(rec.status, "flow", "speed::dag", "ana", value=0.5)
     [decision] = decisions(rec.status.store)
     effect = applied_effect(rec.status, decision)
     assert (effect["before"]["timed_runs"], effect["before"]["run_ms"]) == (2, 8000)
@@ -156,7 +156,7 @@ def test_the_effect_of_a_speed_recommendation_has_the_run_time(rec: Recorder) ->
 
 def test_the_effect_of_other_recommendations_has_no_run_time(rec: Recorder) -> None:
     _runs(rec, 10, failing=True)
-    accept_recommendation(rec.status, "flow", ERROR, "ana", value=1.0)
+    mark_applied(rec.status, "flow", ERROR, "ana", value=1.0)
     [decision] = decisions(rec.status.store)
     assert "run_ms" not in applied_effect(rec.status, decision)["before"]
 
@@ -170,14 +170,14 @@ def test_a_dismissal_is_logged_as_declined(rec: Recorder) -> None:
 
 
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
-WORDING = ("suggestion", "reword", "mcp")
+WORDING = ("lesson_change", "reword", "mcp")
 
 
 def _decide(store: NoSQLEngine, answers: str, days_ago: float = 1, **changes: Any) -> None:
-    """Decisions on suggested rewordings from ``mcp``: ``y`` accepted, ``n`` declined."""
+    """Decisions on proposed rewordings from ``mcp``: ``y`` accepted, ``n`` declined."""
     for n, answer in enumerate(answers):
         at = NOW - timedelta(days=days_ago) + timedelta(seconds=n)
-        values = {"about": "suggestion", "kind": "reword", "source": "mcp", **changes}
+        values = {"about": "lesson_change", "kind": "reword", "source": "mcp", **changes}
         record_decision(
             store,
             accepted=answer == "y",
@@ -203,7 +203,7 @@ def _decide(store: NoSQLEngine, answers: str, days_ago: float = 1, **changes: An
         ("y" * 7 + "n" * 93, {"last": 100, "below": 0.07}, False),
     ],
 )
-def test_a_source_is_held_back_when_its_latest_proposals_were_declined(
+def test_a_source_is_held_back_when_its_latest_suggestions_were_declined(
     answers: str, options: Any, held: bool
 ) -> None:
     store = open_store()

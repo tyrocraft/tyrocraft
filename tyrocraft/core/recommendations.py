@@ -52,7 +52,7 @@ store (:func:`refresh_recommendations`, which the engine calls after each run
 if its ``recommendations`` argument says so): ``open`` while it holds recommendations not yet
 acknowledged, ``acknowledged`` once a person has seen them, ``closed`` when
 none are left. A dismissed recommendation stays hidden until its ``value``
-moves by ``delta`` from the dismissed one, an applied one (:func:`accept_recommendation`)
+moves by ``delta`` from the dismissed one, an applied one (:func:`mark_applied`)
 until the runs since then speak for it again. Both go to the decision log
 (:mod:`.decisions`); :func:`applied_effect` compares the node before and after, and for
 ``speed`` the run time.
@@ -104,16 +104,16 @@ DEFAULT_ERROR_SHARE = 0.20
 EFFECT_RUNS = 50
 OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
 #: What :func:`propose_recommendation` can change of a node, and in words
-PROPOSALS = {"prompt": "system prompt", "schema": "output schema"}
+PROPOSABLE = {"prompt": "system prompt", "schema": "output schema"}
 MAX_PROMPT_LENGTH = 50_000
 #: The least time per run that a ``speed`` recommendation must promise
 MIN_GAIN_MS = 500
-#: The ``max_parallel_iterations`` that the ``speed`` rule suggests and estimates with
+#: The ``max_parallel_iterations`` that the ``speed`` rule recommends and estimates with
 PARALLEL_ITERATIONS = 3
 
 
 class RecommendationConflict(ValueError):
-    """Another proposal for the same part of the node waits for a person."""
+    """Another recommendation for the same part of the node waits for a person."""
 
 
 Record = Dict[str, Any]
@@ -782,9 +782,9 @@ def recommendations(
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
     ``check_share`` of the cases it exempts to a person. A reason for rejection needs
     ``reason_cases`` of them, and ``reason_share`` of all. With an
-    ``extra_check_share`` stricter limits are suggested too: the engine sends that share of the
+    ``extra_check_share`` stricter limits are recommended too: the engine sends that share of the
     cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
-    A stricter limit takes the place of other suggestions for the limit, unless its ID is in
+    A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
@@ -994,7 +994,7 @@ def propose_recommendation(
     replaces: Optional[str] = None,
 ) -> RecommendationItem:
     """Recommend to change a task node's system prompt or output schema; the workflow's
-    Inbox item. It stays until a person applies or dismisses it; the same proposal is not
+    Inbox item. It stays until a person applies or dismisses it; the same one is not
     made again then (the item is returned as it is).
 
     Args:
@@ -1008,11 +1008,11 @@ def propose_recommendation(
 
     Raises:
         KeyError: No task node of that ID ran in the workflow
-        RecommendationConflict: Another proposal of that kind for the node waits
+        RecommendationConflict: Another recommendation of that kind for the node waits
         ValueError: Another kind, or an empty or too long text
     """
-    if kind not in PROPOSALS:
-        raise ValueError(f"kind must be one of {', '.join(PROPOSALS)}")
+    if kind not in PROPOSABLE:
+        raise ValueError(f"kind must be one of {', '.join(PROPOSABLE)}")
     change, reason = checked_lesson(change, "change"), checked_lesson(reason, "reason")
     if system_prompt is not None:
         if kind != "prompt":
@@ -1032,11 +1032,11 @@ def propose_recommendation(
             "changes": [{"node_id": node_id, "path": path, "value": prompt}],
         }
     key = content_hash(json.dumps([change, system_prompt]))[:12]
-    proposal = {
+    proposed = {
         "id": f"{kind}:{node_id}:{key}",
         "kind": kind,
         "node_id": node_id,
-        "title": f"Change the {PROPOSALS[kind]} of {node_id}",
+        "title": f"Change the {PROPOSABLE[kind]} of {node_id}",
         "detail": change,
         "reason": reason,
         "action": action,
@@ -1048,16 +1048,16 @@ def propose_recommendation(
     with status.store.transaction():
         item = _item(status, workflow_id) or _new_item(status, workflow_id)
         waiting = item.get("proposed") or []
-        if proposal["id"] not in (item.get("dismissed") or {}) and all(
-            p["id"] != proposal["id"] for p in waiting
+        if proposed["id"] not in (item.get("dismissed") or {}) and all(
+            p["id"] != proposed["id"] for p in waiting
         ):
             if any((p["kind"], p["node_id"]) == (kind, node_id) for p in waiting):
                 raise RecommendationConflict(
-                    f"Another proposal for the {PROPOSALS[kind]} of '{node_id}' waits for a person"
+                    f"Another recommendation for the {PROPOSABLE[kind]} of '{node_id}' waits for a person"
                 )
             update = {
-                "proposed": [*waiting, proposal],
-                "recommendations": [*item["recommendations"], proposal],
+                "proposed": [*waiting, proposed],
+                "recommendations": [*item["recommendations"], proposed],
                 "status": OPEN,
                 "updated_at": now,
                 "opened_at": item["opened_at"] if item["status"] == OPEN else now,
@@ -1148,7 +1148,7 @@ def dismiss_recommendation(
     return _decide(status, workflow_id, recommendation_id, responder, value, accepted=False)
 
 
-def accept_recommendation(
+def mark_applied(
     status: WorkflowStatusLogger,
     workflow_id: str,
     recommendation_id: str,
@@ -1293,7 +1293,7 @@ def recommendation_items(
 
 
 __all__ = [
-    "accept_recommendation",
+    "mark_applied",
     "acknowledge_recommendations",
     "applied_effect",
     "dismiss_recommendation",

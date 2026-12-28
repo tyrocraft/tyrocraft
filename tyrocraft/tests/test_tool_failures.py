@@ -15,7 +15,7 @@ from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger  # noqa: E402
 from tyrocraft.core.decisions import decisions  # noqa: E402
 from tyrocraft.core.escalations import EscalationStore  # noqa: E402
 from tyrocraft.core.recommendations import (  # noqa: E402
-    accept_recommendation,
+    mark_applied,
     recommendations,
     refresh_recommendations,
 )
@@ -558,7 +558,7 @@ class TestOthers:
         options = {"definition": _definition()}
         item = refresh_recommendations(tools.status, "flow", **options)
         assert item is not None and [r.kind for r in item.recommendations] == ["tool"]
-        accept_recommendation(tools.status, "flow", item.recommendations[0].id, "ada")
+        mark_applied(tools.status, "flow", item.recommendations[0].id, "ada")
         [decision] = decisions(tools.status.store, "flow")
         assert (decision.kind, decision.source, decision.accepted) == ("tool", "rules", True)
         item = refresh_recommendations(tools.status, "flow", **options)

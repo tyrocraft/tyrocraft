@@ -2836,7 +2836,7 @@ const [url, shots] = process.argv.slice(1);
   page.on("dialog", (dialog) => dialog.accept());
   const shot = async (name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }); };
   const cards = page.locator(".lesson");
-  // The Inbox: approve one proposal in other words, reject the other
+  // The Inbox: approve one lesson in other words, reject the other
   await page.goto(`${url}/#/inbox`);
   await cards.first().waitFor();
   // Loaded on its own, maybe after the cards
@@ -2852,10 +2852,12 @@ const [url, shots] = process.argv.slice(1);
   await briefly.locator("textarea").fill("Answer briefly.");
   await briefly.getByRole("button", { name: "Approve" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 1);
-  await shot("suggestion");
-  out.suggested = await cards.filter({ hasText: "Same mistake" }).locator("li").allTextContents();
-  const suggested = cards.filter({ hasText: "Same mistake" });
-  await suggested.getByRole("button", { name: "Accept" }).click();
+  await shot("lesson-change");
+  out.rows = await page.locator(".lesson .recommendation-actions").evaluateAll((rows) => rows.map((row) =>
+    [...row.querySelectorAll("button")].map((b) => { const { left, right } = b.getBoundingClientRect(); return [left, right]; })));
+  out.duplicates = await cards.filter({ hasText: "Same mistake" }).locator("li").allTextContents();
+  const same = cards.filter({ hasText: "Same mistake" });
+  await same.getByRole("button", { name: "Accept" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 0);
   // The workflow's analytics page: reword, pin, delete, and the old format
   await page.goto(`${url}/#/analytics/flow`);
@@ -2906,7 +2908,7 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         store.insert(memory.collection, {"workflow_id": "flow", "lesson": "SECRET", "count": 1})
         memory.record("other", "b", "f", ["Use one sentence.", "One sentence only."], run_id="r2")
         kept, other = [m["lesson_id"] for m in memory.lessons("other")]
-        memory.suggest(kept, "merge", "Same mistake", proposed_by="mcp", duplicates=[other])
+        memory.propose_change(kept, "merge", "Same mistake", proposed_by="mcp", duplicates=[other])
     app = create_app(store_path, tmp_path)
     with TestClient(app), _serving(app) as url:
         shots = os.environ.get("STUDIO_TEST_SHOTS", "")  # a directory, to look at the pages
@@ -2921,7 +2923,10 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
     out = json.loads(done.stdout)
     assert out["errors"] == []
     assert out["count"] == "3"
-    assert len(out["suggested"]) == 1
+    assert len(out["duplicates"]) == 1
+    change, own = out["rows"]
+    assert (len(change), len(own)) == (2, 3)
+    assert change == own[:2]  # the buttons of both rows are in the same columns
     assert out["proposed"] == ["Be brief", "Shout"]
     assert sorted(out["listed"]) == [
         "Answer briefly.",
@@ -2929,7 +2934,7 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         '`answer` must be one of: "yes", "no".',
     ]
     assert out["states"] == ["approved", "pinned", "rejected"]
-    assert out["rates"] == ["New lessonpeople1 of 2 (50%)"]
+    assert out["rates"] == ["Proposed lessonpeople1 of 2 (50%)"]
     assert ["accepted “Be brief”" in d for d in out["decisions"]] == [True, False]
     assert out["overflow"] <= 0
     with open_store(store_path) as store:

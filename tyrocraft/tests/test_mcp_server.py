@@ -242,7 +242,7 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "get_improvement_targets",
             "get_improvement_evidence",
             "record_improvement_review",
-            "suggest_lesson_change",  # no tool approves, changes or deletes one: people do
+            "propose_lesson_change",  # no tool approves, changes or deletes one: people do
         }
 
     session(scenario)
@@ -314,24 +314,24 @@ def test_lessons_are_listed_and_proposed_but_not_used(session: Session) -> None:
         assert await _call(client, "get_lessons", status="active") == {"lessons": []}
         assert await _call(client, "get_lessons", workflow_id="reply_approval") == {"lessons": []}
 
-        suggested = await _call(
+        proposed = await _call(
             client,
-            "suggest_lesson_change",
+            "propose_lesson_change",
             lesson_id=proposed["lesson_id"],
             action="approve",
             reason="It holds for any input",
             text="Answer briefly.",
         )
-        assert (suggested["status"], suggested["suggestion"]["status"]) == ("proposed", "open")
-        assert suggested["suggestion"]["proposed_by"] == "mcp"
+        assert (proposed["status"], proposed["proposed_change"]["status"]) == ("proposed", "open")
+        assert proposed["proposed_change"]["proposed_by"] == "mcp"
         error = await _error(
             client,
-            "suggest_lesson_change",
+            "propose_lesson_change",
             lesson_id=proposed["lesson_id"],
             action="reject",
             reason="No",
         )
-        assert "Another suggestion" in error
+        assert "Another change" in error
 
         for wrong, message in (
             ({"run_id": "nope"}, "No run 'nope'"),

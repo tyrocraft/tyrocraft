@@ -188,10 +188,10 @@ def test_lessons(run: Cli, project: Project) -> None:
     assert run.json("lessons", "unpin", lesson_id)["pinned"] is False
     assert run.json("lessons", "change", lesson_id, "--text", "Shorter")["text"] == "Shorter"
     assert run("lessons", "reject", lesson_id, "--responder", "ann")[0] == 4  # not waiting
-    suggested = run.json("lessons", "suggest", lesson_id, "delete", "Useless", "bot")
-    suggestion_id = suggested["suggestion"]["suggestion_id"]
-    declined = run.json("lessons", "decline", lesson_id, suggestion_id, "--responder", "ann")
-    assert declined["suggestion"]["status"] == "declined"
+    proposed = run.json("lessons", "propose-change", lesson_id, "delete", "Useless", "bot")
+    change_id = proposed["proposed_change"]["change_id"]
+    declined = run.json("lessons", "decline", lesson_id, change_id, "--responder", "ann")
+    assert declined["proposed_change"]["status"] == "declined"
     assert run.json("lessons", "delete", lesson_id) == {"deleted": 1}
     assert run.json("lessons", "delete-old") == {"deleted": 0}
 

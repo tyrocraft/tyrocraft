@@ -82,7 +82,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
   - `decision_categories.py`: Decisions on categories: when a switch asks a person who nearly always decides the same way.
   - `decision_limits.py`: Decision limits: when a condition asks a person who nearly always decides the same way.
-  - `decisions.py`: The decision log: what people decided on proposals to improve a workflow.
+  - `decisions.py`: The decision log: what people decided on suggestions to improve a workflow.
   - `dependency_graph.py`: DependencyGraph: execution order, parallel groups and critical path of a workflow.
   - `effects.py`: Logic written once, run synchronously or awaited.
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).

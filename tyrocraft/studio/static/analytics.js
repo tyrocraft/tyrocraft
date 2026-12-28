@@ -429,7 +429,7 @@ async function prepareEdit(workflowId, file, recommendation, changes, message) {
   }
 }
 
-// Records that a recommendation's change was made ("accept") or won't be ("dismiss")
+// Records that a recommendation's change was made ("mark-applied") or won't be ("dismiss")
 function decideOn(workflowId, { id, value }, verb) {
   return postJson(`api/recommendations/${encodeURIComponent(workflowId)}/${verb}`, { responder: responder() || "studio", id, value });
 }
@@ -516,7 +516,7 @@ async function promptChanges(workflowId) {
 async function acceptPromptChanges(before) {
   if (!before.length) return;
   const done = new Set((await promptChanges()).filter((r) => !r.uses.length).map((r) => r.id + r.workflow_id));
-  for (const r of before) if (done.has(r.id + r.workflow_id)) await decideOn(r.workflow_id, r, "accept");
+  for (const r of before) if (done.has(r.id + r.workflow_id)) await decideOn(r.workflow_id, r, "mark-applied");
 }
 
 function recommendationCard(workflowId, file, recommendation, refresh) {
@@ -570,7 +570,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
         ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
           onclick: prepare }, icon("edit"), action.label)
         : null,
-      el("button", { title: "You made this change: hide it unless later runs show the same", onclick: () => decide("accept") }, icon("check"), "Mark as applied"),
+      el("button", { title: "You made this change: hide it unless later runs show the same", onclick: () => decide("mark-applied") }, icon("check"), "Mark as applied"),
       el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: () => decide("dismiss") }, icon("close"), "Dismiss"),
       message));
 }
@@ -604,9 +604,9 @@ function recommendationsSection(workflowId, file, last, refresh) {
 
 // ------------------------------------------------------------ decisions
 
-const PROPOSALS = { lesson: "New lesson", suggestion: "Change of a lesson", recommendation: "Recommendation" };
-const decisionKind = (d) => (d.about === "lesson" ? PROPOSALS.lesson
-  : `${PROPOSALS[d.about] ?? d.about}: ${(RECOMMENDATION_KINDS[d.kind] ?? d.kind).toLowerCase()}`);
+const SUGGESTIONS = { lesson: "Proposed lesson", lesson_change: "Lesson change", recommendation: "Recommendation" };
+const decisionKind = (d) => (d.about === "lesson" ? SUGGESTIONS.lesson
+  : `${SUGGESTIONS[d.about] ?? d.about}: ${(RECOMMENDATION_KINDS[d.kind] ?? d.kind).toLowerCase()}`);
 const decisionSource = (source) => ({ rules: "the Studio's rules", person: "people", mcp: "AI assistants (MCP)", "mcp:improvement": "the improvement workflows" }[source] ?? source.replace(/^mcp:/, ""));
 
 // What people decided on the workflow's lessons and recommendations, and how often they
@@ -631,9 +631,9 @@ function decisionsSection(workflowId) {
     const side = (part) => rates(part) + runTime(part);
     fill(section,
       el("h3", {}, "Decisions"),
-      el("p", { class: "muted" }, "What people decided on suggested lessons and recommendations, and how often they agreed."),
+      el("p", { class: "muted" }, "What people decided on suggestions: recommendations, proposed lessons and lesson changes, and how often they agreed."),
       el("div", { class: "table-scroll" }, el("table", { class: "runs" },
-        el("thead", {}, el("tr", {}, ["Suggested", "By", "Accepted"].map((h) => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["Suggestion", "By", "Accepted"].map((h) => el("th", {}, h)))),
         el("tbody", {}, data.rates.map((r) => el("tr", {},
           el("td", {}, decisionKind(r)), el("td", {}, decisionSource(r.source)),
           el("td", {}, `${r.accepted} of ${r.decisions} (${percent(r.rate)})`,

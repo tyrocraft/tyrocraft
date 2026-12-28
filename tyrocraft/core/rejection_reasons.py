@@ -3,13 +3,13 @@
 :func:`reason_findings` counts the last decisions at each human node of a workflow, without a
 model, so only equal reasons are one:
 
-- **The same reason** in many of them: suggest to check it before a person is asked. If a
+- **The same reason** in many of them: recommend to check it before a person is asked. If a
   field that people were shown was empty in these cases and hardly ever in others, the finding
   names the field, if the workflow itself does: a key of the data may be a person's name.
   Then it also offers to let the node reject such cases itself
   (:mod:`~tyrocraft.core.auto_reject`), but for a share that still goes to a person, at random.
-- **People often don't reject** these random checks: suggest to always ask again.
-- **Many rejections at a node without a list of reasons**: suggest to add one, since people
+- **People often don't reject** these random checks: recommend to always ask again.
+- **Many rejections at a node without a list of reasons**: recommend to add one, since people
   rarely type the same.
 
 A rejection is an action with the outcome ``fail`` or the ID ``reject``. Its reason is the
@@ -94,7 +94,7 @@ def reason_findings(
     equal_share: float = 0.90,
     check_share: float = DEFAULT_CHECK_SHARE,
 ) -> List[Record]:
-    """What to suggest from the reasons for rejection at the workflow's human nodes: the
+    """What to recommend from the reasons for rejection at the workflow's human nodes: the
     arguments of a recommendation each.
 
     Args:
@@ -310,7 +310,7 @@ def _wrong_checks(
 def _ask_again(
     node: Record, field: str, wrong: List[Record], checks: List[Record], equal_share: float
 ) -> Record:
-    """Suggest to remove an ``auto_reject`` entry that people often don't confirm."""
+    """Recommend to remove an ``auto_reject`` entry that people often don't confirm."""
     node_id = node["node_id"]
     evidence = {**_evidence(node, checks, checks), "empty_field": field}
     evidence["exceptions"] = links(wrong)
@@ -345,7 +345,7 @@ def _ask_again(
 def _offer_list(
     node: Record, rejected: List[Record], records: List[Record], named: List[str]
 ) -> Optional[Record]:
-    """Suggest a list of reasons, if an action that rejects has none."""
+    """Recommend a list of reasons, if an action that rejects has none."""
     node_id = node["node_id"]
     actions = node["human_config"]["actions"]
     forms = {action["id"]: _with_list(action, named) for action in actions if rejects(action)}
@@ -366,7 +366,7 @@ def _offer_list(
             f"{len(rejected)} of {len(records)} decisions at {node_id} "
             f"({percent(len(rejected) / len(records))}) were rejections. If people choose the "
             "reason from a list, frequent ones are found and can be checked before a person is "
-            "asked. The suggested list is only a start: change it to the reasons of this step."
+            "asked. The recommended list is only a start: change it to the reasons of this step."
         ),
         "value": len(rejected) / len(records),
         "evidence": _evidence(node, rejected, records),

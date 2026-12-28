@@ -669,19 +669,21 @@ class Operations:
 
     @operation
     @staticmethod
-    def accept(
+    def mark_applied(
         workflow_id: str,
         recommendation_id: str,
         responder: Any,
         value: Optional[float] = None,
     ) -> Call[models.RecommendationItem]:
-        """``POST /api/recommendations/{id}/accept``: the change was made. Raises
+        """``POST /api/recommendations/{id}/mark-applied``: the change was made. Raises
         ``Invalid``, ``NotFound``."""
         return Call(
-            lambda ctx: analytics_uc.accept(ctx, workflow_id, recommendation_id, responder, value),
+            lambda ctx: analytics_uc.mark_applied(
+                ctx, workflow_id, recommendation_id, responder, value
+            ),
             models.RecommendationItem,
             "POST",
-            f"/api/recommendations/{_segment(workflow_id)}/accept",
+            f"/api/recommendations/{_segment(workflow_id)}/mark-applied",
             body={"responder": responder, "id": recommendation_id, "value": value},
         )
 
@@ -1029,7 +1031,7 @@ class Operations:
 
     @operation
     @staticmethod
-    def suggest_lesson_change(
+    def propose_lesson_change(
         lesson_id: str,
         action: str,
         reason: str,
@@ -1037,15 +1039,15 @@ class Operations:
         text: Optional[str] = None,
         duplicates: Optional[List[str]] = None,
     ) -> Call[models.MemoryLesson]:
-        """``POST /api/lessons/{id}/suggestions``: suggest to reword, merge, delete, approve or
+        """``POST /api/lessons/{id}/changes``: propose to reword, merge, delete, approve or
         reject a lesson, for a person to decide. Raises ``NotFound``, ``Conflict``, ``Invalid``."""
         return Call(
-            lambda ctx: lessons_uc.suggest_lesson_change(
+            lambda ctx: lessons_uc.propose_lesson_change(
                 ctx, lesson_id, action, reason, proposed_by, text, duplicates
             ),
             models.MemoryLesson,
             "POST",
-            f"/api/lessons/{_segment(lesson_id)}/suggestions",
+            f"/api/lessons/{_segment(lesson_id)}/changes",
             body={
                 "action": action,
                 "reason": reason,
@@ -1057,23 +1059,22 @@ class Operations:
 
     @operation
     @staticmethod
-    def review_suggestion(
+    def review_lesson_change(
         lesson_id: str,
-        suggestion_id: str,
+        change_id: str,
         verb: str,
         responder: Any,
         text: Optional[str] = None,
     ) -> Call[models.MemoryLesson]:
-        """``POST /api/lessons/{id}/suggestions/{id}/accept|decline``: decide on a suggested
+        """``POST /api/lessons/{id}/changes/{id}/accept|decline``: decide on a lesson
         change (``text``: other words). Raises ``NotFound``, ``Conflict``, ``Invalid``."""
         return Call(
-            lambda ctx: lessons_uc.review_suggestion(
-                ctx, lesson_id, suggestion_id, verb, responder, text
+            lambda ctx: lessons_uc.review_lesson_change(
+                ctx, lesson_id, change_id, verb, responder, text
             ),
             models.MemoryLesson,
             "POST",
-            f"/api/lessons/{_segment(lesson_id)}/suggestions/{_segment(suggestion_id)}"
-            f"/{_segment(verb)}",
+            f"/api/lessons/{_segment(lesson_id)}/changes/{_segment(change_id)}/{_segment(verb)}",
             body={"responder": responder, "text": text},
         )
 

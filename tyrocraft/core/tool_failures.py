@@ -9,16 +9,16 @@ when a retry then succeeded, by its kind (:data:`KINDS`):
 - ``step_timeout``: the call succeeded, but took longer than the node may;
 - ``invalid_output``: the result didn't match the node's ``output_schema``.
 
-What it suggests depends on what the workflow does about a failure now. If executions often
+What it recommends depends on what the workflow does about a failure now. If executions often
 fail in the end, a person chooses: ask someone when that happens, go on without the result
 (only if nothing else needs it), or retry, if nothing does yet. A node's own time limit can be
 raised; the server's belongs to the project, so there is only a hint.
 
-Calls with side effects are never retried by a suggestion: after most errors nobody knows
-whether the call went through. So the suggestion is to stop retries that nobody approves. A
-retry is only suggested if the calls' records say that the tool has no side effects.
+Calls with side effects are never retried by a recommendation: after most errors nobody knows
+whether the call went through. So the recommendation is to stop retries that nobody approves. A
+retry is only recommended if the calls' records say that the tool has no side effects.
 
-A suggestion only adds to the node's ``error_handling``: a ``fallback_node`` that it no longer
+A recommendation only adds to the node's ``error_handling``: a ``fallback_node`` that it no longer
 named would run in every run.
 """
 

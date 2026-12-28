@@ -13,8 +13,8 @@ from tyrocraft.core import (
     WorkflowStatusLogger,
 )
 from tyrocraft.core.recommendations import (
-    accept_recommendation,
     dismiss_recommendation,
+    mark_applied,
     recommendation_item,
     recommendations,
     refresh_recommendations,
@@ -379,5 +379,5 @@ def test_in_the_inbox(desk: Desk) -> None:
     first, second = waiting()
     dismiss_recommendation(desk.status, "expenses", first, "ada")
     assert waiting() == [second]
-    accept_recommendation(desk.status, "expenses", second, "ada")
+    mark_applied(desk.status, "expenses", second, "ada")
     assert waiting() == []

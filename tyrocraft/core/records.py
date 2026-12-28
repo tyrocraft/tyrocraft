@@ -107,7 +107,7 @@ class Recommendation(Record):
 
 class RecommendationItem(Record):
     """A recommendations Inbox item
-    (``POST /api/recommendations/{workflow_id}/acknowledge|accept|dismiss``)."""
+    (``POST /api/recommendations/{workflow_id}/acknowledge|mark-applied|dismiss``)."""
 
     workflow_id: str
     status: str
@@ -124,13 +124,13 @@ class RecommendationItem(Record):
 
 
 class Decision(Record):
-    """What a person decided on a proposal to improve a workflow."""
+    """What a person decided on a suggestion to improve a workflow."""
 
     decision_id: str
     at: str
-    about: str = Field(description="lesson, suggestion (of a change of one) or recommendation")
+    about: str = Field(description="lesson, lesson_change or recommendation")
     kind: str = Field(
-        description="lesson: lesson; suggestion: its action; recommendation: its kind"
+        description="lesson: lesson; lesson_change: its action; recommendation: its kind"
     )
     source: str = Field(description="Who proposed it: rules, person, mcp or mcp:<name>")
     accepted: bool

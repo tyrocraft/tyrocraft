@@ -17,7 +17,7 @@ function lessonState(lesson) {
   return ["running", "learned", "Used while the mistake is recent"];
 }
 
-// Who a lesson or suggestion is from; "mcp" and "mcp:<name>" are what the MCP server's tools give as theirs
+// Who a lesson or its change is from; "mcp" and "mcp:<name>" are what the MCP server's tools give as theirs
 const proposer = (lesson) => ({ mcp: "an AI assistant (MCP)", "mcp:improvement": "the improvement workflows" }[lesson.proposed_by]
   ?? (lesson.proposed_by?.startsWith("mcp:") ? `${lesson.proposed_by.slice(4)} (MCP)` : lesson.proposed_by || "a person"));
 
@@ -41,29 +41,29 @@ function lessonFacts(lesson) {
     lesson.clean_runs ? `, not in the ${times(lesson.clean_runs, "run")} since.` : ".", effect];
 }
 
-const SUGGESTED = {
+const CHANGES = {
   reword: "tell the step this instead", merge: "merge these lessons into this one", delete: "delete this lesson",
   approve: "approve this lesson", reject: "reject this lesson",
 };
 
-// An open suggestion for a lesson, to accept (in other words, if it has any) or decline
-function suggestionBox(lesson, url, send, message) {
-  const suggestion = lesson.suggestion;
-  const input = suggestion.text === null || suggestion.text === undefined ? null
-    : el("textarea", { rows: "3", maxlength: "1000", "aria-label": "The suggested words" });
-  if (input) input.value = suggestion.text;
+// An open change of a lesson, to accept (in other words, if it has any) or decline
+function lessonChangeBox(lesson, url, send, message) {
+  const change = lesson.proposed_change;
+  const input = change.text === null || change.text === undefined ? null
+    : el("textarea", { rows: "3", maxlength: "1000", "aria-label": "The proposed words" });
+  if (input) input.value = change.text;
   const decide = (verb) => {
     if (needName(message)) return;
-    const reworded = verb === "accept" && input && input.value.trim() !== suggestion.text ? { text: input.value } : {};
-    send("POST", `${url}/suggestions/${encodeURIComponent(suggestion.suggestion_id)}/${verb}`, { responder: responder(), ...reworded });
+    const reworded = verb === "accept" && input && input.value.trim() !== change.text ? { text: input.value } : {};
+    send("POST", `${url}/changes/${encodeURIComponent(change.change_id)}/${verb}`, { responder: responder(), ...reworded });
   };
-  return el("div", { class: "lesson-suggestion" },
-    el("p", {}, el("strong", {}, `Suggestion: ${SUGGESTED[suggestion.action] ?? suggestion.action}`)),
+  return el("div", { class: "lesson-change" },
+    el("p", {}, el("strong", {}, `Lesson change: ${CHANGES[change.action] ?? change.action}`)),
     input,
-    suggestion.duplicates.length
-      ? [el("p", {}, "Accepting deletes:"), el("ul", {}, suggestion.duplicates.map((d) => el("li", {}, d.text)))] : null,
-    el("p", {}, `Why: ${suggestion.reason}`),
-    el("p", { class: "muted" }, `From ${proposer(suggestion)}, ${time(suggestion.suggested_at)}`),
+    change.duplicates.length
+      ? [el("p", {}, "Accepting deletes:"), el("ul", {}, change.duplicates.map((d) => el("li", {}, d.text)))] : null,
+    el("p", {}, `Why: ${change.reason}`),
+    el("p", { class: "muted" }, `From ${proposer(change)}, ${time(change.proposed_at)}`),
     el("div", { class: "recommendation-actions" },
       el("button", { class: "primary", onclick: () => decide("accept") }, icon("check"), "Accept"),
       el("button", { onclick: () => decide("decline") }, icon("close"), "Decline")));
@@ -119,7 +119,7 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
       el("strong", {}, workflow ? `${lesson.workflow_id} / ${lesson.node_id}` : lesson.node_id)),
     proposed ? input : text,
     el("p", { class: "muted" }, lessonFacts(lesson)),
-    lesson.suggestion?.status === "open" ? suggestionBox(lesson, url, send, message) : null,
+    lesson.proposed_change?.status === "open" ? lessonChangeBox(lesson, url, send, message) : null,
     actions);
 }
 
@@ -165,7 +165,7 @@ async function waitingLessons(filter) {
   if (!data.lessons.length) return null;
   return [
     el("h3", {}, "Lessons to review"),
-    el("p", { class: "muted" }, "New lessons from people who helped a failed step or corrected a draft, or from an AI assistant, and suggested changes. Approve what the steps " +
+    el("p", { class: "muted" }, "Proposed lessons, from people who helped a failed step or corrected a draft or from an AI assistant, and lesson changes. Approve what the steps " +
       "should always be told, in other words if you like. Check for personal or confidential data: it would be sent with every run."),
     data.lessons.map((lesson) => lessonCard(lesson, route, { workflow: true })),
   ];
