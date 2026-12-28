@@ -56,7 +56,7 @@ This works [without a model](running-workflows.md#without-a-model) too.
 ## How it knows whether it helped
 
 - **Lessons**: a random 10% of the executions run without them, the [control group](running-workflows.md#agent-memory). If the step does better without, the recommendation is to switch them off.
-- **Models, prompts and versions** are compared under equal settings, and a difference has to be [more than chance](analytics.md#chance).
+- **Models and prompts** are compared under otherwise equal settings, versions as a whole. A difference has to be [more than chance](analytics.md#chance).
 - **Applied recommendations** show the numbers [before and after](analytics.md#recommendations).
 - **Limits and categories** keep sending a share of the cases to a person.
 
@@ -97,4 +97,4 @@ Most comparisons need at least 10 executions on each side, so a new workflow has
 
 ## Your data
 
-Everything stays in your [store](stores.md). Lessons from errors never quote values; lessons from people may hold business data. The weekly review sends prompts, error rules and lessons to the project's model, but no inputs or outputs of runs. Use [one store per project](stores.md#choosing-a-store), or projects share their lessons.
+Everything stays in your [store](stores.md). Lessons from errors never quote values; lessons from people may hold business data. The weekly review sends prompts, error rules and lessons to the project's model, also the lessons from people. Apart from that, it sends no inputs or outputs of runs. Use [one store per project](stores.md#choosing-a-store), or projects with the same workflow ID share their lessons.
