@@ -401,6 +401,7 @@ class AppContext:
         if settings.recommendation_reason_cases is not None:
             options["reason_cases"] = settings.recommendation_reason_cases
         for option, percent in (
+            ("certainty", settings.recommendation_certainty),
             ("error_share", settings.recommendation_error_share),
             ("limit_share", settings.recommendation_limit_share),
             ("check_share", settings.recommendation_check_share),

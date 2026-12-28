@@ -110,6 +110,7 @@ class TestReads:
         )
         assert off.recommendation_options() == {"extra_check_share": 0}
         settings = {
+            "recommendation_certainty": 99,
             "recommendation_error_share": 30,
             "recommendation_limit_cases": 25,
             "recommendation_limit_share": 95,
@@ -121,6 +122,7 @@ class TestReads:
         }
         context = AppContext.from_settings(store, settings_path=_settings(store, **settings))
         assert context.recommendation_options() == {
+            "certainty": 0.99,
             "error_share": 0.3,
             "limit_cases": 25,
             "limit_share": 0.95,

@@ -26,7 +26,7 @@ from ..core.decision_limits import (
 from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
 from ..core.nosql_engine import resolve_store, store_problem
-from ..core.recommendations import DEFAULT_ERROR_SHARE
+from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 
 SETTINGS_FILE = "studio.json"
@@ -49,6 +49,7 @@ INT_SETTINGS = {
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
+    "recommendation_certainty": 99,  # percent; at 100 nothing would ever be certain enough
     "recommendation_error_share": 100,  # percent
     "recommendation_limit_cases": None,
     "recommendation_limit_share": 100,  # percent
@@ -218,6 +219,13 @@ class StudioSettings:
         metadata={
             "help": "Trends and recommendations: how many executions each side of such a comparison needs",
             "default_text": f"{DEFAULT_MIN_EXECUTIONS}",
+        },
+    )
+    recommendation_certainty: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Recommendations that compare models, versions, prompts, tool definitions or token budgets: how certain, in percent (1 to 99), it must be that a difference isn't chance. Higher: fewer false alarms, but it takes more runs to notice a real difference",
+            "default_text": f"{DEFAULT_CERTAINTY * 100:.0f}",
         },
     )
     recommendation_error_share: Optional[int] = field(

@@ -1,6 +1,7 @@
 """Tests for recommendations: the rules, their thresholds, and the per-workflow Inbox item."""
 
 import json
+import random
 from typing import Any, Dict, List
 
 import pytest
@@ -141,8 +142,49 @@ class TestRules:
         _runs(rec, 19)
         _runs(rec, 1, **BAD)  # m1 95% vs m2 100%: under 10 pp
         assert _kinds(rec) == []
-        assert _kinds(rec, delta=0.05) == ["model:a:m1->m2"]
-        assert _kinds(rec, delta=0.05, min_executions=11) == []
+        assert _kinds(rec, delta=0.05) == []  # may be chance
+        assert _kinds(rec, delta=0.05, certainty=0.01) == ["model:a:m1->m2"]
+        assert _kinds(rec, delta=0.05, certainty=0.01, min_executions=11) == []
+
+    #: Records of the worse side and the ID of what is recommended then
+    COMPARED = [
+        ({"llm_parameters": {"model": "m2", "temperature": 0.2}}, "model:a:m2->m1"),
+        ({"max_tokens_configured": 500}, "capping:a"),
+        ({"system_prompt_hash": "p2" * 32}, "change:a:system_prompt:" + "p2" * 32),
+        ({"version": "2.0.0"}, "change:a:version:2.0.0"),
+        ({"tools": [{"server": "s", "tool": "t", "hash": "h2" * 32}]}, "change"),
+    ]
+
+    @pytest.mark.parametrize(
+        "other, expected", COMPARED, ids=["model", "cap", "prompt", "version", "tools"]
+    )
+    def test_difference_that_may_be_chance(
+        self, rec: Recorder, other: Dict[str, Any], expected: str
+    ) -> None:
+        _runs(rec, 10)
+        _runs(rec, 8, **other)
+        _runs(rec, 2, **other, **BAD)
+        assert _kinds(rec) == []  # 80% against 100%, of 10 each
+        [loose] = recommendations(rec.status, "flow", certainty=0.5)
+        assert loose["id"].startswith(expected)
+        assert loose["evidence"]["needs"].endswith("by more than chance (50% certain)")
+        _runs(rec, 5, **other, **BAD)
+        [found] = _kinds(rec)  # 53%: hardly chance
+        assert found.startswith(expected)
+
+    def test_same_rate_is_rarely_recommended(self) -> None:
+        """Two versions that are equally good: a difference between them is chance."""
+        chance = random.Random(39)
+        alarms = {0.01: 0, 0.95: 0}
+        for _ in range(100):
+            rec = Recorder()
+            for version in ("1.0.0", "2.0.0"):
+                for _ in range(10):
+                    _runs(rec, 1, version, **({} if chance.random() < 0.8 else BAD))
+            for certainty in alarms:
+                alarms[certainty] += bool(_kinds(rec, certainty=certainty))
+        assert alarms[0.95] <= 5
+        assert alarms[0.01] >= 20  # as before there was a test for chance
 
 
 def _node(node_id: str, *dependencies: str, **config: Any) -> Dict[str, Any]:

@@ -17,7 +17,7 @@ kpis = workflow_analytics(status, "feedback_pipeline", run_id=run_id)   # kpis["
 - **Rejections.** A run or node execution that failed because a person rejected it keeps the status `failed` and has `rejected: true`. It isn't a failure of the workflow: `success_rate` leaves such runs out, `failure_rate` doesn't count such executions, and `rejection_rate` is their share.
 - **Nodes.** Every node execution counts, each loop iteration too (a retried node once): `executions`, `failure_rate`, `skip_rate`, `escalation_rate`, `first_pass_rate` (succeeded with one LLM attempt in one node attempt), `mean_llm_attempts` and `llm_attempts` (p50, p95), `correction_rate` (4+ LLM attempts: correction prompts), `cap_rate` (`max_tokens` lowered by the token budget), `human_review_rate`, `mean_confidence`, `duration_ms` and `tokens` (p50, p95), `tool_calls` and `tool_error_rate`. LLM KPIs need the [last LLM request](status-logging.md) fields, so records from before they were recorded don't count for them.
 - **Small samples.** Below `min_sample` executions (default 5) a rate, mean or percentile is `None` rather than, say, 50% from one failure in two.
-- **Trends.** The newest `recent` runs (default 10) against the older ones: a node's failure or first-pass rate, or the workflow's success or first-pass rate, that moved by `delta` (default 0.10, i.e. 10 percentage points) or more, with `min_executions` (default 10) in both parts, is listed in `trend` as `better` or `worse`.
+- **Trends.** The newest `recent` runs (default 10) against the older ones: a node's failure or first-pass rate, or the workflow's success or first-pass rate, that moved by `delta` (default 0.10, i.e. 10 percentage points) or more, with `min_executions` (default 10) in both parts, is listed in `trend` as `better` or `worse`. With so few runs a trend can be chance: look at the runs before you act on it.
 - **A run.** With `run_id`, `run` lists its `marks` (`duration_ms`, `tokens` above the workflow's p95) and, in `nodes`, those of its node executions (`duration_ms`, `tokens`, `llm_attempts` above the node's p95).
 
 Over a longer history, and for one node in depth:
@@ -55,10 +55,10 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | Kind | When | Recommends | Action |
 |---|---|---|---|
 | `error` | The same validation error (field and rule) in `error_share` of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
-| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use | Switch | `selected_model` set |
-| `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
+| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use, by more than chance | Switch | `selected_model` set |
+| `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others, by more than chance | Raise the budget | `token_budget` × 1.5 |
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
-| `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
+| `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before, by more than chance | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 | `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve random checks of the others, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
 | `category` | People nearly always approve a category of cases that a switch sends them, or don't approve the random checks since that changed, see [below](#categories) | Send it to another route, ask about it again, or add it to the cases | the switch's `cases` and `control` set; with several routes, a person chooses one |
@@ -87,6 +87,7 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 |---|---|---|---|---|---|
 | Comparisons | `model`, `capping`, `lessons`, `change`, `speed` | `delta` | `degradation_delta` | 10 points | Difference in first-pass or failure rate, or the share of the run time to gain; also of a [trend](#workflow-analytics) |
 | | the same, `error` and `tool` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
+| | `model`, `capping`, `change` | `certainty` | `recommendation_certainty` | 95% | How certain it must be that the difference isn't chance (two-proportion z-test), see [below](#chance); `lessons` always needs 99% |
 | Errors | `error`, `tool` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error, from the validation of a model's answer or from a tool |
 | People's decisions | `limit`, `category` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit, or on the category |
 | | `limit`, `category`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |
@@ -97,6 +98,18 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 | | `reason` | `reason_share` | `recommendation_reason_share` | 20% | Share of all decisions at the node that these must be |
 
 Shares are fractions as options (`0.2`) and percentages as settings (`20`).
+
+#### Chance
+
+Two groups that are equally good rarely have the same rate, above all when they are small. `certainty` decides how much of a difference is put down to chance. The rules look again after every run, so chance gets many tries, and more false alarms get through than the percentage suggests. Simulated for a new version over its first 100 executions, against 100 of the version before, with the other thresholds at their defaults:
+
+| `certainty` | False alarm, if both have a first-pass rate of 80% | Drop from 90% to 70%: typically noticed after | Drop from 90% to 80%: noticed at all |
+|---|---|---|---|
+| 0 (no test, Python only) | 41% | 10 executions | 85% |
+| 95% (default) | 12% | 11 executions | 71% |
+| 99% | 4% | 17 executions | 47% |
+
+If too many recommendations turn out to be nothing, raise it.
 
 ### Speed
 

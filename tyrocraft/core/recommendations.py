@@ -10,8 +10,8 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   failure rate better by ``delta`` than the model in use: switch to it.
 - ``capping``: executions whose ``max_tokens`` the token budget lowered do worse
   by ``delta`` than the others: raise the budget.
-- ``lessons``: executions with lessons in their prompt do worse by ``delta``,
-  and by more than chance, than the control group without: none for the node.
+- ``lessons``: executions with lessons in their prompt do worse by ``delta``
+  than the control group without: none for the node.
 - ``change``: the node's newest system prompt, workflow version or tool
   definitions do worse by ``delta`` than the ones before: review or revert it.
 - ``tool`` (only with the ``definition``): a tool node often gets the same kind of error,
@@ -31,7 +31,9 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
 - ``category`` (only with the ``definition``): the same for a switch that sends a category
   to a person (:mod:`~tyrocraft.core.decision_categories`).
 
-A comparison needs ``min_executions`` on both sides. ``delta`` and
+A comparison needs ``min_executions`` on both sides, and for ``model``, ``capping``,
+``change`` and ``lessons`` a difference beyond chance (``certainty``; ``lessons`` always
+:data:`MIN_Z_SCORE`). ``delta`` and
 ``min_executions`` are the trend thresholds of
 :func:`~tyrocraft.core.analytics.workflow_analytics`. Each recommendation
 has a stable ``id``, its ``evidence`` (with the thresholds it met, in words, as ``needs``), the ``value`` it rests on (a rate
@@ -62,6 +64,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from statistics import NormalDist
 from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
@@ -100,6 +103,8 @@ from .tool_failures import tool_findings
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
 DEFAULT_ERROR_SHARE = 0.20
+#: How sure ``model``, ``capping`` and ``change`` must be that a difference isn't chance
+DEFAULT_CERTAINTY = 0.95
 #: Runs before and after an applied recommendation that :func:`applied_effect` compares
 EFFECT_RUNS = 50
 OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
@@ -128,9 +133,10 @@ def _now() -> str:
 
 
 def _gap(
-    worse: Record, better: Record, delta: float, min_executions: int
+    worse: Record, better: Record, delta: float, min_executions: int, min_z: float
 ) -> Optional[Dict[str, Any]]:
-    """How much ``worse`` trails ``better`` (segment KPIs), if by ``delta`` or more."""
+    """How much ``worse`` trails ``better`` (segment KPIs), if by ``delta`` or more and by
+    more than chance."""
     if worse["executions"] < min_executions or better["executions"] < min_executions:
         return None
     found = None
@@ -139,7 +145,9 @@ def _gap(
         if a is None or b is None:
             continue
         difference = (b - a) * sign
-        if difference >= delta - _EPSILON and (found is None or difference > found["value"]):
+        if difference < delta - _EPSILON or not _significant(metric, worse, better, min_z):
+            continue
+        if found is None or difference > found["value"]:
             found = {"metric": metric, "value": difference}
     return found
 
@@ -226,7 +234,7 @@ def _error_rules(
 
 
 def _model_rule(
-    node_id: str, comparisons: List[Record], delta: float, min_executions: int
+    node_id: str, comparisons: List[Record], delta: float, min_executions: int, min_z: float
 ) -> List[Dict[str, Any]]:
     found = []
     for comparison in comparisons:
@@ -238,7 +246,7 @@ def _model_rule(
         for candidate in comparison["segments"]:
             if candidate is current:
                 continue
-            gap = _gap(current, candidate, delta, min_executions)
+            gap = _gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
                 best = (candidate, gap)
         if best is None:
@@ -279,12 +287,12 @@ def _model_rule(
 
 
 def _capping_rule(
-    node_id: str, comparisons: List[Record], delta: float, min_executions: int
+    node_id: str, comparisons: List[Record], delta: float, min_executions: int, min_z: float
 ) -> List[Dict[str, Any]]:
     for comparison in comparisons:
         segments = {s["value"]: s for s in comparison["segments"]}
         capped, free = segments.get("capped"), segments.get("not capped")
-        gap = capped and free and _gap(capped, free, delta, min_executions)
+        gap = capped and free and _gap(capped, free, delta, min_executions, min_z)
         if gap:
             assert capped is not None and free is not None
             metric = gap["metric"]
@@ -317,8 +325,8 @@ def _lessons_rule(
     for comparison in comparisons:
         groups = {s["value"]: s for s in comparison["segments"]}
         taught, control = groups[LESSONS_GROUP], groups[CONTROL_GROUP]
-        gap = _gap(taught, control, delta, min_executions)
-        if not gap or not _significant(gap["metric"], taught, control):
+        gap = _gap(taught, control, delta, min_executions, MIN_Z_SCORE)
+        if not gap:
             continue
         metric = gap["metric"]
         return [
@@ -347,12 +355,12 @@ def _lessons_rule(
     return []
 
 
-def _significant(metric: str, a: Record, b: Record) -> bool:
+def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
     """Whether two segments' rates differ by more than chance (two-proportion z-test)."""
     n, m = a["executions"], b["executions"]
     pooled = (a[metric] * n + b[metric] * m) / (n + m)
     error = math.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m))
-    return bool(abs(a[metric] - b[metric]) > MIN_Z_SCORE * error)
+    return bool(abs(a[metric] - b[metric]) > min_z * error)
 
 
 def _change_rule(
@@ -361,6 +369,7 @@ def _change_rule(
     comparisons: List[Record],
     delta: float,
     min_executions: int,
+    min_z: float,
 ) -> List[Dict[str, Any]]:
     """The newest value of ``what`` against the one before it, in its largest comparison."""
     for comparison in comparisons:
@@ -368,7 +377,7 @@ def _change_rule(
         before, newest = segments[-2], segments[-1]
         if newest["value"] != comparison["latest"]:
             continue  # the newest value is no longer in use
-        gap = _gap(newest, before, delta, min_executions)
+        gap = _gap(newest, before, delta, min_executions, min_z)
         if not gap:
             return []
         metric = gap["metric"]
@@ -773,10 +782,15 @@ def recommendations(
     extra_check_share: float = 0,
     extra_checks_per_week: int = DEFAULT_EXTRA_CHECKS,
     without: Collection[str] = (),
+    certainty: float = DEFAULT_CERTAINTY,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
     and ``reason`` need the workflow's ``definition``.
+
+    ``certainty`` (from 0, no test, to below 1) is how sure ``model``, ``capping`` and ``change`` must be
+    that a difference isn't chance, at each look: they look after every run, so chance has
+    more tries than one.
 
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
@@ -786,6 +800,7 @@ def recommendations(
     cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
     A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
+    min_z = NormalDist().inv_cdf((1 + certainty) / 2)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -799,21 +814,21 @@ def recommendations(
         analysis = analyze_node(executions, versions, 1, top=50)
         segments = analysis["segments"]
         found += _error_rules(node_id, analysis, min_executions, error_share)
-        found += _model_rule(node_id, segments["model"]["comparisons"], delta, min_executions)
-        found += _capping_rule(node_id, segments["capped"]["comparisons"], delta, min_executions)
+        compared_by = (delta, min_executions, min_z)
+        found += _model_rule(node_id, segments["model"]["comparisons"], *compared_by)
+        found += _capping_rule(node_id, segments["capped"]["comparisons"], *compared_by)
         found += _lessons_rule(node_id, segments["lessons"]["comparisons"], delta, min_executions)
         found += _change_rule(
             node_id,
             "system_prompt",
             segments["system_prompt"]["comparisons"],
-            delta,
-            min_executions,
+            *compared_by,
         )
         found += _change_rule(
-            node_id, "tools", _first_seen_segments(executions, "tools"), delta, min_executions
+            node_id, "tools", _first_seen_segments(executions, "tools"), *compared_by
         )
         found += _change_rule(
-            node_id, "version", _version_segments(executions, versions), delta, min_executions
+            node_id, "version", _version_segments(executions, versions), *compared_by
         )
     if definition is not None:
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
@@ -838,8 +853,10 @@ def recommendations(
             tools = tool_findings(definition, by_node, calls, min_executions, error_share)
         found += [_rec(**finding) for finding in [*moved, *spared, *reasons, *tools]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
+    beyond_chance = f"{compared}, by more than chance ({certainty * 100:g}% certain)"
     same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
+        **dict.fromkeys(("model", "capping", "change"), beyond_chance),
         "lessons": f"{compared}, by more than chance",
         "error": same_error,
         "tool": same_error,
