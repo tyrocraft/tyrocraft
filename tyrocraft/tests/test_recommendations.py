@@ -11,6 +11,7 @@ from tyrocraft.core.decisions import decisions
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.recommendations import (
     RecommendationConflict,
+    _corrections,
     acknowledge_recommendations,
     applied_effect,
     dismiss_recommendation,
@@ -20,6 +21,8 @@ from tyrocraft.core.recommendations import (
     recommendations,
     refresh_recommendations,
 )
+from tyrocraft.core.workflow_engine import WorkflowEngine
+from tyrocraft.dry_run import DryRunClient
 from tyrocraft.tests.records import plain
 from tyrocraft.tests.test_analytics import Recorder, _task
 
@@ -179,13 +182,19 @@ class TestRules:
             _runs(rec, 10 - bad, version)
             _runs(rec, bad, version, **BAD)
         assert _kinds(rec) == []  # 80% against 100%, of 10 answers each
-        assert _kinds(rec, certainty=0) == ["change:a:version:2.0.0"]
+        [found] = recommendations(rec.status, "flow", certainty=0)
+        assert found["id"] == "change:a:version:2.0.0"
+        after = found["evidence"]["after"]
+        assert (after["executions"], after["answered"], after["first_pass_rate"]) == (70, 10, 0.8)
         assert _kinds(rec, certainty=0, min_executions=11) == []
 
-    @pytest.mark.parametrize("certainty", [95, 1, -0.5, float("nan")])
-    def test_certainty_is_a_fraction(self, rec: Recorder, certainty: float) -> None:
+    @pytest.mark.parametrize("certainty", [95, 1, -0.5, float("nan"), "0.95", True, None])
+    def test_certainty_is_a_fraction(self, rec: Recorder, certainty: Any) -> None:
         with pytest.raises(ValueError, match="fraction from 0 to below 1"):
             recommendations(rec.status, "flow", certainty=certainty)
+        with pytest.raises(ValueError, match="fraction from 0 to below 1"):
+            WorkflowEngine(DryRunClient(), recommendations={"certainty": certainty})
+        WorkflowEngine(DryRunClient(), recommendations={"certainty": 0.99})
 
     def test_without_certainty_the_needs_do_not_name_it(self, rec: Recorder) -> None:
         _runs(rec, 10)
@@ -284,7 +293,11 @@ class TestPeople:
     )
     def test_decisions_that_do_not_count(self, rec: Recorder, human: Dict[str, Any]) -> None:
         self._m2_is_valid_more_often(rec, action="reject")
-        assert self._models(rec, definition=self._definition(**human)) == ["model:a:m1->m2"]
+        definition = self._definition(**human)
+        assert self._models(rec, definition=definition) == ["model:a:m1->m2"]
+        # Nor for the other node shown, whichever is looked at first
+        ran = rec.status.store.find(rec.status.nodes_collection, {})
+        assert _corrections(rec.status, definition, {"a": ran, "b": ran}, None, "") == {}
 
     @pytest.mark.parametrize("entry", [{"default": "-"}, {"transform": "strip"}])
     def test_an_edit_counts_however_the_field_was_passed_on(
@@ -312,6 +325,44 @@ class TestPeople:
         assert self._models(rec, definition=definition) == ["model:a:m1->m2"]
         self._answered(rec, 20, response={"text": "Hello Ada", "amount": 5}, llm_parameters=self.M2)
         self._answered(rec, 1, **BAD)  # m1 is still in use
+        assert self._models(rec, definition=definition) == []
+
+    @pytest.mark.parametrize("order", [("reject", "approve"), ("approve", "reject")])
+    def test_one_rejection_among_several_decisions_counts(self, rec: Recorder, order: Any) -> None:
+        """Two human nodes showed the same answer."""
+        self._m2_is_valid_more_often(rec)
+        definition = self._definition()
+        [_, ask] = definition["nodes"]
+        definition["nodes"].append({**ask, "node_id": "again"})
+        desk = EscalationStore(rec.status.store)
+        store, collection = rec.status.store, desk.escalations_collection
+        for record in store.find(collection, {}):
+            number = int(record["run_id"].removeprefix("run"))
+            if number >= 20:  # m1
+                continue
+            for node_id, action in zip(("ask", "again"), order, strict=True):
+                asked = desk.create(
+                    "human_task",
+                    "Send it?",
+                    self.ACTIONS,
+                    workflow_id="flow",
+                    node_id=node_id,
+                    run_id=record["run_id"],
+                    context={"text": "Dear Ada"},
+                )
+                desk.resolve(asked.escalation_id, action, None, "ada")
+        assert self._models(rec, definition=definition) == []
+
+    def test_decisions_before_since_do_not_count(self, rec: Recorder) -> None:
+        self._m2_is_valid_more_often(rec, action="reject")
+        definition = self._definition()
+        by_node = {"a": rec.status.store.find(rec.status.nodes_collection, {})}
+        for since, count in (("", 40), ("2999-01-01T00:00:00+00:00", 0)):
+            assert len(_corrections(rec.status, definition, by_node, None, since)) == count
+
+    def test_the_workflow_id_given_counts_not_the_definitions(self, rec: Recorder) -> None:
+        self._m2_is_valid_more_often(rec, action="reject")
+        definition = {**self._definition(), "workflow_id": "renamed in the file"}
         assert self._models(rec, definition=definition) == []
 
     def test_more_certainty_does_not_weaken_the_objection(self, rec: Recorder) -> None:
