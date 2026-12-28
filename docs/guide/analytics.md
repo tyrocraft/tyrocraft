@@ -55,7 +55,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | Kind | When | Recommends | Action |
 |---|---|---|---|
 | `error` | The same validation error (field and rule) in `error_share` of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
-| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use, by more than chance | Switch | `selected_model` set |
+| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use, by more than chance, and people don't correct its answers more often, see [below](#valid-and-good) | Switch | `selected_model` set |
 | `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others, by more than chance | Raise the budget | `token_budget` × 1.5 |
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before, by more than chance | Review or revert the change | – |
@@ -110,6 +110,19 @@ Two groups that are equally good rarely have the same rate, above all when they 
 | 99% | 4% | 17 executions | 47% |
 
 If too many recommendations turn out to be nothing, raise it.
+
+### Valid and good
+
+The first-pass and failure rates say how often a model's answers were valid: they fit the output schema and passed its checks. They don't say whether the content was good. The same holds for the effect of lessons and for `applied_effect`. So read some answers before you follow a recommendation.
+
+For `model`, people's decisions count as well, if you pass the `definition` and a human node shows people what the task node wrote:
+
+- An answer counts as corrected if a person rejected it (an action with the ID `reject`, or an `outcome` other than `continue`) or edited a field of it that they were shown, under the same name. Editing something else, such as the workflow's input, doesn't count. An action of your own such as `revise` with the outcome `continue` isn't recognized as a rejection.
+- A model isn't recommended if people corrected its answers more often than those of the model in use, by the [thresholds](#thresholds) of the other comparisons. So it takes enough decisions on both models. A `certainty` above 95% doesn't apply here: it would weaken the objection.
+- If there are decisions on both models, the recommendation names both shares, also in `evidence["people"]` (`executions` and `corrected_rate` by model). A model is never recommended because of them.
+- Decisions don't count if the human node shows the output of several nodes, if the task node ran more than once in the run (as in a loop), or if the human node has `suggest_changes: false` or approves tool calls. If you change which node a shown field comes from, give it another name: else decisions on the old one still count. Without such a human node, only the valid answers are compared.
+
+The comparison isn't an experiment: the models may have had other inputs or another time, and a person may have rejected the request itself, such as an expense, not the answer.
 
 ### Speed
 

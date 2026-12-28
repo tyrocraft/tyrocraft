@@ -44,7 +44,7 @@ Example:
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
@@ -158,9 +158,14 @@ def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional
     shown is no reason), or if the data shown comes from several nodes or none.
     """
     reason = ": ".join(given_reasons(response, ignored=input_mapping))
-    read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
-    sources = set(read) - {"workflow_input", "available"}
+    sources = source_nodes(input_mapping)
     return (sources.pop(), reason) if reason and len(sources) == 1 else None
+
+
+def source_nodes(input_mapping: Dict[str, Any]) -> Set[str]:
+    """The nodes whose output an ``input_mapping`` reads."""
+    read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
+    return set(read) - {"workflow_input", "available"}
 
 
 def lessons_from_edits(
