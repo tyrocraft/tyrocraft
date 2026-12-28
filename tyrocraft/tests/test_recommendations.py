@@ -19,6 +19,8 @@ from tyrocraft.core.recommendations import (
     recommendations,
     refresh_recommendations,
 )
+from tyrocraft.core.workflow_engine import WorkflowEngine
+from tyrocraft.dry_run import DryRunClient
 from tyrocraft.tests.records import plain
 from tyrocraft.tests.test_analytics import Recorder, _task
 
@@ -178,13 +180,19 @@ class TestRules:
             _runs(rec, 10 - bad, version)
             _runs(rec, bad, version, **BAD)
         assert _kinds(rec) == []  # 80% against 100%, of 10 answers each
-        assert _kinds(rec, certainty=0) == ["change:a:version:2.0.0"]
+        [found] = recommendations(rec.status, "flow", certainty=0)
+        assert found["id"] == "change:a:version:2.0.0"
+        after = found["evidence"]["after"]
+        assert (after["executions"], after["answered"], after["first_pass_rate"]) == (70, 10, 0.8)
         assert _kinds(rec, certainty=0, min_executions=11) == []
 
-    @pytest.mark.parametrize("certainty", [95, 1, -0.5, float("nan")])
-    def test_certainty_is_a_fraction(self, rec: Recorder, certainty: float) -> None:
+    @pytest.mark.parametrize("certainty", [95, 1, -0.5, float("nan"), "0.95", True, None])
+    def test_certainty_is_a_fraction(self, rec: Recorder, certainty: Any) -> None:
         with pytest.raises(ValueError, match="fraction from 0 to below 1"):
             recommendations(rec.status, "flow", certainty=certainty)
+        with pytest.raises(ValueError, match="fraction from 0 to below 1"):
+            WorkflowEngine(DryRunClient(), recommendations={"certainty": certainty})
+        WorkflowEngine(DryRunClient(), recommendations={"certainty": 0.99})
 
     def test_without_certainty_the_needs_do_not_name_it(self, rec: Recorder) -> None:
         _runs(rec, 10)

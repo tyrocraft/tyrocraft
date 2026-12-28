@@ -128,6 +128,14 @@ _EPSILON = 1e-9
 MIN_Z_SCORE = 2.6
 
 
+def check_certainty(certainty: Any) -> None:
+    """Raise ``ValueError`` for what is no ``certainty``, such as a percentage."""
+    if type(certainty) not in (int, float) or not 0 <= certainty < 1:
+        raise ValueError(
+            f"certainty is a fraction from 0 to below 1, such as 0.95, not {certainty!r}"
+        )
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -159,7 +167,9 @@ def _size(metric: str, segment: Record) -> int:
 
 
 def _kpis(segment: Record) -> Dict[str, Any]:
-    return {k: segment.get(k) for k in ("executions", "first_pass_rate", "failure_rate")}
+    kpis = {k: segment.get(k) for k in ("executions", "first_pass_rate", "failure_rate")}
+    # What the first-pass rate is of, where some executions may have no answer
+    return {**kpis, "answered": segment["answered"]} if "answered" in segment else kpis
 
 
 def _percent(rate: Optional[float]) -> str:
@@ -806,8 +816,7 @@ def recommendations(
     cases that a limit asks nobody about to a person, at most ``extra_checks_per_week``.
     A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
-    if not 0 <= certainty < 1:  # a percentage, for example
-        raise ValueError("certainty is a fraction from 0 to below 1, such as 0.95")
+    check_certainty(certainty)
     min_z = NormalDist().inv_cdf((1 + certainty) / 2)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
