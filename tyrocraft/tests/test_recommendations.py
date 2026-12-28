@@ -213,7 +213,8 @@ class TestPeople:
 
     ACTIONS = [
         {"id": "approve", "label": "Approve", "outcome": "continue"},
-        {"id": "reject", "label": "Reject", "outcome": "fail"},
+        {"id": "stop", "label": "Stop", "outcome": "fail"},
+        {"id": "reject", "label": "Reject", "outcome": "continue"},  # as the builder makes it
     ]
 
     def _definition(self, **human: Any) -> Dict[str, Any]:
@@ -254,8 +255,8 @@ class TestPeople:
 
     @pytest.mark.parametrize(
         "corrected",
-        [{"action": "reject"}, {"response": {"text": "Hello Ada"}}],
-        ids=["rejected", "edited"],
+        [{"action": "reject"}, {"action": "stop"}, {"response": {"text": "Hello Ada"}}],
+        ids=["rejected", "stopped", "edited"],
     )
     def test_no_switch_to_a_model_whose_answers_people_correct(
         self, rec: Recorder, corrected: Dict[str, Any]
@@ -269,12 +270,48 @@ class TestPeople:
         [
             {"suggest_changes": False},
             {"input_mapping": {"text": {"from": "a.text"}, "more": {"from": "b.text"}}},
+            {"input_mapping": {"summary": {"from": "a.text"}}},
         ],
-        ids=["not to be learned from", "several nodes shown"],
+        ids=["not to be learned from", "several nodes shown", "something else shown then"],
     )
     def test_decisions_that_do_not_count(self, rec: Recorder, human: Dict[str, Any]) -> None:
         self._m2_is_valid_more_often(rec, action="reject")
         assert self._models(rec, definition=self._definition(**human)) == ["model:a:m1->m2"]
+
+    @pytest.mark.parametrize("entry", [{"default": "-"}, {"transform": "strip"}])
+    def test_an_edit_counts_however_the_field_was_passed_on(
+        self, rec: Recorder, entry: Dict[str, Any]
+    ) -> None:
+        self._m2_is_valid_more_often(rec, response={"text": "Hello Ada"})
+        definition = self._definition(input_mapping={"text": {"from": "a.text", **entry}})
+        assert self._models(rec, definition=definition) == []
+
+    def test_more_certainty_does_not_weaken_the_objection(self, rec: Recorder) -> None:
+        m2 = {"llm_parameters": {"model": "m2", "temperature": 0.2}}
+        self._answered(rec, 6, **m2)
+        self._answered(rec, 4, "reject", **m2)
+        self._answered(rec, 10, **BAD)
+        for certainty in (0.95, 0.99):
+            assert self._models(rec, definition=self._definition(), certainty=certainty) == []
+
+    def test_decisions_on_another_prompt_do_not_count(self, rec: Recorder) -> None:
+        old = {"system_prompt_hash": "p0" * 32}
+        m2 = {"llm_parameters": {"model": "m2", "temperature": 0.2}}
+        self._answered(rec, 20, "reject", **old, **m2)
+        self._m2_is_valid_more_often(rec)
+        [found] = [
+            r
+            for r in recommendations(rec.status, "flow", definition=self._definition())
+            if r["kind"] == "model"
+        ]
+        assert found["evidence"]["people"]["m2"] == {"executions": 20, "corrected_rate": 0}
+
+    def test_an_invalid_human_node_does_not_hide_the_rest(self, rec: Recorder) -> None:
+        self._m2_is_valid_more_often(rec, action="reject")
+        definition = self._definition()
+        broken = {**definition["nodes"][1], "node_id": "broken", "input_mapping": ["a.text"]}
+        definition["nodes"].insert(0, broken)
+        assert self._models(rec, definition=definition) == []
 
     def test_an_answer_that_changes_nothing_is_no_edit(self, rec: Recorder) -> None:
         self._m2_is_valid_more_often(rec, response={"text": "Dear Ada", "note": "mine"})

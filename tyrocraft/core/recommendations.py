@@ -75,7 +75,6 @@ from .agent_memory import (
     CONTROL_GROUP,
     LESSONS_GROUP,
     checked_lesson,
-    lessons_from_edits,
     source_nodes,
 )
 from .analytics import (
@@ -96,6 +95,7 @@ from .analytics import (
     node_durations,
 )
 from .assets import content_hash
+from .auto_reject import rejects
 from .decision_categories import category_findings
 from .decision_limits import (
     DEFAULT_CHECK_SHARE,
@@ -292,15 +292,27 @@ def _corrections(
                 if len(ran.get(record["run_id"], [])) != 1:
                     continue
                 [node_run_id] = ran[record["run_id"]]
-                shown = {k: v for k, v in (record.get("context") or {}).items() if v != REDACTED}
+                shown = record.get("context") or {}
+                if not shown.keys() & mapping.keys():
+                    continue  # an earlier version of the node showed something else
                 answer = record["resolution"]
-                corrected = answer.get("outcome") != "continue" or bool(
-                    lessons_from_edits(mapping, shown, answer.get("response"))
+                corrected = (
+                    rejects(answer)
+                    or answer.get("outcome") != "continue"
+                    or _edited(mapping, shown, answer.get("response"))
                 )
                 found[node_run_id] = found.get(node_run_id, False) or corrected
         except Exception:  # an invalid node of a file nobody ran yet
             logger.warning(f"Node {person.get('node_id')}: reading decisions failed", exc_info=True)
     return found
+
+
+def _edited(mapping: Record, shown: Record, response: Any) -> bool:
+    """Whether a response changes a field that was shown; filling an empty one is no edit."""
+    return isinstance(response, dict) and any(
+        name in response and shown.get(name) not in (None, "", [], {}, REDACTED, response[name])
+        for name in mapping
+    )
 
 
 def _corrected(
@@ -343,7 +355,9 @@ def _model_rule(
             if candidate is current:
                 continue
             liked, new = people[current["value"]], people[candidate["value"]]
-            if _gap(new, liked, delta, min_executions, min_z, PEOPLE):
+            # Who asks for more certainty wants fewer recommendations, not fewer objections
+            veto_z = min(min_z, _z_score(DEFAULT_CERTAINTY))
+            if _gap(new, liked, delta, min_executions, veto_z, PEOPLE):
                 continue  # valid more often perhaps, but people like it less
             gap = _gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
@@ -468,6 +482,10 @@ def _lessons_rule(
             )
         ]
     return []
+
+
+def _z_score(certainty: float) -> float:
+    return NormalDist().inv_cdf((1 + certainty) / 2)
 
 
 def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
@@ -917,7 +935,7 @@ def recommendations(
     ``without``."""
     if not 0 <= certainty < 1:  # a percentage, for example
         raise ValueError("certainty is a fraction from 0 to below 1, such as 0.95")
-    min_z = NormalDist().inv_cdf((1 + certainty) / 2)
+    min_z = _z_score(certainty)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
