@@ -1,6 +1,6 @@
 """Conditional nodes: one of two branches."""
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Set
 
 from ...dry_run import DryRunClient
 from .base import NodeExecutionResult
@@ -26,9 +26,13 @@ class ConditionalNodes(ConditionBase):
         conditional_config = node.get("conditional_config", {})
         condition = conditional_config.get("condition", "")
 
+        branches = (conditional_config.get("if_true"), conditional_config.get("if_false"))
+        control = conditional_config.get("control")
+        asked = await self._asked_before(filter(None, branches)) if control else set()
+
         def decide() -> Dict[str, Any]:
             condition_result = self._evaluate_condition(condition, node_id)
-            if checked := self._is_checked(conditional_config, condition_result, node_id):
+            if checked := self._is_checked(conditional_config, condition_result, node_id, asked):
                 condition_result = not condition_result
             branch = conditional_config.get("if_true" if condition_result else "if_false")
             decision = {"branch": branch, "condition_result": condition_result}
@@ -58,17 +62,22 @@ class ConditionalNodes(ConditionBase):
             metadata={"evaluated_condition": condition},
         )
 
-    def _is_checked(self, config: Dict[str, Any], result: bool, node_id: str) -> bool:
-        """Whether a person is asked although the condition's ``result`` asks nobody: at random,
-        but the same for the node's own retries. Never the other way round, and not in a dry
-        run. The control's condition is always evaluated: a mistake in it fails every such run,
-        not a random share."""
+    def _is_checked(
+        self, config: Dict[str, Any], result: bool, node_id: str, asked: Set[str]
+    ) -> bool:
+        """Whether a person is asked although the condition's ``result`` asks nobody (see
+        :meth:`_is_check`). The control's condition is always evaluated: a mistake in it fails
+        every such run, not a random share."""
         control = config.get("control")
         if not control or isinstance(self._llm_client, DryRunClient):
             return False
         taken, other = ("if_true", "if_false") if result else ("if_false", "if_true")
-        if self._is_human(config.get(taken)) or not self._is_human(config.get(other)):
+        if self._is_human(config.get(taken)):
             return False
         if self._evaluate_condition(control["condition"], node_id) is result:
             return False
-        return self._is_drawn(control["share"])
+        return self._is_check(config.get(other), config.get(taken), control["share"], asked)
+
+    def _is_human(self, node_id: Optional[str]) -> bool:
+        nodes = self._definition.get("nodes", [])
+        return any(n["node_id"] == node_id and n.get("node_type") == "human" for n in nodes)

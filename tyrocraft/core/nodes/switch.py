@@ -33,6 +33,8 @@ class SwitchNodes(ConditionBase):
         cases = switch_config.get("cases", {})
         default_case = switch_config.get("default")
         control = switch_config.get("control") or {}
+        checked = control.get("cases", {})
+        asked = await self._asked_before(checked.values())
 
         def decide() -> Dict[str, Any]:
             switch_value = self._evaluate_switch_field(switch_field, node_id)
@@ -49,12 +51,8 @@ class SwitchNodes(ConditionBase):
                 "switch_value": switch_value,
                 "matched_case": matched_case,
             }
-            person = control.get("cases", {}).get(switch_value_str)
-            if (
-                self._is_human(person)
-                and not self._is_human(branch)
-                and self._is_drawn(control["share"])
-            ):
+            person = checked.get(switch_value_str)
+            if person and self._is_check(person, branch, control["share"], asked):
                 return {**decision, "branch": person, "control": True}
             return decision
 

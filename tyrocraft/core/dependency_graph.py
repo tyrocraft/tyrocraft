@@ -62,6 +62,26 @@ def get_child_node_ids(node: Dict[str, Any]) -> List[str]:
     return [child for child in children if isinstance(child, str)]
 
 
+def asks_person(node_id: Optional[str], nodes: Dict[str, Dict[str, Any]]) -> bool:
+    """Whether a node, or one that it executes itself, is a human node. What a workflow that
+    it runs does isn't known here.
+
+    Args:
+        node_id: ID of the node (None: no node)
+        nodes: All nodes of the workflow by ID
+    """
+    pending, seen = [node_id], set()
+    while pending:
+        current = pending.pop()
+        if current is None or current in seen or current not in nodes:
+            continue
+        seen.add(current)
+        if nodes[current].get("node_type") == "human":
+            return True
+        pending += get_child_node_ids(nodes[current])
+    return False
+
+
 def upstream_node_ids(nodes: List[Dict[str, Any]], node_id: str) -> List[str]:
     """The nodes upstream of a node, nearest first.
 

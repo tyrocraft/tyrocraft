@@ -385,7 +385,7 @@ Routes execution to one of multiple branches based on a string value. This is id
 - `switch_field`: JSONPath or dot-notation path to the field containing the switch value
 - `cases`: Object mapping case values (strings) to node IDs to execute
 - `default`: Optional node ID to execute when no case matches
-- `control`: Optional random checks after cases were changed so that they no longer go to a person ([categories](../../docs/guide/analytics.md#categories)), e.g. `{"cases": {"travel": "approve"}, "share": 0.2}`. A random `share` (0 to 1) of these cases goes to the human node named there instead of its own route, and the output has `control: true`. It never spares anyone a question, and a dry run ignores it.
+- `control`: Optional random checks after cases were changed so that they no longer go to a person ([categories](../../docs/guide/analytics.md#categories)), e.g. `{"cases": {"travel": "approve"}, "share": 0.2}`. A random `share` (0 to 1) of these cases goes to the human node named there instead of its own route, and the output has `control: true`. It is ignored if the case's own route has a human node, also inside a group for example, and in a dry run. If you remove `control` later and nothing else leads to the human node, remove that too: it would run every time.
 
 **Switch Field Patterns:**
 - Simple path: `workflow_input.method`

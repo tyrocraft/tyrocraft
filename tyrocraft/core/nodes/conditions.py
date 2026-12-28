@@ -1,16 +1,18 @@
 """Conditions and branches: what conditional, switch and loop nodes share."""
 
+import asyncio
 import re
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, cast
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 
 from ...dry_run import DryRunClient
 from ..agent_memory import in_control_group
+from ..dependency_graph import asks_person
 from ..schema_utils import get_value_by_path
-from ..status_logger import current_node_run_id
+from ..status_logger import current_node_run_id, current_path
 from ..workflow_exceptions import ConditionEvaluationError, NodeExecutionError
 from .base import NodeBase, NodeExecutionResult, _awaited, asked_as_check
 
@@ -191,16 +193,36 @@ class ConditionBase(NodeBase):
         else:
             raise ValueError(f"Unknown operator: {operator}")
 
-    def _is_drawn(self, share: float) -> bool:
-        """Whether this case is among the ``share`` that a ``control`` still sends to a person:
-        at random, but the same for the node's own retries. Never in a dry run."""
-        if isinstance(self._llm_client, DryRunClient):
-            return False
-        return in_control_group(current_node_run_id.get() or uuid.uuid4().hex, share)
+    async def _asked_before(self, people: Iterable[Any]) -> Set[str]:
+        """Which of these human nodes, the branches of the running node, asked in this run
+        before, in an earlier attempt of the nodes around it: a ``control`` that draws again
+        must not drop an answer."""
+        if self._escalations is None or isinstance(self._llm_client, DryRunClient):
+            return set()
+        path = current_path.get()
+        return {
+            person
+            for person in set(people)
+            if await asyncio.to_thread(
+                self._escalations.was_asked, self._run_id, "/".join((*path, person)), "human_task"
+            )
+        }
 
-    def _is_human(self, node_id: Optional[str]) -> bool:
-        nodes = self._definition.get("nodes", [])
-        return any(n["node_id"] == node_id and n.get("node_type") == "human" for n in nodes)
+    def _is_check(
+        self, person: Optional[str], branch: Optional[str], share: float, asked: Set[str]
+    ) -> bool:
+        """Whether a ``control`` sends this case to a person instead of its ``branch``: a
+        ``share`` of the cases at random, but the same for the node's own retries, and always
+        if the person was ``asked`` before. Never if the branch asks a person itself, and not
+        in a dry run."""
+        nodes = {n["node_id"]: n for n in self._definition.get("nodes", [])}
+        if isinstance(self._llm_client, DryRunClient) or asks_person(branch, nodes):
+            return False
+        if nodes.get(person or "", {}).get("node_type") != "human":
+            return False
+        return person in asked or in_control_group(
+            current_node_run_id.get() or uuid.uuid4().hex, share
+        )
 
     async def _choose_branch(
         self, node_id: str, node_type: str, decide: Callable[[], Dict[str, Any]]

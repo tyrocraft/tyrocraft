@@ -107,7 +107,7 @@ class TestSuggestion:
         assert found["id"] == "category:check:stop:travel"
         assert found["title"] == "Stop asking about “travel” at ask"
         assert "in 19 of 20 cases (decided by 3 people on" in found["detail"]
-        assert "check can send such cases to pay. Then nobody is asked" in found["detail"]
+        assert "check can send such cases to pay. Then nobody at ask is asked" in found["detail"]
         assert "but for 20%, picked at random" in found["detail"]
         evidence = found["evidence"]
         assert (evidence["category"], evidence["cases"], evidence["approved"]) == ("travel", 20, 19)
@@ -154,6 +154,14 @@ class TestSuggestion:
     ) -> None:
         desk.on("travel", 12, path=path)
         assert desk.found() == []
+
+    def test_a_default_that_the_switch_does_not_know(self, desk: Categories) -> None:
+        desk.on("travel", 12)
+        definition = _workflow()
+        definition["nodes"][1]["input_mapping"]["type"]["default"] = "travel"
+        assert desk.found(definition) == []
+        definition["nodes"][1]["input_mapping"]["type"]["default"] = "-"
+        assert len(desk.found(definition)) == 1
 
     def test_a_run_approves_a_category_once(self, desk: Categories) -> None:
         desk.on("travel", 12, run_id="run")
@@ -282,6 +290,16 @@ class TestChecks:
         assert back["nodes"][0]["switch_config"]["cases"]["travel"] == "ask"
         assert desk.found(back) == []  # not suggested again while these are known
 
+    def test_no_button_that_sets_the_old_route_free(self, desk: Categories) -> None:
+        """Without the case, it would be a step of its own, which every run runs."""
+        desk.on("travel", 2, "reject", control=True)
+        definition = _workflow({"travel": "book"}, control=CONTROL)
+        [found] = desk.found(definition)
+        assert found["action"] is None and "nothing else leads to book" in found["detail"]
+        for cases, default in (({"travel": "book", "train": "book"}, "pay"), ({}, "pay")):
+            [found] = desk.found(_workflow(cases, default, control=CONTROL))
+            assert found["action"]
+
     @pytest.mark.parametrize(
         "control, error",
         [
@@ -350,6 +368,61 @@ class TestEngine:
     def test_a_control_never_spares_a_person(self, runs: CategoryRuns) -> None:
         control = {"cases": {"travel": "ask"}, "share": 1}
         assert runs.on(_workflow(control=control), "travel") == [("travel", False)]
+
+    def test_nor_one_inside_a_group(self, runs: CategoryRuns) -> None:
+        definition = _workflow({"travel": "team"}, control={**CONTROL, "share": 1})
+        definition["nodes"] += [
+            _group("team", ["boss"]),
+            {**definition["nodes"][1], "node_id": "boss"},
+        ]
+        assert runs.on(definition, "travel") == [("travel", False)]
+
+    @pytest.mark.parametrize("kind", ["switch", "conditional"])
+    def test_a_retry_around_it_does_not_drop_an_answer(
+        self, runs: CategoryRuns, monkeypatch: Any, kind: str
+    ) -> None:
+        """First picked at random, then a member after it fails."""
+        draws = iter([True, False])
+        monkeypatch.setattr(
+            "tyrocraft.core.nodes.conditions.in_control_group", lambda *_: next(draws, False)
+        )
+        calls: List[int] = []
+
+        def flaky(_: Any, __: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("try again")
+            return {}
+
+        runs.engine.register_function("flaky", flaky)
+        definition = _workflow({"travel": "pay"}, control=CONTROL)
+        if kind == "conditional":
+            [switch] = [n for n in definition["nodes"] if n["node_id"] == "check"]
+            del switch["switch_config"]
+            switch["node_type"] = kind
+            switch["conditional_config"] = {
+                "condition": "workflow_input.type == 'gift'",
+                "if_true": "ask",
+                "if_false": "pay",
+                "control": {"condition": "workflow_input.type == 'travel'", "share": 0.2},
+            }
+        definition["nodes"] += [
+            {
+                "node_id": "flaky",
+                "node_type": "function",
+                "name": "Flaky",
+                "dependencies": [],
+                "input_mapping": {},
+                "function_config": {"function": "flaky"},
+                "error_handling": {"strategy": "fail"},
+            },
+            {
+                **_group("both", ["check", "flaky"]),
+                "group_execution": "sequential",
+                "error_handling": {"strategy": "retry", "max_retries": 1},
+            },
+        ]
+        assert runs.on(definition, "travel") == [("travel", True)] * 2 and len(calls) == 2
 
     def test_the_output_says_so(self, runs: CategoryRuns) -> None:
         changed = _workflow({"travel": "pay"}, control={**CONTROL, "share": 1})

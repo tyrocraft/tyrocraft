@@ -32,7 +32,7 @@ from .decision_limits import (
     takes_part,
     too_many_wrong,
 )
-from .dependency_graph import get_child_node_ids
+from .dependency_graph import asks_person, get_child_node_ids
 from .escalations import PATH
 from .nosql_engine import NoSQLEngine
 from .schema_utils import get_value_by_path
@@ -127,14 +127,23 @@ def _by_category(node: Record, person: Record, records: List[Record]) -> Dict[st
     loop) approves a category only once, but each decision against it counts."""
     found: Dict[str, _Decisions] = defaultdict(lambda: _Decisions([], []))
     shown = shown_as(person, plain_path(node["switch_config"]["switch_field"]))
+    name = str(shown).split(".")[0]
+    entry = (person.get("input_mapping") or {}).get(name) or {}
     asked = [node["node_id"], person["node_id"]]
     seen = set()
     for record in records:
         if shown is None or str(record.get(PATH)).split("/")[-2:] != asked:
             continue
-        value = get_value_by_path(record.get("context"), shown)
+        context = record.get("context")
+        value = get_value_by_path(context, shown)
         if not isinstance(value, (str, int, float)) or value == REDACTED:
             continue
+        if (
+            isinstance(entry, dict)
+            and "default" in entry
+            and get_value_by_path(context, name) == entry["default"]
+        ):
+            continue  # maybe the switch saw no value: it doesn't know this default
         category = str(value)  # as the engine compares it
         same = approved(record["resolution"], person)
         case = (category, record.get("run_id") if same else record["escalation_id"], same)
@@ -167,7 +176,7 @@ def _findings(
                 and checked.get(category) == person["node_id"]
                 and nodes.get(route, {}).get("node_type") != "human"
             ):
-                yield _ask_again(node, person, category, made.checks(), needed)
+                yield _ask_again(node, person, category, made.checks(), nodes, needed)
             continue
         if (
             wrong
@@ -197,21 +206,10 @@ def _allowed_values(value: Any) -> Iterator[str]:
             yield from _allowed_values(inner)
 
 
-def _asks(node_id: str, nodes: Dict[str, Record], seen: Set[str]) -> bool:
-    """Whether a node asks a person, or runs one that does."""
-    if node_id in seen or node_id not in nodes:
-        return False
-    seen.add(node_id)
-    node = nodes[node_id]
-    return node.get("node_type") == "human" or any(
-        _asks(child, nodes, seen) for child in get_child_node_ids(node)
-    )
-
-
 def _routes(config: Record, nodes: Dict[str, Record]) -> List[Optional[str]]:
-    """The switch's routes that ask nobody. None: no step, as for a value without a case."""
+    """The switch's routes without a human node. None: no step, as for a value without a case."""
     targets = dict.fromkeys([*config["cases"].values(), config.get("default") or None])
-    return [t for t in targets if (t in nodes and not _asks(t, nodes, set())) or t is None]
+    return [t for t in targets if (t in nodes and not asks_person(t, nodes)) or t is None]
 
 
 def _stop_asking(
@@ -249,7 +247,7 @@ def _stop_asking(
             action["changes"] = options[0]["changes"]
         else:
             action["options"] = options
-        detail += f". {node['node_id']} can send such cases{where}. Then nobody is asked about them"
+        detail += f". {node['node_id']} can send such cases{where}. Then nobody at {person['node_id']} is asked"
         detail += (
             f", but for {percent(share)}, picked at random, to check that it is right."
             if share
@@ -268,29 +266,47 @@ def _stop_asking(
 
 
 def _ask_again(
-    node: Record, person: Record, category: str, checks: _Decisions, needed: _Thresholds
+    node: Record,
+    person: Record,
+    category: str,
+    checks: _Decisions,
+    nodes: Dict[str, Record],
+    needed: _Thresholds,
 ) -> Record:
+    config = node["switch_config"]
+    route = config["cases"].get(category)
+    cases = {**config["cases"], category: person["node_id"]}
+    left = [*nodes.values(), {**node, "switch_config": {**config, "cases": cases}}]
+    kept = {child for n in left if n is not node for child in get_child_node_ids(n)}
     needs = (
         f"{MIN_WRONG_CHECKS} checks, and more than {percent(1 - needed.equal_share)} of them, "
         "not approved"
     )
     evidence = _evidence(person, checks, needs, category=category)
+    detail = (
+        f"{len(checks.exceptions)} of {counted(evidence)} with “{category}” that were picked "
+        f"at random to check the change were not simply approved at {person['node_id']}. "
+        "Without the check, nobody would have been asked."
+    )
+    action: Optional[Record] = {
+        "label": f"Ask about “{category}” again",
+        "changes": [_change(node, "cases", merge={category: person["node_id"]})],
+    }
+    if route in nodes and route not in kept:
+        action = None
+        detail += (
+            f" Change the case in {node['node_id']} yourself: nothing else leads to {route}, so "
+            f"without this case it would run every time. Remove {route} too if you don't need it."
+        )
     return {
         "kind": "category",
         "node_id": node["node_id"],
         "key": f"ask:{category}",
         "title": f"Ask about “{category}” at {person['node_id']} again",
-        "detail": (
-            f"{len(checks.exceptions)} of {counted(evidence)} with “{category}” that were picked "
-            f"at random to check the change were not simply approved at {person['node_id']}. "
-            "Without the check, nobody would have been asked."
-        ),
+        "detail": detail,
         "value": len(checks.exceptions) / len(checks.records),
         "evidence": evidence,
-        "action": {
-            "label": f"Ask about “{category}” again",
-            "changes": [_change(node, "cases", merge={category: person["node_id"]})],
-        },
+        "action": action,
     }
 
 
