@@ -164,11 +164,11 @@ models = engine.find("model_registry", {...})
 
 ## Format version
 
-A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `tyrocraft.core.nosql_engine`.
+A store says which format it has, in the collection `store_format`. A newer version of the framework opens older stores and upgrades them if needed; a store with a newer format than the installed version reads is refused, with both versions in the message, and so is an older one that can only be read, since it can't be upgraded: open a copy. Copy the store file before you try a newer version if you may want to go back. Your own `NoSQLEngine` can do the same with `check_format(store)` from `tyrocraft.core.nosql_engine`.
 
 ## Moving to another store
 
-`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source is left as it is. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
+`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the copy has the current [format](#format-version). The source is left as it is, except that `open_store` and the command line upgrade a store when they open it. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
 
 ```bash
 tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
