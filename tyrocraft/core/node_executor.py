@@ -230,7 +230,8 @@ class NodeExecutor(
         """Set the callback that chooses and runs the branch of a conditional or switch.
 
         It gets a ``decide`` function returning the decision (``{"branch": node ID
-        or None, ...}``) and returns the decision and the branch's result (None
+        or None, ...}``), or an awaitable of it if the engine asks for extra checks,
+        and returns the decision and the branch's result (None
         without a branch). The engine's keeps the decision and the branch's result
         as checkpoints, so a resumed run doesn't decide a finished choice again
         (#306). Without one, ``decide`` is called and the branch runs through the
