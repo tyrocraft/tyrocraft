@@ -501,7 +501,7 @@ def test_a_condition_that_fails_lets_the_running_iterations_finish(
     assert sorted(client.asked) == ["a0", "a1", "b0", "b1"]
 
 
-def test_a_retried_loop_starts_over(tmp_path: Path, store: TinyDBEngine) -> None:
+def test_a_retried_loop_goes_on(tmp_path: Path, store: TinyDBEngine) -> None:
     client = ItemClient(fail=["b1"])
     workflow = _two_step()
     workflow["nodes"][0]["error_handling"] = {"strategy": "retry", "max_retries": 1}
@@ -518,16 +518,7 @@ def test_a_retried_loop_starts_over(tmp_path: Path, store: TinyDBEngine) -> None
     result = _run(tmp_path, store, client, workflow, items=3)
 
     assert result.success, result.error
-    assert sorted(client.asked) == [
-        "a0",
-        "a0",
-        "a1",
-        "a1",
-        "a2",
-        "a2",
-        *"b0 b0 b1 b1 b2 b2".split(),
-        "z",
-    ]
+    assert sorted(client.asked) == "a0 a1 a2 b0 b1 b1 b2 z".split()
     assert [r["b"]["item"] for r in result.node_results["l"].output["results"]] == [0, 1, 2]
 
 

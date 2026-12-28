@@ -34,12 +34,8 @@ runs: ``{"run_id", "choice_path" (the container's path), "choice" (the decision,
 instead of evaluating its condition again; the branch itself is checkpointed
 under the container's path plus its node ID (e.g. ``"route/escalate"``).
 
-A container that failed and is retried runs its children again under the same
-paths. What its failed attempt had saved is set aside first, in one document per
-container, ``{"run_id", "attempt_of" (its path), "documents", "tokens_used"}``: the
-attempt that got furthest. A parallel group runs only its unfinished members again: the
-others' checkpoints stay, and each unfinished one's are set aside under its own path. A run executed again goes on with the current attempt;
-a run that resumes it takes whichever got further.
+If a container is retried, what finished in it stays, in the run's memory and here. Only an
+``until_success`` loop that failed starts over: :meth:`CheckpointStore.forget`.
 
 A run that resumes another one has ``{"run_id", "resumed_from", "fresh",
 "repeated"}`` (see :meth:`CheckpointStore.resume`); :mod:`~tyrocraft.core.resume` decides what a
@@ -69,9 +65,9 @@ def path_key(path: Tuple[str, ...]) -> str:
 
 
 def belongs_to(doc: Dict[str, Any], path: str) -> bool:
-    """Whether a document belongs to an attempt of the container at ``path``: a
-    checkpoint, decision or set-aside attempt below it, or its own decision."""
-    key = doc.get("path") or doc.get("choice_path") or doc.get("attempt_of") or ""
+    """Whether a document belongs to the container at ``path``: a checkpoint or decision
+    below it, or its own decision."""
+    key = doc.get("path") or doc.get("choice_path") or ""
     return key.startswith(f"{path}/") or doc.get("choice_path") == path
 
 
@@ -80,25 +76,15 @@ def is_restorable(doc: Dict[str, Any]) -> bool:
     or the run went on without it (it may fail gracefully)."""
     if "node_id" not in doc:
         return False
-    metadata = doc["result"].get("metadata") or {}
+    return goes_on(doc["result"]["success"], doc["result"].get("metadata") or {})
+
+
+def goes_on(success: bool, metadata: Dict[str, Any]) -> bool:
+    """Whether a run goes on after a node with this result."""
     return bool(
-        doc["result"]["success"]
+        success
         or (metadata.get("can_fail_gracefully") and not metadata.get("token_budget_exhausted"))
     )
-
-
-def furthest(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The documents with each retried container's attempt that got furthest (most
-    nodes to restore; the current one if equal), without the set-aside ones."""
-    aside = [doc for doc in docs if "attempt_of" in doc]
-    if not aside:
-        return docs
-    outer = min(aside, key=lambda doc: str(doc["attempt_of"]).count("/"))
-    current = [doc for doc in docs if belongs_to(doc, outer["attempt_of"])]
-    docs = [doc for doc in docs if doc is not outer]
-    if sum(map(is_restorable, outer["documents"])) > sum(map(is_restorable, current)):
-        docs = [doc for doc in docs if doc not in current] + outer["documents"]
-    return furthest(docs)
 
 
 class CheckpointStore:
@@ -182,41 +168,23 @@ class CheckpointStore:
             if not self.store.update(self.collection, {"run_id": run_id, "started": True}, update):
                 self.clear(run_id)  # it never started: nothing to resume
 
-    def new_attempt(self, run_id: str, path: str) -> None:
-        """Before the failed container at ``path`` is retried: set aside what its
-        attempt saved, unless an earlier attempt got further."""
+    def forget(self, run_id: str, path: str) -> None:
+        """Delete the checkpoints below the container at ``path``, which starts over. The
+        tokens spent until then still count."""
         with self.store.transaction():
-            docs = [
-                doc
-                for doc in self.store.find(self.collection, {"run_id": run_id})
-                if belongs_to(doc, path)
-            ]
-            if not docs:
-                return
-            key = {"run_id": run_id, "attempt_of": path}
-            kept = self.store.find_one(self.collection, key)
-            tokens = [doc.get("tokens_used") or 0 for doc in [*docs, *([kept] if kept else [])]]
-            for doc in docs:
-                name = next(k for k in ("path", "choice_path", "attempt_of") if k in doc)
-                self.store.delete(self.collection, {"run_id": run_id, name: doc[name]})
-            best = furthest(docs)
-            if kept and sum(map(is_restorable, kept["documents"])) >= sum(map(is_restorable, best)):
-                best = kept["documents"]
-            self.store.delete(self.collection, key)
-            self.store.insert(
-                self.collection,
-                {
-                    **key,
-                    "documents": best,
-                    "tokens_used": max(tokens),
-                    "saved_at": datetime.now(UTC).isoformat(),
-                },
+            tokens = self.tokens_used(run_id)
+            for doc in self.store.find(self.collection, {"run_id": run_id}):
+                if belongs_to(doc, path):
+                    name = "path" if "path" in doc else "choice_path"
+                    self.store.delete(self.collection, {"run_id": run_id, name: doc[name]})
+            self.store.update(
+                self.collection, {"run_id": run_id, "started": True}, {"tokens_used": tokens}
             )
 
     def restorable(self, run_id: str) -> int:
         """How many nodes a run that resumes this one restores."""
         docs = self.store.find(self.collection, {"run_id": run_id})
-        return sum(map(is_restorable, furthest(docs)))
+        return sum(map(is_restorable, docs))
 
     def documents(self, run_id: str) -> List[Dict[str, Any]]:
         """The run's checkpoint documents."""
@@ -239,7 +207,7 @@ class CheckpointStore:
         have finished (a plan of :mod:`~tyrocraft.core.resume`)."""
         saved_at = datetime.now(UTC).isoformat()
         with self.store.transaction():
-            for doc in furthest(self.documents(run_id)) if docs is None else docs:
+            for doc in self.documents(run_id) if docs is None else docs:
                 if is_restorable(doc) or "choice_path" in doc or "available" in doc:
                     copy = {k: v for k, v in doc.items() if not k.startswith("_")}
                     copy.update(run_id=new_run_id, saved_at=saved_at)

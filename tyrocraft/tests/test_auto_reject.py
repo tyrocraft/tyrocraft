@@ -211,7 +211,7 @@ class TestEngine:
         self, people: People, monkeypatch: Any
     ) -> None:
         """First picked at random and approved, then a member after it fails."""
-        draws = iter([True, False])
+        draws = iter([True, False])  # a second one would drop the answer
         monkeypatch.setattr(
             "tyrocraft.core.nodes.human.in_control_group", lambda *_: next(draws, False)
         )
@@ -246,7 +246,7 @@ class TestEngine:
             },
         ]
         assert people.run(definition).success and len(calls) == 2
-        assert [e.checked_field for e in reversed(people.asked)] == ["request.receipt", None]
+        assert [e.checked_field for e in reversed(people.asked)] == ["request.receipt"]
 
     def test_not_in_a_dry_run(self) -> None:
         result = WorkflowEngine(llm_client=DryRunClient()).execute(_rejecting(), {"receipt": ""})

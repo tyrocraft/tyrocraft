@@ -34,7 +34,7 @@ from .functions import FunctionError
 from .llm_client import request_scope
 from .mcp_tools import MCPToolManager
 from .node_executor import NodeExecutionResult, NodeExecutor, call_hook, timeout_to_seconds
-from .nodes.base import _STOP_ERRORS, Decide, _finished_members, asked_as_check
+from .nodes.base import _STOP_ERRORS, Decide, asked_as_check
 from .run_checkpoints import RunCheckpoints
 from .schema_resolver import SchemaResolver
 from .status_logger import (
@@ -516,7 +516,7 @@ class Run:
         self._executor.set_branch_runner(self._run_branch)
         self._executor.set_workflow_runner(self._run_workflow)
         self._executor.set_upstream_resolver(self._upstream_nodes)
-        self._executor.set_retry_callback(self._checkpoints.set_attempt_aside)
+        self._executor.set_forget_callback(self._checkpoints.forget)
         # The run's LLM requests and tool calls wait in the executor's scope
         self._scope_token = request_scope.set(self._executor.requests)
 
@@ -733,8 +733,9 @@ class Run:
         return await self._checkpointed(node_id, self._execute_top_level_node_async)
 
     async def _run_child_node(self, node_id: str) -> NodeExecutionResult:
-        """Run a member of a group or loop body, or restore it from its checkpoint
-        (keyed by its path: a container's children are checkpointed too, #294)."""
+        """Run a member of a group or loop body, or restore it (keyed by its path: a
+        container's children are checkpointed too, #294). If a node around it is retried,
+        a member that finished keeps its result."""
         return await self._checkpointed(node_id, self._execute_member)
 
     async def _run_branch(
@@ -757,8 +758,9 @@ class Run:
     async def _checkpointed(
         self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]
     ) -> NodeExecutionResult:
-        """Restore the node at the current path plus ``node_id`` from its checkpoint,
-        or execute it (nested nodes see that path) and checkpoint its result."""
+        """Restore the node at the current path plus ``node_id`` if it finished before the
+        run was executed again, or a node around it retried; else execute it (nested nodes
+        see that path) and keep its result."""
         path = (*current_path.get(), node_id)
         key = path_key(path)
         restored = self._checkpoints.take(key)
@@ -793,16 +795,17 @@ class Run:
             ChildRunError: The child run failed (or couldn't start)
         """
         file = str(config.get("workflow"))
+        checkpoints = self._checkpoints.for_children()
         definition = await asyncio.to_thread(self._engine._load_workflow, config, True)
         path = path_key(current_path.get()) or node_id
-        run_id = await asyncio.to_thread(self._child_run_id, path)
-        await report_status_async(
-            self._checkpoints.resume_child,
+        run_id, earlier = await asyncio.to_thread(self._child_run_id, path)
+        await self._checkpoints.resume_child(
             functools.partial(self._engine.resumption, status=self._engine._status_logger),
             run_id,
             path,
             definition,
             workflow_input,
+            earlier,
         )
         status = self._engine._status_logger
         node_run_id = current_node_run_id.get()
@@ -811,6 +814,7 @@ class Run:
         ancestors = (self._run_id, *self._ancestors)
         # A copy: what a subclass's execute_async sets on it is for this child run only
         engine = copy.copy(self._engine)
+        engine._checkpoints = checkpoints
         engine._caller = (ancestors, node_id)
         run = engine.execute_async(
             definition, workflow_input, run_id=run_id, available=self._schema_resolver.available
@@ -835,17 +839,21 @@ class Run:
             )
         return result.output, run_id
 
-    def _child_run_id(self, path: str) -> str:
+    def _child_run_id(self, path: str) -> Tuple[str, Optional[str]]:
         """The run ID for the workflow node at ``path``: derived from this run's, so a
         resumed run resumes its child run; the next one if that run already finished
-        (e.g. the node is retried)."""
+        (e.g. the node is retried), with the finished one's."""
+        checkpoints = self._checkpoints.for_children()
+        run_id, earlier = "", None
         for attempt in itertools.count(1):
-            run_id = child_run_id(self._run_id, path, attempt)
+            earlier, run_id = run_id or None, child_run_id(self._run_id, path, attempt)
+            if (checkpoints.start(run_id) or {}).get("finished"):
+                continue
             status = self._engine._status_logger
             record = status.get_run(run_id, include_nodes=False) if status is not None else None
             if record is None or record.status in (QUEUED, RUNNING, SUSPENDED):
                 break
-        return run_id
+        return run_id, earlier
 
     async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
         """Run _execute_top_level_node (in this task).
@@ -1035,17 +1043,12 @@ class Run:
         self, node_ids: List[str]
     ) -> List[Union[NodeExecutionResult, BaseException]]:
         """Run the members of a nested parallel group as tasks, at most
-        ``max_parallel`` at a time; return each one's result or error, in order. When
-        the group is retried, those that finished keep their result."""
+        ``max_parallel`` at a time; return each one's result or error, in order."""
         limit = asyncio.Semaphore(self._node_limit)
-        members = _finished_members.get()
-        finished = {} if members is None else members
 
         async def run(node_id: str) -> NodeExecutionResult:
             async with limit:
-                if node_id not in finished:
-                    finished[node_id] = await self._run_child_node(node_id)
-                return finished[node_id]
+                return await self._run_child_node(node_id)
 
         return await asyncio.gather(*(run(node_id) for node_id in node_ids), return_exceptions=True)
 

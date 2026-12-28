@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .assets import AssetCatalog, used_assets
-from .checkpoints import CheckpointStore, belongs_to, furthest, is_restorable
+from .checkpoints import CheckpointStore, belongs_to, is_restorable
 from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
 from .status_logger import WorkflowStatusLogger
 from .subworkflows import child_run_id
@@ -167,19 +167,25 @@ class Resumption:
             resumes = self.checkpoints.resumes(resumes["resumed_from"])
         return None
 
+    def ran_same(self, run_id: str, definition: Definition, workflow_input: Any = None) -> bool:
+        """Whether an ended run's checkpoints are of the same workflow, and with the same
+        input, if given."""
+        start = self.checkpoints.start(run_id) or {}
+        return (start.get("definition") or {}).get("workflow_id") == definition.get(
+            "workflow_id"
+        ) and (workflow_input is None or _same(start.get("workflow_input"), workflow_input))
+
     def _furthest_child(
         self, run_id: str, path: str, definition: Definition, workflow_input: Any = None
     ) -> Optional[str]:
         children, attempt = [], 1
         while True:
             child = child_run_id(run_id, path, attempt)
-            start = self.checkpoints.start(child) or {}
-            ran = start.get("definition") or {}
-            if ran.get("workflow_id") == definition.get("workflow_id") and (
-                workflow_input is None or _same(start.get("workflow_input"), workflow_input)
-            ):
+            if self.ran_same(child, definition, workflow_input):
                 children.append(child)
-            if self.status is None or self.status.get_run(child, include_nodes=False) is None:
+            if not self.checkpoints.started(child) and (
+                self.status is None or self.status.get_run(child, include_nodes=False) is None
+            ):
                 break
             attempt += 1
         return max(children, key=self.checkpoints.restorable) if children else None
@@ -287,7 +293,7 @@ class _Walk:
         self.resumption, self.run_id, self.changes = resumption, run_id, changes
         self.edits = changes  # without the node chosen to run again
         self.nodes = {n["node_id"]: n for n in definition["nodes"]}
-        docs = furthest(resumption.checkpoints.documents(run_id))
+        docs = resumption.checkpoints.documents(run_id)
         self.docs = [
             d
             for d in docs

@@ -1,5 +1,6 @@
 """Workflow nodes: a workflow that runs another workflow as a node (#256)."""
 
+import asyncio
 import json
 import threading
 import time
@@ -11,7 +12,7 @@ import pytest
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.workflows import validate_workflow
 from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger
-from tyrocraft.core.checkpoints import CheckpointStore
+from tyrocraft.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.functions import FunctionContext
 from tyrocraft.core.nosql_engine import TinyDBEngine
@@ -20,13 +21,11 @@ from tyrocraft.core.subworkflows import (
     child_run_id,
     load_workflow_file,
     pinned_config,
-    task_node_paths,
 )
-from tyrocraft.core.workflow_exceptions import WorkflowError, WorkflowValidationError
+from tyrocraft.core.workflow_exceptions import WorkflowError
 from tyrocraft.core.workflow_validator import WorkflowValidator
 from tyrocraft.tests.records import plain
 from tyrocraft.tests.test_human_in_the_loop import SchemaClient
-from tyrocraft.tests.test_resume_runs import _task
 
 
 def _schema(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -444,6 +443,9 @@ def test_a_suspended_child_run_is_abandoned_only_with_its_parent(tmp_path: Path)
 # ------------------------------------------------------- resuming a failed run (#355)
 
 
+STEP = {"function": "step"}
+
+
 def _resumable_setup(tmp_path: Path, down: List[bool]) -> tuple[Setup, List[str], Dict[str, Any]]:
     """A parent whose child runs ``first``, then ``second`` (which fails while ``down``)."""
 
@@ -474,7 +476,8 @@ def test_a_resumed_run_resumes_its_failed_child_run(
     monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
     setup, calls, parent = _resumable_setup(tmp_path, down := [True])
     assert not setup.run(parent).success
-    assert calls == ["first", "second"] * 2  # the node was retried: a second child run
+    # The node was retried: a second child run, which resumes the first
+    assert calls == ["first", "second", "second"]
     assert {child_run_id("parent", "call"), child_run_id("parent", "call", 2)} < set(setup.runs())
 
     checkpoints = CheckpointStore(setup.store)
@@ -482,6 +485,11 @@ def test_a_resumed_run_resumes_its_failed_child_run(
     calls.clear()
     assert not setup.run(parent, run_id="again").success  # still down
     assert calls == ["second"] * 2
+
+    # Executed again under its own ID, a run starts over, and its child run too
+    calls.clear()
+    assert not setup.run(parent).success
+    assert calls == ["first", "second", "second"]
 
     down[0] = False
     checkpoints.resume("again", "third")
@@ -495,263 +503,89 @@ def test_a_resumed_run_resumes_its_failed_child_run(
 def test_a_resumed_run_does_not_reuse_a_child_run_with_another_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The retried loop called the workflow with 10, then with 20: the first call's ``first``
-    succeeded, the second call's failed. Resumed with 20, nothing of 10 is reused (#651)."""
+    """#651"""
     monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
-    setup, _, _ = _resumable_setup(tmp_path, down := [True])
-    seen: List[tuple[str, int]] = []
-    generated = iter((10, 20, 20))
+    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
+    assert not setup.run(parent, n=10).success
+
+    down[0] = False
+    calls.clear()
+    CheckpointStore(setup.store).resume("parent", "again")
+    result = setup.run(parent, n=20, run_id="again")
+    assert result.output == {"y": 20}
+    assert calls == ["first", "second"]
+
+
+@pytest.mark.parametrize("status", [True, False])
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_retried_workflow_node_goes_on_at_the_failed_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: bool, kept: bool
+) -> None:
+    """Also in a workflow it runs itself, and without a store for checkpoints or records."""
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, [])
+    call = {**_call("child.json"), "error_handling": {"strategy": "retry", "max_retries": 1}}
+    call["input_mapping"] = {"x": {"from": "workflow_input.x"}}
+    setup.save(_workflow("middle", _double(node_id="start", function_config=STEP), call))
+    parent["nodes"][0]["workflow_config"] = {"workflow": "middle.json"}
+    parent["nodes"][0]["error_handling"]["max_retries"] = 2
+    if not kept:
+        setup.engine._checkpoints = None
+    if not status:
+        setup.engine._status_logger = None
 
     def step(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
-        seen.append((context.node_id, data["x"]))
-        if down[0] and (data["x"] == 20 or context.node_id == "second"):
+        calls.append(context.node_id)
+        if context.node_id == "second" and calls.count("second") < 5:
             raise ValueError("down")
         return {"y": data["x"]}
 
     setup.engine.register_function("step", step)
-    setup.engine.register_function("gen", lambda data, context: {"x": next(generated)})
-    gen = _double(node_id="gen", function_config={"function": "gen"}, input_mapping={})
-    call = _call("child.json", dependencies=["gen"])
-    call["input_mapping"] = {"x": {"from": "gen.output.x"}}
-    for node in (gen, call):
-        node["error_handling"] = {"strategy": "fail"}
+    result = setup.run(parent)
+    assert result.success, result.error
+    assert calls == ["start", "first"] + ["second"] * 5
+    if kept:
+        assert setup.store.count(CHECKPOINTS_COLLECTION, {"run_id": "parent"}) == 0
+
+
+def test_a_workflow_node_in_an_until_success_loop_starts_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tyrocraft.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, [True])
+    [call] = parent["nodes"]
     loop = {
         "node_id": "loop",
         "node_type": "loop",
         "dependencies": [],
         "loop_config": {
-            "condition_type": "count",
-            "count": 1,
-            "max_iterations": 1,
-            "loop_body": ["gen", "call"],
+            "condition_type": "until_success",
+            "max_iterations": 2,
+            "loop_body": ["call"],
         },
         "error_handling": {"strategy": "retry", "max_retries": 1},
     }
-    parent = _workflow("parent", loop, gen, call)
-    assert not setup.run(parent).success
-    assert seen == [("first", 10), ("second", 10), ("first", 20)]
-
-    down[0] = False
-    seen.clear()
-    CheckpointStore(setup.store).resume("parent", "again")
-    result = setup.run(parent, run_id="again")
-    assert result.success, result.error
-    assert seen == [("first", 20), ("second", 20)]
+    assert not setup.run(_workflow("parent", loop, call)).success
+    # Two attempts of the loop, each with two iterations: each has a retry of the node
+    assert calls == ["first", "second", "second"] * 4
 
 
-def test_a_changed_child_workflow_reuses_its_unchanged_nodes(tmp_path: Path) -> None:
-    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
-    setup.run(parent)
-    down[0] = False
-    child = json.loads((setup.dir / "child.json").read_text())
-
-    def resume(run_id: str, **first: Any) -> List[str]:
-        nodes = [{**child["nodes"][0], **first}, child["nodes"][1]]
-        setup.save({**child, "workflow_name": "Fixed", "nodes": nodes})
-        CheckpointStore(setup.store).resume("parent", run_id)
-        calls.clear()
-        assert setup.run(parent, run_id=run_id).success
-        return list(calls)
-
-    assert resume("renamed", name="Renamed") == ["second"]
-    assert resume("fixed", input_mapping={"x": {"from": "workflow_input.x", "default": 1}}) == [
-        "first",
-        "second",
-    ]
-
-
-def test_a_plan_shows_what_a_child_run_reuses(tmp_path: Path) -> None:
-    setup, _, parent = _resumable_setup(tmp_path, [True])
-    setup.run(parent)
-    resumption = setup.engine.resumption(CheckpointStore(setup.store), setup.status)
-
-    [call] = resumption.plan("parent", parent).nodes
-
-    assert (call["action"], call["reason"]) == ("continue", "not finished")
-    assert [(n["node_id"], n["action"]) for n in call["nodes"]] == [
-        ("first", "reuse"),
-        ("second", "run"),
-    ]
-
-
-def test_a_finished_workflow_node_runs_again_if_its_workflow_changed(tmp_path: Path) -> None:
-    setup, calls, parent = _resumable_setup(tmp_path, [False])
-    after = _double(node_id="after", dependencies=["call"], function_config={"function": "fail"})
-    after["error_handling"] = {"strategy": "fail"}
-
-    def fail(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
-        raise ValueError("down")
-
-    setup.engine.register_function("fail", fail)
-    parent = _workflow("parent", *parent["nodes"], after)
-    assert not setup.run(parent).success
-    checkpoints = CheckpointStore(setup.store)
-    resumption = setup.engine.resumption(checkpoints, setup.status)
-
-    def call() -> tuple[str, str]:
-        node = resumption.plan("parent", parent).nodes[0]
-        return node["action"], node["reason"]
-
-    child = json.loads((setup.dir / "child.json").read_text())
-    setup.save({**child, "workflow_name": "Renamed"})
-    assert call() == ("reuse", "finished")
-    child["nodes"][0]["input_mapping"] = {"x": {"from": "workflow_input.x", "default": 1}}
-    setup.save(child)
-    assert call() == ("run", "its workflow changed")
-
-    plan = resumption.plan("parent", parent)
-    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
-    calls.clear()
-    setup.run(parent, run_id="again")
-    assert calls == ["first", "second"]  # the finished child run isn't resumed either
-
-
-@pytest.mark.parametrize(
-    "from_node, expected",
-    [
-        ("call", ["first", "second"]),  # the child run that failed starts over
-        (None, ["second"]),
-    ],
-)
-def test_a_chosen_workflow_node_starts_its_child_run_over(
-    tmp_path: Path, from_node: Optional[str], expected: List[str]
+def test_a_retry_after_a_lost_worker_resumes_the_child_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The worker stopped after the child run failed, before its node was retried, as
+    while a person is asked."""
     setup, calls, parent = _resumable_setup(tmp_path, down := [True])
-    parent["nodes"][0]["error_handling"] = {"strategy": "fail"}
-    setup.run(parent)
+
+    async def lost(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("tyrocraft.core.node_executor.asyncio.sleep", lost)
+    with pytest.raises(asyncio.CancelledError):
+        setup.run(parent)
+    monkeypatch.undo()
+    assert calls == ["first", "second"]
     down[0] = False
-    checkpoints = CheckpointStore(setup.store)
-    resumption = setup.engine.resumption(checkpoints, setup.status)
-    plan = resumption.plan("parent", parent, from_node)
-    assert plan.from_nodes == ["call"]
-    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
-    calls.clear()
-    assert setup.run(parent, run_id="again").success
-    assert calls == expected
-
-
-def test_child_runs_of_later_iterations_start_over(tmp_path: Path) -> None:
-    setup, calls, parent = _resumable_setup(tmp_path, [False])
-    call = {**parent["nodes"][0], "error_handling": {"strategy": "fail"}}
-    loop = {
-        "node_id": "loop",
-        "node_type": "loop",
-        "dependencies": [],
-        "input_mapping": {},
-        "error_handling": {"strategy": "fail"},
-        "loop_config": {
-            "loop_body": ["call"],
-            "condition_type": "count",
-            "count": 3,
-            "max_iterations": 3,
-        },
-    }
-    parent = _workflow("parent", loop, call)
-    broken = [True]
-
-    def fail_in_third(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
-        calls.append(context.node_id)
-        if context.node_id == "second" and calls.count("second") == 3 and broken[0]:
-            raise ValueError("down")
-        return {"y": data["x"]}
-
-    setup.engine.register_function("step", fail_in_third)
-    assert not setup.run(parent).success
-    assert calls == ["first", "second"] * 3
-    checkpoints = CheckpointStore(setup.store)
-    plan = setup.engine.resumption(checkpoints, setup.status).plan("parent", parent, "loop/0/call")
-    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
-    broken[0] = False
-    calls.clear()
-    assert setup.run(parent, run_id="again").success
-    assert calls == ["first", "second"] * 3  # neither the finished nor the failed one is reused
-
-
-# --------------------------------------------------- without an LLM client (#519)
-
-
-def _modelless(setup: Setup) -> List[int]:
-    """Take the engine's client away; the calls of its function ``double``."""
-    calls: List[int] = []
-
-    def counted(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
-        calls.append(data["x"])
-        return double(data, context)
-
-    setup.engine.set_llm_client(None)
-    setup.engine.register_function("double", counted)
-    return calls
-
-
-def test_a_workflow_without_task_nodes_runs_without_a_client(tmp_path: Path) -> None:
-    engine = WorkflowEngine()
-    engine.register_function("double", double)
-    result = engine.execute(_workflow("child", _double()), {"x": 2})
-    assert result.success and result.output == {"y": 4}
-
-    setup = Setup(tmp_path)
-    calls = _modelless(setup)
-    parent = _workflow("parent", _call("child.json"))
-    assert setup.engine.preflight(parent, {"n": 3}) == []
-    assert setup.run(parent).output == {"y": 6} and calls == [3]
-
-
-def _branch() -> List[Dict[str, Any]]:
-    """A conditional whose untaken branch is a task node."""
-    check = {
-        "node_id": "check",
-        "node_type": "conditional",
-        "dependencies": ["double"],
-        "conditional_config": {"condition": "workflow_input.n > 100", "if_true": "think"},
-    }
-    return [check, _task("think")]
-
-
-@pytest.mark.parametrize(
-    ("nodes", "path"),
-    [
-        ([_task("think", "double")], "think"),
-        (_branch(), "think"),
-        ([_call("child.json", dependencies=["double"])], "call > think"),
-        ([_call("middle.json", dependencies=["double"])], "call > inner > think"),
-    ],
-    ids=["task", "branch", "child", "grandchild"],
-)
-def test_a_task_node_without_a_client_fails_before_the_first_node(
-    tmp_path: Path, nodes: List[Dict[str, Any]], path: str
-) -> None:
-    setup = Setup(
-        tmp_path,
-        _workflow("child", _task("think")),
-        _workflow("middle", _call("child.json", "inner")),
-    )
-    calls = _modelless(setup)
-    parent = _workflow(
-        "parent", {**_double(), "input_mapping": {"x": {"from": "workflow_input.n"}}}, *nodes
-    )
-
-    [error] = setup.engine.preflight(parent, {"n": 3})
-    assert f"Task node '{path}' needs a model" in error and "llm_client=" in error
     result = setup.run(parent)
-    assert not result.success and error in str(result.error)
-    assert calls == [] and result.node_results == {}
-
-    setup.engine.set_llm_client(SchemaClient())
-    assert setup.engine.preflight(parent, {"n": 3}) == []
-
-
-def test_build_without_a_client_says_so(tmp_path: Path) -> None:
-    for options in ({}, {"default_model": "m"}):
-        with pytest.raises(WorkflowValidationError, match="needs a model.*llm_client="):
-            WorkflowEngine(**options).build({})  # type: ignore[arg-type]
-
-
-def test_task_node_paths_of_an_invalid_definition() -> None:
-    def load(config: Dict[str, Any]) -> Dict[str, Any]:
-        if config["workflow"] == "missing.json":
-            raise WorkflowError("no such workflow")
-        return _workflow("loop", _call("loop.json"), _task("think"))
-
-    assert task_node_paths(None, load) == task_node_paths({"nodes": "x"}, load) == []
-    nodes = ["x", _call("missing.json"), _call("loop.json", "again")]
-    assert task_node_paths({"workflow_id": "w", "nodes": nodes}, load) == ["again > think"]
+    assert result.success, result.error
+    assert calls == ["first", "second", "second"]

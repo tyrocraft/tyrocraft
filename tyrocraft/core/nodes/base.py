@@ -89,12 +89,6 @@ _node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar
     "node_deadline", default=None
 )
 
-# The members of the running node (a parallel group) that finished, by ID: a retry of the
-# node keeps their results and runs only the others again
-_finished_members: ContextVar[Optional[Dict[str, "NodeExecutionResult"]]] = ContextVar(
-    "finished_members", default=None
-)
-
 # Whether the running human node is only asked at random, to check a limit
 _is_check: ContextVar[bool] = ContextVar("is_check", default=False)
 
@@ -290,7 +284,6 @@ class NodeBase:
             extra_checks: Random checks of the cases that a limit asks nobody about
         """
         self._extra_checks = extra_checks
-        self._extra_asked: Set[str] = set()  # the cases that they sent to a person
         self._unattended_tools = frozenset(unattended_tools)
         self._definition = definition or {}
         self._resumed_runs = resumed_runs
@@ -356,7 +349,9 @@ class NodeBase:
         self._branch_runner: Optional[BranchRunner] = None
         self._workflow_runner: Optional[WorkflowRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
-        self._retry_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
+        self._forget_callback: Optional[Callable[[], Awaitable[None]]] = None
+        # The iterations of until_condition loops whose condition was checked, by path
+        self._entered: Set[Tuple[str, ...]] = set()
 
     def _current_deadline(self) -> Optional[float]:
         """The earliest of the workflow deadline and the enclosing node attempt's."""

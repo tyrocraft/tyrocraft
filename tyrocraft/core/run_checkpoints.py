@@ -1,14 +1,15 @@
-"""RunCheckpoints: what one run restores from its checkpoints and saves to them."""
+"""RunCheckpoints: what finished in one run, for a retry in it, and its checkpoints."""
 
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from .checkpoints import CheckpointStore, Restored, current_path, path_key
+from .checkpoints import CheckpointStore, Restored, current_path, goes_on, path_key
 from .data_router import DataRouter
-from .dependency_graph import DependencyGraph, get_child_node_ids
+from .dependency_graph import DependencyGraph
 from .escalations import EscalationStore
 from .node_executor import NodeExecutionResult, NodeExecutor
-from .nodes.base import Decide, _awaited, _finished_members
+from .nodes.base import Decide, _awaited
+from .nosql_engine import SQLiteEngine
 from .resume import Resumption
 from .status_logger import report_status_async
 
@@ -17,9 +18,11 @@ logger = logging.getLogger("tyrocraft.core.workflow_engine")
 
 
 class RunCheckpoints:
-    """The checkpoints of the run ``run_id`` (see :mod:`~tyrocraft.core.checkpoints`).
+    """What finished in the run ``run_id``, by path: a node that runs again because one
+    around it is retried keeps its result.
 
-    Without a ``store``, nothing is restored or saved.
+    With a ``store``, it is also saved there and restored if the run is executed again (see
+    :mod:`~tyrocraft.core.checkpoints`).
     """
 
     def __init__(
@@ -31,9 +34,13 @@ class RunCheckpoints:
         self._store = store
         self._run_id = run_id
         self._escalations = escalations
-        self._restored: Dict[str, Restored] = {}
+        self._finished: Dict[str, Restored] = {}
         # Kept branch decisions of conditionals/switches by path (#306)
         self._choices: Dict[str, Dict[str, Any]] = {}
+        # The last child run of each workflow node by path
+        self._children: Dict[str, str] = {}
+        self._memory: Optional[CheckpointStore] = None  # see for_children
+        self._resumes = False  # this run is executed again before it ended
 
     async def start_over(self) -> None:
         """Delete the checkpoints of a run that is executed again after it ended."""
@@ -48,18 +55,18 @@ class RunCheckpoints:
         store = self._store
         if store is None:
             return False
-        self._restored = await report_status_async(store.load, self._run_id) or {}
+        self._finished = await report_status_async(store.load, self._run_id) or {}
         self._choices = await report_status_async(store.choices, self._run_id) or {}
         tokens = await report_status_async(store.tokens_used, self._run_id)
         executor.count_tokens(tokens or 0)
-        resumes = bool(await report_status_async(store.started, self._run_id))
-        if resumes:
+        self._resumes = bool(await report_status_async(store.started, self._run_id))
+        if self._resumes:
             logger.info(
                 "Run %s resumes: %d finished node(s) restored from checkpoints",
                 self._run_id,
-                len(self._restored),
+                len(self._finished),
             )
-        return resumes
+        return self._resumes
 
     async def mark_started(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -85,17 +92,19 @@ class RunCheckpoints:
             await report_status_async(self._store.save_available, self._run_id, available)
 
     def take(self, path: str) -> Optional[Restored]:
-        """The restored result and outputs of the node at ``path``, once."""
-        return self._restored.pop(path, None)
+        """The result and outputs of the node at ``path`` if it finished."""
+        return self._finished.get(path)
 
     async def choose(self, path: str, decide: Decide) -> Dict[str, Any]:
-        """The decision of the conditional or switch at ``path``: the kept one, once, else
-        that of ``decide``, which is kept (#306)."""
-        decision = self._choices.pop(path, None)
+        """The decision of the conditional or switch at ``path``: the kept one, else that
+        of ``decide``, which is kept (#306)."""
+        decision = self._choices.get(path)
         if decision is None:
             decision = await _awaited(decide())
-            if decision["branch"] and self._store is not None:
-                await report_status_async(self._store.save_choice, self._run_id, path, decision)
+            if decision["branch"]:
+                self._choices[path] = decision
+                if self._store is not None:
+                    await report_status_async(self._store.save_choice, self._run_id, path, decision)
         return decision
 
     async def save(
@@ -106,10 +115,8 @@ class RunCheckpoints:
         router: DataRouter,
         tokens_used: int,
     ) -> None:
-        """Checkpoint a finished node under its path: its result and the outputs it
-        stored in the data router (its own and its child nodes')."""
-        if self._store is None:
-            return
+        """Keep a finished node under its path: its result and the outputs it stored in
+        the data router (its own and its child nodes')."""
         node_ids = {result.node_id} | graph.get_contained_node_ids(result.node_id)
         outputs = {
             node_id: output
@@ -118,27 +125,24 @@ class RunCheckpoints:
         }
         if result.success:
             outputs[result.node_id] = result.output
-        await report_status_async(
-            self._store.save, self._run_id, result, outputs, tokens_used, path
-        )
+        if goes_on(result.success, result.metadata):
+            self._finished[path] = (result, outputs)
+        if self._store is not None:
+            await report_status_async(
+                self._store.save, self._run_id, result, outputs, tokens_used, path
+            )
 
-    async def set_attempt_aside(self, node: Dict[str, Any]) -> None:
-        """Before a container is retried: it runs its children again, so what its failed
-        attempt checkpointed is no longer the run's state (a parallel group keeps the
-        members that finished, see ``Run._run_parallel_group``)."""
-        children = get_child_node_ids(node)
-        if self._store is None or not children:
-            return
+    async def forget(self) -> None:
+        """Forget what finished below the running node, an ``until_success`` loop that
+        failed: if it runs again, all its nodes do, and its child runs start over."""
         path = path_key(current_path.get())
-        paths = [path]
-        if node.get("node_type") == "group" and node.get("group_execution") == "parallel":
-            finished = _finished_members.get() or {}
-            paths = [f"{path}/{child}" for child in children if child not in finished]
-        for path in paths:
-            for restored in (self._restored, self._choices):
-                for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
-                    del restored[key]
-            await report_status_async(self._store.new_attempt, self._run_id, path)
+        for kept in (self._finished, self._choices, self._children):
+            for key in [key for key in kept if key.startswith(f"{path}/")]:
+                child = kept.pop(key)
+                if kept is self._children:
+                    await report_status_async(self.for_children().clear, child)
+        if self._store is not None:
+            await report_status_async(self._store.forget, self._run_id, path)
 
     async def finish(self, success: bool) -> None:
         """Delete the checkpoints of the finished run (kept for a run that resumes it
@@ -149,6 +153,17 @@ class RunCheckpoints:
             await report_status_async(finish, self._run_id)
             if self._escalations is not None:
                 await report_status_async(self._escalations.drop_resumable, self._run_id)
+        if self._memory is not None:
+            await report_status_async(self._memory.store.close)
+
+    def for_children(self) -> CheckpointStore:
+        """Where the child runs save their checkpoints, so that a retried workflow node
+        resumes its failed one: without a ``store``, in memory while this run goes on."""
+        if self._store is not None:
+            return self._store
+        if self._memory is None:
+            self._memory = CheckpointStore(SQLiteEngine(":memory:"))
+        return self._memory
 
     def resumed_runs(self) -> List[str]:
         """The runs this one resumes, the latest first."""
@@ -159,22 +174,44 @@ class RunCheckpoints:
             found.append(run_id)
         return found
 
-    def resume_child(
+    async def resume_child(
         self,
         resumption: Callable[[CheckpointStore], Resumption],
         run_id: str,
         path: str,
         definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
+        earlier: Optional[str] = None,
     ) -> None:
-        """If this run resumes another one, let the child run ``run_id`` of the workflow
-        node at ``path`` resume the one that got furthest there with the same input, as
-        ``resumption`` (:mod:`~tyrocraft.core.resume`) plans it."""
-        store = self._store
-        if store is None or store.started(run_id) or store.resumes(run_id):
+        """Let the child run ``run_id`` of the workflow node at ``path`` resume a failed one
+        with the same input, as ``resumption`` (:mod:`~tyrocraft.core.resume`) plans it:
+        ``earlier``, the node's last one if it is retried, else that which got furthest in the
+        run that this one resumes."""
+        if not (self._resumes or path in self._children):
+            earlier = None  # of an execution of this run that ended: it starts over
+        self._children[path] = run_id
+        await report_status_async(
+            self._resume_child, resumption, run_id, path, definition, workflow_input, earlier
+        )
+
+    def _resume_child(
+        self,
+        resumption: Callable[[CheckpointStore], Resumption],
+        run_id: str,
+        path: str,
+        definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        earlier: Optional[str],
+    ) -> None:
+        store = self.for_children()
+        if store.started(run_id) or store.resumes(run_id):
             return
         planner = resumption(store)
-        child = planner.child_to_resume(self._run_id, path, definition, workflow_input)
+        child = (
+            earlier
+            if earlier and planner.ran_same(earlier, definition, workflow_input)
+            else planner.child_to_resume(self._run_id, path, definition, workflow_input)
+        )
         if child is not None:
             plan = planner.plan(child, definition)
             store.resume(child, run_id, plan.docs, plan.fresh, plan.repeated[child])

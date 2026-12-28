@@ -673,38 +673,18 @@ def test_a_result_of_a_changed_fallback_node_is_not_reused(tmp_path: Path) -> No
     assert action(_changed(workflow, "z")) == "reuse"
 
 
-def test_a_worker_lost_in_a_containers_retry_resumes_that_attempt(store: TinyDBEngine) -> None:
+def test_a_loop_that_starts_over_forgets_its_checkpoints(store: TinyDBEngine) -> None:
     checkpoints = CheckpointStore(store)
-
-    def save(path: str, call: int, success: bool = True, tokens: int = 0) -> None:
-        node = path.split("/")[-1]
-        result = NodeExecutionResult(node, "task", output={"call": call}, success=success)
+    checkpoints.mark_started("r1", {}, {})
+    for path, tokens in {"before": 10, "l/0/a": 70, "l/1/k/b": 0, "l2/0/a": 0}.items():
+        result = NodeExecutionResult(path.split("/")[-1], "task")
         checkpoints.save("r1", result, {}, tokens, path)
-
-    def restored(run_id: str) -> Dict[str, int]:
-        return {path: r.output["call"] for path, (r, _) in checkpoints.load(run_id).items()}
-
-    save("before", 0)
-    save("l/0/a", 1)
-    save("l/1/a", 2, tokens=70)
-    checkpoints.save_choice("r1", "l/1/k", {"branch": "x"})
-    checkpoints.new_attempt("r1", "l")
-    save("l/0/a", 3)
-    assert restored("r1") == {"before": 0, "l/0/a": 3}
-    assert checkpoints.choices("r1") == {}
-    assert checkpoints.tokens_used("r1") == 70  # the first attempt's tokens still count
-
-    checkpoints.new_attempt("r1", "l")  # got less far than the first: that one is kept
-    save("l/0/a", 4)
-    checkpoints.resume("r1", "r2")
-    assert restored("r2") == {"before": 0, "l/0/a": 1, "l/1/a": 2}
-    assert checkpoints.choices("r2") == {"l/1/k": {"branch": "x"}}
-    assert checkpoints.tokens_used("r2") == 0
-
-    save("l/1/a", 5)
-    save("l/2/a", 6)  # the current attempt got further
-    checkpoints.resume("r1", "r3")
-    assert restored("r3") == {"before": 0, "l/0/a": 4, "l/1/a": 5, "l/2/a": 6}
+    for path in ("l/1/k", "l2/0/k"):
+        checkpoints.save_choice("r1", path, {"branch": "b"})
+    checkpoints.forget("r1", "l")
+    assert set(checkpoints.load("r1")) == {"before", "l2/0/a"}
+    assert set(checkpoints.choices("r1")) == {"l2/0/k"}
+    assert checkpoints.tokens_used("r1") == 70  # they still count
 
 
 def test_a_new_run_restores_a_failure_the_run_went_on_from(store: TinyDBEngine) -> None:

@@ -452,11 +452,11 @@ class TestExtraChecks:
         with self._runs(ExtraChecks(1)) as runs:
             assert runs.asked(raised, [50, 120, 160]) == [(50, True), (160, False)]
 
-    def test_a_retry_asks_again_whatever_the_number(self) -> None:
-        """The group around fails after the answer: its retry must not drop the answer."""
+    def test_a_retry_around_it_keeps_the_answer(self) -> None:
+        """The group around fails after the answer."""
         with self._runs(ExtraChecks(1, 1)) as runs:
             definition, calls = self._flaky(runs)
-            assert runs.asked(definition, [50]) == [(50, True)] * 2
+            assert runs.asked(definition, [50]) == [(50, True)]
             assert len(calls) == 2
 
     def test_not_in_a_dry_run(self) -> None:
@@ -511,20 +511,6 @@ class TestExtraChecks:
         definition["nodes"][0]["error_handling"] = {"strategy": "retry", "max_retries": 1}
         with self._runs(ExtraChecks(1, 1)) as runs:
             assert runs.asked(definition, [50]) == [(50, True)] and len(calls) == 2
-
-    def test_the_answer_of_a_retried_case_survives_a_failing_store(self) -> None:
-        with self._runs(ExtraChecks(1)) as runs:
-            definition, calls = self._flaky(runs)
-            was_asked, reads = runs.escalations.was_asked, []
-
-            def fail(*args: Any) -> bool:
-                reads.append(args)
-                if len(reads) > 1:
-                    raise OSError("locked")
-                return was_asked(*args)
-
-            runs.escalations.was_asked = fail  # type: ignore[method-assign]
-            assert runs.asked(definition, [50]) == [(50, True)] * 2
 
     def test_a_branch_runner_of_before_still_works(self) -> None:
         """It calls ``decide`` and takes the decision."""

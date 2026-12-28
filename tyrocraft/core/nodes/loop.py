@@ -46,19 +46,22 @@ class LoopNodes(ConditionBase):
             try:
                 with self._loop_errors(node_id, iteration, max_iterations):
                     # Check condition before executing (for count type, just iterate)
-                    if condition_type == "until_condition":
+                    # In a retry of the loop, an iteration that had started goes on: the
+                    # outputs are those of later ones until the finished ones are restored
+                    at = (*current_path.get(), str(iteration - 1))
+                    if condition_type == "until_condition" and at not in self._entered:
                         condition = loop_config.get("success_condition", "")
                         if self._evaluate_condition(condition, node_id):
                             break  # this iteration doesn't run
+                        self._entered.add(at)
                     # Execute loop body
                     results = await self._run_loop_body(node_id, loop_body, iteration - 1)
             except LoopExecutionError as e:
                 # until_success tries again, unless a person rejected
-                if (
-                    condition_type != "until_success"
-                    or iteration >= max_iterations
-                    or is_rejection(e)
-                ):
+                if condition_type != "until_success" or is_rejection(e):
+                    raise
+                if iteration >= max_iterations:
+                    await self._forget_results()
                     raise
                 iteration_results.append({})
                 continue
@@ -82,6 +85,14 @@ class LoopNodes(ConditionBase):
                 "actual_iterations": len(iteration_results),
             },
         )
+
+    async def _forget_results(self) -> None:
+        """Before the running ``until_success`` loop fails: each of its iterations runs all
+        its nodes, so if the loop is retried, or a node around it, it starts over."""
+        path = current_path.get()
+        self._entered = {at for at in self._entered if at[: len(path)] != path}
+        if self._forget_callback is not None:
+            await self._forget_callback()
 
     async def _execute_for_each(
         self, node_id: str, loop_config: Dict[str, Any], loop_body: List[str], max_iterations: int
