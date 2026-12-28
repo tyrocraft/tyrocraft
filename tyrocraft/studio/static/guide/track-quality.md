@@ -42,6 +42,7 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 - **Use in the ticked steps** gives new instructions to every step you tick, also in other workflows, and saves those workflows at once. The steps then share the instructions, under the name you choose. You see this when the Studio keeps your workflows in its store.
 - **Mark as applied** tells the Studio that you made such a change yourself. The recommendation only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
 - **Dismiss** hides one recommendation until the numbers behind it change clearly.
+- If too many of them turn out to be nothing, raise **Certainty** in the settings, under *Recommendations*. It then takes more runs to notice a real difference.
 - **Acknowledge** takes the workflow's recommendations off the open Inbox list, and they stay on this page.
 
 After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. For a speed recommendation it also compares the typical run time, with the number of runs: longer inputs take longer too. It also shows how often people agreed with the Studio's suggestions. If they declined nearly all of the latest ones of a kind, the Inbox no longer shows new ones, and this list says *Held back*. Choose **Show again** to give them another chance; after 30 days they get one by themselves.

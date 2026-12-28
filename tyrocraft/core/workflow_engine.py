@@ -342,6 +342,10 @@ class WorkflowEngine:
             # Suspended runs, heartbeats and cancel requests live on the run records
             status_logger = WorkflowStatusLogger(store=escalations.store)
         self._escalations = escalations
+        if isinstance(recommendations, Mapping) and "certainty" in recommendations:
+            from .recommendations import check_certainty  # only if switched on
+
+            check_certainty(recommendations["certainty"])  # later it would only be logged
         self._recommendations = recommendations
         self._extra_checks = ExtraChecks.of(recommendations)
         self._checkpoints = checkpoints

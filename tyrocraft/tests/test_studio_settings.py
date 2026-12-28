@@ -420,6 +420,8 @@ def test_analytics_settings_are_positive_integers() -> None:
         ("recommendation_reason_cases", 0),
         ("recommendation_reason_share", 101),  # percent
         ("recommendation_error_share", 101),  # percent
+        ("recommendation_certainty", 100),  # percent, but never fully certain
+        ("recommendation_certainty", 0),
     ]:
         with pytest.raises(SettingsError) as error:
             StudioSettings.from_dict({name: value})
@@ -442,7 +444,7 @@ def test_settings_of_recommendations_are_in_sync() -> None:
     for name in help_defaults:
         if name.startswith("recommendation_"):
             default = options[name.removeprefix("recommendation_")].default
-            percent = INT_SETTINGS[name] == 100
+            percent = INT_SETTINGS[name] in (99, 100)
             assert help_defaults[name] == f"{default * (100 if percent else 1):.0f}"
 
 

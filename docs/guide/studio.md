@@ -287,6 +287,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `analytics_last_runs` | [Analytics](analytics.md): the last N finished runs they cover | 50 | none |
 | `degradation_delta` | Trends and [recommendations](analytics.md#thresholds): how much a rate must differ, in percentage points: between the newest 10 runs and the rest for a trend, between two groups of executions for a recommendation | 10 | none |
 | `degradation_min_executions` | Trends and recommendations: how many executions each side of such a comparison needs | 10 | none |
+| `recommendation_certainty` | Recommendations that compare models, versions, prompts, tool definitions or token budgets: how certain, in percent (1 to 99), it must be that a difference isn't chance. Higher: fewer false alarms, but it takes more runs to notice a real difference | 95 | none |
 | `recommendation_error_share` | Recommendations from validation errors and failed tool calls: the percentage of a node's executions that must get the same error | 20 | none |
 | `recommendation_limit_cases` | Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs, or the recommendation to stop asking about a [category](analytics.md#categories) | 10 | none |
 | `recommendation_limit_share` | Recommendations from people's decisions: the percentage of these decisions that must be approvals | 90 | none |
