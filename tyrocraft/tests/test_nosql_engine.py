@@ -851,7 +851,7 @@ class TestSQLiteStore:
             engine.refresh()
             assert engine.count("c") == 1
 
-    @pytest.mark.parametrize("location", ["a\0b", "a\0b.json", "sqlite:new.db"])
+    @pytest.mark.parametrize("location", ["a\0b", "a\0b.json", "x" * 5000, "sqlite:new.db"])
     def test_a_location_that_cannot_be_meant(self, location):
         assert store_problem(location, creatable=True)
 

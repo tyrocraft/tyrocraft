@@ -35,7 +35,9 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -1267,16 +1269,20 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     it creates it (:func:`is_sqlite_store`).
     """
     path = Path(store_file(location))
-    if "\0" in location:
-        return "not a path that can be used"
+    if str(path) == ":memory:":
+        return None
     try:
-        if str(path) == ":memory:" or path.is_file():
-            return None
-        if creatable and path.exists():
-            return f"not a file: {path}"
-        path.parent.is_dir()
+        # Not is_file(): some versions of Python hide that a path can't be used
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        pass
     except (OSError, ValueError):  # a name too long, a null byte
         return "not a path that can be used"
+    else:
+        if stat.S_ISREG(mode):
+            return None
+        if creatable:
+            return f"not a file: {path}"
     if creatable and path.name.startswith("sqlite:"):
         return f"write {SQLITE_SCHEME}path, with three slashes"
     if creatable:
