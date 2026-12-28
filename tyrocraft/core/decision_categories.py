@@ -305,19 +305,24 @@ def _name_them(
     unlisted = sorted(unlisted, key=lambda made: -len(made.records))
     evidence["categories"] = count
     evidence["examples"] = links([made.records[0] for made in unlisted[:_MAX_EXAMPLES]])
-    which = "a category" if count == 1 else f"{count} categories"
-    one = "its name" if count == 1 else "their names"
+    if count == 1:
+        which = "a category"
+        why = (
+            "Only the data has this category, so it may be a name: open its request to see it. To "
+            "stop asking about it, add it to the cases of"
+        )
+    else:
+        which = f"{count} categories"
+        why = (
+            "Only the data has these categories, so they may be names: open their requests to see "
+            "them. To stop asking about one, add it to the cases of"
+        )
     return {
         "kind": "category",
         "node_id": node["node_id"],
         "key": f"unlisted:{person['node_id']}",
         "title": f"People nearly always approve {which} that the workflow doesn't list",
-        "detail": (
-            f"{_approvals(person, evidence)} with {which} for which {node['node_id']} has no "
-            f"case. The workflow doesn't have {one}, and as {one} may be private, this doesn't "
-            "say more: see the requests. To stop asking about a category, add it to the cases of "
-            f"{node['node_id']}."
-        ),
+        "detail": f"{_approvals(person, evidence)} with {which}. {why} {node['node_id']}.",
         "value": float(count),
         "evidence": evidence,
         "action": None,
