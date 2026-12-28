@@ -1311,7 +1311,12 @@ def open_store(
 @contextmanager
 def _one_at_a_time(location: Union[str, Path]) -> Iterator[None]:
     """Processes that open the same TinyDB file wait for each other: one that upgrades it
-    rewrites it, and another one mustn't read half of it. SQLite has its own locks."""
+    rewrites it, and another one mustn't read half of it. SQLite has its own locks.
+
+    Raises:
+        StoreFormatError: Another process has had the lock for too long, and the store still
+            needs an upgrade
+    """
     path = Path(store_file(location))
     # Windows isn't supported; without a lock there
     if sys.platform == "win32" or not path.is_file() or is_sqlite_store(location):
@@ -1320,6 +1325,33 @@ def _one_at_a_time(location: Union[str, Path]) -> Iterator[None]:
     import fcntl
 
     with path.open("rb") as file:
-        with contextlib.suppress(OSError):  # a file system without locks: as before
-            fcntl.flock(file, fcntl.LOCK_EX)
-        yield  # closing the file unlocks it
+        deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:  # perhaps not by an upgrade, but by flock(1) around a command
+                if _has_this_format(path):
+                    break
+                if time.monotonic() >= deadline:
+                    raise StoreFormatError(
+                        f"{path} has to be upgraded to format {STORE_FORMAT}, but another "
+                        "process has it locked: end that one first"
+                    ) from None
+                time.sleep(0.05)
+            except OSError:  # a file system without locks: as before
+                break
+        try:
+            yield
+        finally:  # not only by closing the file: a child process may have it open, too
+            with contextlib.suppress(OSError):
+                fcntl.flock(file, fcntl.LOCK_UN)
+
+
+def _has_this_format(path: Path) -> bool:
+    """Whether a TinyDB file needs no upgrade; not while another process writes it."""
+    try:
+        [found] = json.loads(path.read_bytes())[FORMAT_COLLECTION].values()
+        return bool(found["format"] == STORE_FORMAT)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

@@ -18,6 +18,7 @@ from tyrocraft.application import lessons as uc
 from tyrocraft.application.assets import copy_store
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Invalid
+from tyrocraft.core import nosql_engine
 from tyrocraft.core.agent_memory import NodeMemory
 from tyrocraft.core.decisions import acceptance_rates, decisions, held_back
 from tyrocraft.core.nosql_engine import (
@@ -257,6 +258,22 @@ def test_several_processes_open_an_old_store_at_once(location: Path) -> None:
         process.join(60)
     assert [process.exitcode for process in processes] == [0] * 6
     assert [left.get(timeout=5) for _ in processes] == [True] * 6
+
+
+def test_a_lock_that_stays_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As with ``flock store.json tyrocraft ...``, which ends only after the command."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(nosql_engine, "_BUSY_TIMEOUT_SECONDS", 0.2)
+    path = Path(shutil.copy(FIXTURES / "learning_v1.json", tmp_path / "old.json"))
+    with path.open("rb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(StoreFormatError, match="another process has it locked"):
+            open_store(path)
+        fcntl.flock(other, fcntl.LOCK_UN)
+        open_store(path).close()
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with open_store(path) as store:  # nothing to upgrade: nothing to wait for
+            assert store.count("agent_memories") == 6
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
