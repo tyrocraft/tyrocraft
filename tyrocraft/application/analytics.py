@@ -173,7 +173,7 @@ def extra_checks(ctx: AppContext) -> ExtraCheckEstimate:
     now = datetime.now(UTC)
     since = (now - timedelta(days=ESTIMATE_DAYS)).isoformat()
     found: Dict[Tuple[str, str], Tuple[Optional[str], int]] = {}
-    with ctx.status() as logger:
+    with ctx.status(everything=True) as logger:
         recent = {"started_at": {"$gte": since}}
         runs = logger.store.find(logger.runs_collection, recent)
         dry = [run["run_id"] for run in runs if DRY_RUN_TAG in run.get("tags", ())]

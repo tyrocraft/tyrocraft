@@ -19,9 +19,10 @@ from tyrocraft.application import access, escalations, run_tokens, runs, visibil
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import Invalid  # noqa: E402
+from tyrocraft.application.models import StartRunRequest  # noqa: E402
 from tyrocraft.application.roles import acting_as  # noqa: E402
 from tyrocraft.core import NodeMemory  # noqa: E402
-from tyrocraft.core.events import STARTER  # noqa: E402
+from tyrocraft.core.events import STARTER, forget_starters, starter_of  # noqa: E402
 from tyrocraft.core.nosql_engine import NoSQLEngine, open_store  # noqa: E402
 from tyrocraft.dry_run import full_instance  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
@@ -136,7 +137,9 @@ def test_hidden_runs_are_like_runs_that_do_not_exist(ctx: AppContext, name: str)
     http = _http(ctx, name.partition("-")[0], **limits)
     others = _ask(http, _things(ctx, "alex"))
     missing = _ask(http, MISSING)
-    changing = re.compile(r'"(at|created_at|last_used_at|token_id|expires_at)": ?"[^"]*"|"seq":\d+')
+    changing = re.compile(
+        r'"(at|heartbeat_at|created_at|last_used_at|token_id|expires_at)": ?"[^"]*"|"seq":\d+'
+    )
     for route, (status, text) in others.items():
         assert SECRET not in text, route
         same = changing.sub("", missing[route][1])
@@ -309,6 +312,48 @@ def test_scheduled_runs_of_earlier_versions(ctx: AppContext) -> None:
     http = _http(ctx, "bo")
     assert http.get(f"/api/runs/{scheduled['run_id']}").status_code == 200
     assert http.get(f"/api/escalations/{scheduled['escalation_id']}").status_code == 200
+
+
+def test_a_scheduled_run_that_was_seen_before_it_is_marked(ctx: AppContext) -> None:
+    ids = _things(ctx, "schedule")
+    store = ctx.run_store()
+    for collection in ("workflow_runs", "workflow_escalations", "events"):
+        store.update(collection, {STARTER: "schedule"}, {STARTER: None})
+    for document in store.find("workflow_runs", {STARTER: None}):  # as it was stored before
+        store.delete("workflow_runs", {"run_id": document["run_id"]})
+        store.insert("workflow_runs", {k: v for k, v in document.items() if k != STARTER})
+    forget_starters()
+    assert starter_of(store, ids["run_id"]) is None
+    _set(ctx, "hidden")
+    assert _http(ctx, "bo").get(f"/api/runs/{ids['run_id']}").json()["nodes"]
+
+
+def test_a_run_that_somebody_else_resumes_stays_whose_it_was(ctx: AppContext) -> None:
+    _set(ctx, "hidden")
+    for name in ("bo", "schedule"):
+        old = ctx.ids[name]  # type: ignore[attr-defined]
+        with _as(ctx, "cleo"):
+            runs.cancel_run(ctx, old, "")
+            deadline = time.monotonic() + 30
+            while runs.get_run(ctx, old).status != "cancelled":
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            new = runs.resume_run(ctx, old).run_id
+        shown = _http(ctx, "bo").get(f"/api/runs/{new}")
+        assert shown.status_code == 200 and shown.json()["started_by"] == "cleo", name
+        assert _http(ctx, "alex").get(f"/api/runs/{new}").status_code == (
+            200 if name == "schedule" else 404
+        )
+        job = ctx.run_store().find_one("jobs", {"run_id": new})
+        assert job is not None and job["spec"]["starter"]["name"] == "cleo"  # their rights
+
+
+def test_a_key_from_before_there_were_users(ctx: AppContext) -> None:
+    body = {"file": "top.json", "input": {"why": "x"}, "dry_run": True, "idempotency_key": "old"}
+    asked = StartRunRequest.model_validate(body)
+    first = runs.start_requested(ctx, asked).run_id  # nobody is logged in
+    answer = _http(ctx, "bo").post("/api/runs", json=body).json()
+    assert answer["run_id"] == first and answer["repeated"]
 
 
 def test_the_filter_offers_what_an_engine_does() -> None:

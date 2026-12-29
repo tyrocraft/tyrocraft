@@ -41,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import CLAIM, SCHEDULE, record_event
+from ..core.events import CLAIM, SCHEDULE, record_event, starter_of
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -214,6 +214,19 @@ def _may_claim(ctx: "AppContext", starter: Record) -> Optional[str]:
     return person.name
 
 
+def _starter(
+    store: NoSQLEngine, started_by: Optional[Record], definition: Record, resumed: Optional[str]
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Whose run it is (the ID that :mod:`.visibility` goes by), and the name of who starts it. A
+    run that somebody else resumes stays whose it was: they want to see how it goes on."""
+    name = started_by["name"] if started_by else None
+    if resumed is not None and (whose := starter_of(store, resumed)) is not None:
+        return whose, name
+    if started_by is not None:
+        return started_by["user_id"], name
+    return (SCHEDULE, None) if SCHEDULED_TAG in definition.get("tags", []) else None
+
+
 def launch(
     ctx: "AppContext",
     run_id: str,
@@ -239,11 +252,7 @@ def launch(
             run_id,
             definition,
             resumes[0] if resumes else None,
-            (started_by["user_id"], started_by["name"])
-            if started_by
-            else (SCHEDULE, None)
-            if SCHEDULED_TAG in definition.get("tags", [])
-            else None,
+            _starter(store, started_by, definition, resumes[0] if resumes else None),
             started_by if _claims.get() else None,
         )
         if resumes is not None:
@@ -968,9 +977,13 @@ def once(
     if key is None:
         return start(uuid.uuid4().hex)
     store = ctx.run_store()
-    if (user_id := caller().user_id) is not None:
-        key = f"{user_id}:{key}"  # nobody learns of others' runs by a key they used
     asked = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+    if (user_id := caller().user_id) is not None:
+        # Nobody learns of others' runs by a key they used. One from before there were users is
+        # the same request again
+        before = store.find_one(KEYS_COLLECTION, {"key": key, "request": asked})
+        whose = starter_of(store, before["run_id"]) if before else user_id
+        key = key if whose is None else f"{user_id}:{key}"
     with store.transaction():
         store.refresh()
         known = store.find_one(KEYS_COLLECTION, {"key": key})

@@ -87,9 +87,10 @@ By default, everyone in a group sees its runs, and every runner can cancel them 
 |---|---|
 | `act` (default) | as the role allows |
 | `view` | they see them, but don't cancel or resume them, nor claim or answer their requests |
-| `hidden` | they don't see them, their requests, events or what quotes them (lessons, recommendations, errors). Totals still count everybody's |
+| `hidden` | they don't see them, their requests, events or what quotes them (lessons, recommendations, errors). Totals still count everybody's; the analysis of a single step, which quotes errors, only theirs |
 
 - **Creators and admins are exempt.** So a workflow in which somebody else should approve needs a creator or admin for that with `view` or `hidden`.
+- A run that somebody else resumes stays whose it was.
 - Scheduled runs are nobody's and stay visible. Runs without a starter, from before the login, count as somebody else's. Viewers start none, so with `hidden` they only see scheduled ones.
 - It applies at once, to earlier runs too. A token limited to `runner` is treated as a runner.
 - `hidden` is a filter within one store. What has to be strictly apart belongs in a group of its own.

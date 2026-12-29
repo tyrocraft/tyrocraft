@@ -21,9 +21,10 @@ expired, cancelled). A cancel request is a run event with ``event``
 """
 
 import threading
+import time
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .nosql_engine import NoSQLEngine
 from .records import Event
@@ -40,25 +41,32 @@ STARTER = "_starter"
 SCHEDULE = "schedule"
 #: Internal field of runs: for whom their requests are claimed, with the limits of their login
 CLAIM = "_claim"
-_starters: "OrderedDict[str, Optional[str]]" = OrderedDict()  # of the runs last seen
+_starters: "OrderedDict[str, Tuple[Optional[str], float]]" = OrderedDict()  # of the runs last seen
 _starters_guard = threading.Lock()
 
 
 def starter_of(store: NoSQLEngine, run_id: str) -> Optional[str]:
-    """The ID of the user who started the run (:data:`STARTER`). It never changes, so it is
-    remembered, not read for each event."""
+    """The ID of the user who started the run (:data:`STARTER`). It is remembered, not read for
+    each event; that there is none only for a moment, as runs of earlier versions may be marked."""
     with _starters_guard:
-        if run_id in _starters:
-            return _starters[run_id]
+        starter, until = _starters.get(run_id, (None, 0.0))
+    if starter is not None or time.monotonic() < until:
+        return starter
     run = store.find_one("workflow_runs", {"run_id": run_id})
     if run is None:
         return None
-    starter: Optional[str] = run.get(STARTER)
+    starter = run.get(STARTER)
     with _starters_guard:
-        _starters[run_id] = starter
+        _starters[run_id] = starter, time.monotonic() + 2
         while len(_starters) > 1000:
             _starters.popitem(last=False)
     return starter
+
+
+def forget_starters() -> None:
+    """Read them again: runs were marked."""
+    with _starters_guard:
+        _starters.clear()
 
 
 def record_event(

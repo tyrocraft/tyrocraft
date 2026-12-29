@@ -7,7 +7,7 @@ of it, and a collection that nobody thought of here shows nothing.
 
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NoReturn, Optional, Sequence
 
-from ..core.events import SCHEDULE, STARTER, starter_of
+from ..core.events import SCHEDULE, STARTER, forget_starters, starter_of
 from ..core.nosql_engine import NoSQLEngine
 from .errors import Forbidden
 from .roles import CREATOR, at_least, caller
@@ -79,6 +79,7 @@ def mark_scheduled(store: NoSQLEngine, tag: str) -> None:
         for run in store.find("workflow_runs", unmarked):
             for collection in _BY_STARTER:
                 store.update(collection, {"run_id": run["run_id"]}, {STARTER: SCHEDULE})
+    forget_starters()
 
 
 class OwnRuns(NoSQLEngine):
