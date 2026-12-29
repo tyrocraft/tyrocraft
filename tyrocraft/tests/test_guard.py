@@ -194,6 +194,7 @@ def test_mcp_over_http_asks_for_the_token() -> None:
     [
         ([], None, True),  # personal tokens
         (["--no-token"], None, True),
+        (["--no-token"], "t", True),
         ([], "t", True),
         (["--server", "http://127.0.0.1:1"], None, False),
     ],
@@ -219,7 +220,7 @@ def test_mcp_on_a_public_address_needs_a_token(
         cli.main(command)
         [(*address, ctx, open_to_all)] = served
         assert address == ["0.0.0.0", 8766, [], token]
-        assert ctx is not None and open_to_all == ("--no-token" in flags)
+        assert ctx is not None and open_to_all == (flags == ["--no-token"] and not token)
         assert ("Warning" in capsys.readouterr().err) == open_to_all
     else:
         with pytest.raises(SystemExit):

@@ -5,8 +5,9 @@ import json
 import re
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 import pytest
@@ -17,13 +18,14 @@ from fastapi.routing import APIRoute  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application import access, roles  # noqa: E402
+from tyrocraft.application import access, roles, run_tokens, runs  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.dry_run import full_instance  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
 from tyrocraft.interfaces.client import HttpClient, tokens  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
+from tyrocraft.tests.test_run_starters import SUMMARY  # noqa: E402
 from tyrocraft.tests.test_studio_mcp import HEADERS, INITIALIZE, serving  # noqa: E402
 
 ROUTES: List[Tuple[str, str, str]] = [
@@ -235,6 +237,45 @@ def test_nginx_without_forwarded_headers_is_noticed(tmp_path: Path, monkeypatch:
             assert b" 403 " in raw.recv(200)
 
 
+def test_without_a_login_mcp_is_for_this_machine_and_runs(tmp_path: Path, monkeypatch: Any) -> None:
+    app = create_app(tmp_path / "s.sqlite", login=False)
+    ctx: AppContext = app.state.ctx
+    access.add_user(ctx, "vera", "viewer")
+    ctx.run_worker = False
+    with roles.acting_as(ctx.access.person(ctx.access.user("vera")["user_id"])):
+        run_id = runs.start_run(ctx, WORKFLOW, SUMMARY, dry_run=True)
+    job = ctx.run_store().find_one("jobs", {"run_id": run_id})
+    assert job is not None
+    monkeypatch.setattr(app.state.ctx, "worker", lambda: None)  # it stays queued
+    token = {
+        "authorization": f"Bearer {run_tokens.issue(ctx, run_id, job['spec']['starter'])}",
+        "x-forwarded-for": "10.0.0.9",  # a worker of another machine
+    }
+    with serving(app, monkeypatch) as url:
+
+        def status(**headers: str) -> int:
+            sent = {**HEADERS, **headers}
+            return httpx.post(f"{url}/mcp", json=INITIALIZE, headers=sent).status_code
+
+        assert status() == 200
+        assert status(**{"x-forwarded-for": "8.8.8.8"}) == status(host="evil.example") == 403
+        assert status(**token) == 200
+        assert status(authorization="Bearer tyrorun_wrong") == 401
+        refused = _tool_calls(url, token)["save_workflow"]
+    assert refused[1] and "needs the role creator, and vera" in refused[2]
+
+
+def _expiry(ctx: AppContext, token: str, hours: Optional[float] = None) -> Any:
+    """When the token expires, or for comparison the time in some hours."""
+    if hours is not None:
+        return access.now() + timedelta(hours=hours)
+    store = ctx.access.store()
+    assert store is not None
+    found = store.find_one("tokens", {"hash": access.digest(token)})
+    assert found is not None
+    return datetime.fromisoformat(found["expires_at"])
+
+
 def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv(tokens.TOKEN_VARIABLE, raising=False)
@@ -242,7 +283,7 @@ def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -
     with serving(app, monkeypatch) as url:
         with HttpClient(url) as client, pytest.raises(Exception, match="TYROCRAFT_TOKEN"):
             client.list_runs()
-        tokens.keep_token(url, access.renew_local_token(ctx))
+        tokens.keep_token(url, access.renew_local_token(ctx, url))
         [file] = (tmp_path / "config").rglob("*.json")
         assert file.stat().st_mode & 0o077 == 0 and file.parent.stat().st_mode & 0o077 == 0
         with HttpClient(url.replace("127.0.0.1", "localhost")) as client:
@@ -254,7 +295,10 @@ def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -
     assert tokens.token_for("http://elsewhere.example:8765") is None
     assert tokens.token_for(url.replace("http://", "https://")) is None
     kept = tokens.token_for(url)
-    access.renew_local_token(ctx)
+    access.renew_local_token(ctx, "http://127.0.0.1:1")  # another Studio of the project
+    assert _expiry(ctx, kept) > _expiry(ctx, kept, hours=48)
+    access.renew_local_token(ctx, url)
+    assert _expiry(ctx, kept) < _expiry(ctx, kept, hours=2)
     assert ctx.access.authenticate(kept).super_admin  # a command may still be using it
 
 

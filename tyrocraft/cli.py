@@ -330,9 +330,10 @@ def _keep_token(ctx: Any, url: str) -> None:
     from .application.access import renew_local_token
     from .interfaces.client.tokens import keep_token
 
+    time.sleep(1)  # if the port is taken, the process has ended by then: another Studio has it
     while True:
         try:
-            keep_token(url, renew_local_token(ctx))
+            keep_token(url, renew_local_token(ctx, url))
         except (OSError, sqlite3.Error, ValueError) as e:
             print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {e}", file=sys.stderr)
             return
@@ -712,7 +713,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             f"set {MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, or pass "
             "--no-token"
         )
-    if args.http and args.no_token and not is_loopback(args.host):
+    if args.http and args.no_token and not token and not is_loopback(args.host):
         print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
 
     users = None if args.server else ctx
@@ -725,7 +726,13 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             server = build_server(client, args.server, lambda: offer)
             if args.http:
                 await _serve_http(
-                    server, args.host, args.port, args.allowed_host, token, users, args.no_token
+                    server,
+                    args.host,
+                    args.port,
+                    args.allowed_host,
+                    token,
+                    users,
+                    args.no_token and not token,
                 )
             else:
                 await server.run_stdio_async()

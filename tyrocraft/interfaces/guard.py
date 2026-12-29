@@ -160,12 +160,7 @@ class LoginGuard:
             return
         request = Request(scope)
         if not self.ctx.login:
-            # nginx passes requests on with HTTP/1.0 unless told otherwise; no browser uses it
-            if not mcp and (not is_local(request) or scope.get("http_version") == "1.0"):
-                error = "This Studio runs without a login (--no-login): only for this machine"
-                await _refuse(Forbidden(error))(scope, receive, send)
-                return
-            await self.app(scope, receive, send)
+            await self._without_login(request, mcp)(scope, receive, send)
             return
         own = path == _LOGIN_PATH
         try:
@@ -189,6 +184,28 @@ class LoginGuard:
         scope[CALLER], scope[FIND_CALLER] = person, find
         with acting_as(person):
             await self.app(scope, receive, send)
+
+    def _without_login(self, request: Request, mcp: bool) -> ASGIApp:
+        """What answers with the login switched off: the app for this machine, and for the calls
+        of runs, whose starter's rights count as ever; a worker may be on another machine."""
+        header = request.headers.get("authorization", "")
+        if mcp and header.partition(" ")[2].strip().startswith(RUN_TOKEN_PREFIX):
+
+            async def as_starter(scope: Scope, receive: Receive, send: Send) -> None:
+                try:
+                    person = await run_in_threadpool(bearer, self.ctx, header, True)
+                except Unauthorized as e:
+                    await _refuse(e)(scope, receive, send)
+                    return
+                with acting_as(person):
+                    await self.app(scope, receive, send)
+
+            return as_starter
+        # nginx passes requests on with HTTP/1.0 unless told otherwise; no browser uses it
+        if not is_local(request) or request.scope.get("http_version") == "1.0":
+            error = "This Studio runs without a login (--no-login): only for this machine"
+            return _refuse(Forbidden(error))
+        return self.app
 
     def _how(self, request: Request, mcp: bool) -> Optional[Callable[[], Caller]]:
         """How to find out who sent the request; None if it doesn't say."""
