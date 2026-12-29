@@ -1,11 +1,13 @@
 """What every router shares: the context dependency, the JSON body, the error mapping."""
 
 import json
+from dataclasses import replace
 from typing import Annotated, Any, Dict, List, Optional, Type, TypeVar, cast
 
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from ...application.context import AppContext
@@ -16,8 +18,12 @@ from ...application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
+from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
+from ...application.uses import refused
+from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -27,6 +33,7 @@ M = TypeVar("M", bound=BaseModel)
 #: The HTTP status of each application error (others: 400)
 ERROR_STATUS: Dict[type, int] = {
     BadRequest: 400,
+    Unauthorized: 401,
     NotFound: 404,
     Conflict: 409,
     Forbidden: 403,
@@ -57,6 +64,8 @@ def error_response(error: ApplicationError) -> JSONResponse:
 
 async def application_error(request: Request, error: Exception) -> JSONResponse:
     """The exception handler for every ``ApplicationError``."""
+    if isinstance(error, Forbidden) and not isinstance(error, ConfirmationNeeded):
+        await run_in_threadpool(refused)
     return error_response(cast(ApplicationError, error))
 
 
@@ -74,12 +83,60 @@ def invalid_request(errors: Any) -> BadRequest:
 
 
 def context(request: Request) -> AppContext:
-    """The app's :class:`AppContext` (a FastAPI dependency)."""
-    return cast(AppContext, request.app.state.ctx)
+    """The project of the group that the request names (a FastAPI dependency):
+    :class:`~..guard.LoginGuard` found it."""
+    return cast(AppContext, request.scope.get(PROJECT) or request.app.state.ctx)
+
+
+def authorize(request: Request) -> None:
+    """Refuse the request unless its sender may use the route: a dependency of every router, by
+    the table of roles and the route's name.
+
+    Raises:
+        Unauthorized: The Studio asks for a login, and :class:`~..guard.LoginGuard` found none
+        NotFound, Forbidden: As :meth:`~tyrocraft.application.roles.Caller.check`
+    """
+    ctx, name = context(request), request.scope["route"].name
+    ctx.refresh_settings()
+    if not ctx.login or name in WITHOUT_LOGIN:
+        return
+    person: Optional[Caller] = request.scope.get(CALLER)
+    if person is None:
+        raise Unauthorized(HOW_TO_LOG_IN)
+    person.check(name, ctx.group)
+
+
+def sender(request: Request) -> Optional[Caller]:
+    """Who reads an open stream, as they are now, if they still may: their session, token or role
+    may have ended meanwhile. Asks the store.
+
+    Raises:
+        ApplicationError: They may not any more
+    """
+    context(request).refresh_settings()
+    if (find := request.scope.get(FIND_CALLER)) is None:
+        return None
+    person: Caller = find()
+    person.check(request.scope["route"].name, context(request).group)
+    return person
 
 
 #: A route parameter that gets the app's :class:`AppContext`
 Ctx = Annotated[AppContext, Depends(context)]
+
+
+async def _sender_again(request: Request) -> None:
+    person: Optional[Caller] = request.scope.get(CALLER)
+    ctx, name = context(request), request.scope["route"].name
+    if person is None or person.again is None or name == "log_in":  # that one begins a new login
+        return
+    person = replace(await run_in_threadpool(person.again), again=person.again)
+    if name not in WITHOUT_LOGIN:
+        person.check(name, ctx.group)
+    if ctx.group not in await run_in_threadpool(ctx.groups.names):
+        raise NotFound("This group was deleted meanwhile")
+    request.scope[CALLER] = person
+    act_as(person)
 
 
 async def raw_body(request: Request) -> bytes:
@@ -87,9 +144,11 @@ async def raw_body(request: Request) -> bytes:
     check other things first (a save target, an editable settings file).
 
     JSON only: a cross-site page can't send it without a CORS preflight, which
-    the studio doesn't answer. At most ``MAX_BODY_BYTES``.
+    the studio doesn't answer. At most ``MAX_BODY_BYTES``. The sender decides when it arrives, so
+    they are looked up again then: what follows acts for them as they are now.
 
     Raises:
+        ApplicationError: Their login has ended, or they may not use the route any more
         BodyError: Not ``application/json`` (415) or too large (413)
         BadRequest: Not valid JSON
     """
@@ -101,6 +160,7 @@ async def raw_body(request: Request) -> bytes:
         body.extend(chunk)
         if len(body) > MAX_BODY_BYTES:
             raise BodyError(f"Larger than {MAX_BODY_BYTES} bytes", 413)
+    await _sender_again(request)
     try:
         json.loads(bytes(body))
     except ValueError as e:

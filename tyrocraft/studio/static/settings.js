@@ -22,8 +22,9 @@ function setPref(name, value) {
 // Which finished runs the Inbox lists: {failed, succeeded}, each the time up to which they are
 // read, or null (off). Failed ones are on from the first visit; earlier runs are never listed.
 function finishedSeen() {
-  if (!prefs().finishedSeen) setPref("finishedSeen", { failed: new Date().toISOString(), succeeded: null });
-  return prefs().finishedSeen ?? { failed: null, succeeded: null }; // storage off
+  const key = groupKey("finishedSeen"); // each group has runs of its own
+  if (!prefs()[key]) setPref(key, { failed: new Date().toISOString(), succeeded: null });
+  return prefs()[key] ?? { failed: null, succeeded: null }; // storage off
 }
 
 // A labelled form row; hint below the control
@@ -45,6 +46,7 @@ function preferencesSection() {
   const p = prefs();
   const name = el("input", { type: "text", autocomplete: "name", placeholder: "e.g. Ada" });
   name.value = responder();
+  if (session.name) name.disabled = true; // the login says who it is
   name.addEventListener("change", () => {
     localStorage.setItem(RESPONDER_KEY, name.value.trim());
   });
@@ -59,12 +61,16 @@ function preferencesSection() {
     }
     setPref("notify", notify.checked);
   });
+  const claims = el("input", { type: "checkbox", ...(session.claim_requests ? { checked: "" } : {}), onchange: async () => {
+    try { await sendSession("PUT", { claim_requests: claims.checked }); } catch (error) { claims.checked = !claims.checked; fill(claimsHint, ` ${error.message}`); }
+  } });
+  const claimsHint = el("span", { class: "error" });
   const dryRunFirst = el("input", { type: "checkbox", ...(p.dryRunFirst ? { checked: "" } : {}),
     onchange: () => setPref("dryRunFirst", dryRunFirst.checked) });
   // Switched on, it lists the runs that finish from now on
   const listFinished = (group) => {
     const box = el("input", { type: "checkbox", ...(finishedSeen()[group] ? { checked: "" } : {}),
-      onchange: () => setPref("finishedSeen", { ...finishedSeen(), [group]: box.checked ? new Date().toISOString() : null }) });
+      onchange: () => setPref(groupKey("finishedSeen"), { ...finishedSeen(), [group]: box.checked ? new Date().toISOString() : null }) });
     return el("label", { class: "setting check" }, box, `List ${group === "failed" ? "failed" : "successful"} runs in the Inbox`);
   };
   return el("section", { class: "settings-card" },
@@ -83,6 +89,7 @@ function preferencesSection() {
       choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
         (v) => setPref("inboxFilter", v))),
     el("label", { class: "setting check" }, dryRunFirst, "Offer a dry run first on workflow pages"),
+    session.name ? el("label", { class: "setting check" }, claims, "Claim the requests of runs I start (kept with your user)", claimsHint) : null,
     listFinished("failed"),
     listFinished("succeeded"),
     el("label", { class: "setting check" }, notify, "Notify me of new Inbox items", notifyHint));
@@ -92,7 +99,8 @@ function preferencesSection() {
 // of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"; its
 // .unattended one of the tools that tool nodes call without asking (unattended_tools)
 function mcpSwitches(disabled, unattended, editable, mayApprove) {
-  const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
+  const asks = mayDo("creator");
+  const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, asks ? "Asking the servers…" : needsRole("creator")));
   list.off = new Set(disabled);
   list.unattended = new Set(unattended);
   const unattendedSwitch = (name) => {
@@ -127,7 +135,7 @@ function mcpSwitches(disabled, unattended, editable, mayApprove) {
           el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : tool.classified ? "" : " Runs without approval: neither mcp.json nor the server says whether it changes anything.")), count),
         tool.side_effects ? unattendedSwitch(`${server.server}/${tool.tool}`) : null])) : null);
   };
-  fetchJson("api/mcp-servers").then((result) => fill(list,
+  if (asks) fetchJson("api/mcp-servers").then((result) => fill(list,
     result.error ? el("span", { class: "error" }, result.error) : null,
     result.servers.map(serverItem),
     result.error || result.servers.length ? null : el("span", { class: "muted" }, "No servers.")))
@@ -201,6 +209,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task steps that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
+  { group: "Runs", name: "runs_of_others", label: "Runs of others", options: [["", "Act on them, as the role allows"], ["view", "See them, but don't act"], ["hidden", "Don't see them"]], hint: "What viewers and runners may do with runs that others started; creators and admins may always act. If somebody else should approve a step, that takes a creator or admin then. Don't see them is a filter within one store: what has to be strictly apart belongs in a group of its own. Applies at once, also to earlier runs." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
   { group: "Advanced", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
   { group: "Advanced", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
@@ -229,7 +238,8 @@ const PROJECT_FIELDS = [
   { group: "Recommendations", name: "recommendation_reason_share", number: true, placeholder: "20", label: "Same reason (% of decisions)", hint: "From people's decisions: the percentage of all decisions at the step that these rejections must be." },
   { group: "Recommendations", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after (decisions)", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
   { group: "Recommendations", name: "hold_back_below", number: true, placeholder: "10", label: "Hold back below (% accepted)", hint: "Hold back when less than this percentage of them was accepted." },
-  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored. To use another variable, change api_key_env in the settings file and restart the Studio." },
+  { group: "Users", name: "max_token_days", number: true, placeholder: "no limit", label: "Tokens are valid for (days, at most)", hint: "For new personal tokens, in all groups. With a number, none can be made that never expires. Those that exist keep their end: revoke what is too long." },
+  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 
 // The fields Project assets "In the status store" leaves unused (kept for switching back)
@@ -253,7 +263,11 @@ function projectSection(data) {
   const errors = {};
   const message = el("div", {});
   const groups = {};
-  for (const field of PROJECT_FIELDS) {
+  const inStoreAlready = data.settings.assets === "store";
+  for (const listed of PROJECT_FIELDS) {
+    // The store keeps the MCP configuration itself, not where it is
+    const field = listed.name === "mcp" && inStoreAlready
+      ? { ...listed, browse: null, text: true, hint: "The servers runs may use, beside the bundled ones, as in mcp.json. Write secrets as ${VARIABLE}. The path of a file on the server is read once, when you save." } : listed;
     const value = data.settings[field.name];
     const locked = data.locked.includes(field.name);
     const control = field.servers
@@ -261,7 +275,9 @@ function projectSection(data) {
       : field.switches
       ? workflowSwitches(value || [], editable)
       : field.options
-      ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
+      ? choice(value === "files" || value === "on" || value === "act" ? "" : value ?? "", field.options, () => {})
+      : field.text
+      ? el("textarea", { rows: "6", spellcheck: "false", class: "mono" })
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : field.number
@@ -288,8 +304,8 @@ function projectSection(data) {
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
-    if (locked && field.name !== "api_key_env") hint += " Can only be changed on the machine the Studio runs on.";
-    if (field.name === "base_url" && data.api_key_withheld) hint += " This server doesn't get the API key yet: save here on the machine the Studio runs on, or restart the Studio.";
+    if (data.warnings[field.name]) hint += ` Warning: ${data.warnings[field.name]}`;
+    if (field.name === "base_url" && data.api_key_withheld) hint += " This server doesn't get the API key yet: save again and confirm it, or restart the Studio.";
     if (picker) hint = [hint, picker.status];
     if (field.name === "api_key_env") {
       hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
@@ -299,7 +315,8 @@ function projectSection(data) {
       hint = [hint, notes[field.name]];
     }
     rows[field.name] = settingRow(field.label, row, hint, field.servers || field.switches ? "div" : "label");
-    (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
+    if (locked && editable) rows[field.name].hidden = true; // not theirs to see or change
+    else (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
     if (field.estimate) groups[field.group].push(extraChecksEstimate(inputs.recommendation_extra_check_share, control));
     if (field.servers) {
       const { name } = field.servers;
@@ -398,9 +415,10 @@ function projectSection(data) {
   const collect = () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {
+      if (data.locked.includes(field.name)) continue;
       if (field.servers) {
         body[field.name] = [...inputs[field.name].off];
-        body[field.servers.name] = [...inputs[field.name].unattended];
+        if (!data.locked.includes(field.servers.name)) body[field.servers.name] = [...inputs[field.name].unattended];
         continue;
       }
       if (field.switches) {
@@ -418,26 +436,27 @@ function projectSection(data) {
   const save = async () => {
     const body = collect();
     for (const span of Object.values(errors)) fill(span);
-    // The API key goes to a new server only when somebody on this machine says so
+    // The API key goes to a new server only when a super admin says so
     const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
-    const sendKey = newServer && data.api_key_set && !data.locked.includes("mcp")
+    const sendKey = newServer && data.api_key_set && !data.locked.includes("base_url")
       && confirm(`Send the API key in ${data.settings.api_key_env} to ${serverOf(body.base_url)}?\n\nWithout it, the address is saved, but the server gets no key until the Studio is restarted.`);
     clearTimeout(redraw); // of an earlier save: it would show what that one stored
     fill(message, el("p", { class: "muted" }, "Saving…"));
-    const response = await fetch(`api/settings${sendKey ? "?send_key=1" : ""}`, {
+    const response = await fetch(`api/settings?replaces=${data.version}${sendKey ? "&send_key=1" : ""}`, {
       method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     const result = await response.json();
     if (!response.ok) {
       for (const [name, why] of Object.entries(result.errors || {})) if (errors[name]) fill(errors[name], why);
-      fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
+      fill(message, el("p", { class: "error" }, result.errors ? "Not saved: fix the fields marked above." : `Not saved: ${result.error}`));
       return;
     }
     saved = JSON.stringify(body);
+    data = result;
     showUnsaved();
     forgetModels();  // the base URL may have changed
     forgetTools();
-    fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
+    fill(message, el("p", { class: "muted" }, `Saved${result.settings.assets === "store" ? "" : result.file ? ` to ${result.file}` : ""}. In effect from the next request.`));
     // Drawn anew with what was saved, unless another page is open by then or something was changed
     redraw = setTimeout(() => { if (section.isConnected && !unsavedSettings()) show(...settingsSections(result, true)); }, 1200);
   };
@@ -450,8 +469,8 @@ function projectSection(data) {
   const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
-      editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
-        el("code", {}, data.root), ". Changes here apply once you save them."]
+      editable ? [data.file ? ["Shared settings in ", inStoreAlready ? "the store; what the server needs to start is in " : null, el("code", {}, data.file),
+        ". Relative paths are relative to ", el("code", {}, data.root), ". "] : null, "Changes here apply once you save them."]
         : "Read-only: the studio was started without a settings file."),
     Object.entries(groups).filter(([name]) => name !== "Advanced")
       .map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
@@ -474,6 +493,7 @@ function projectSection(data) {
 }
 
 function serverSection(data) {
+  if (!data.store) return null; // only super admins see it
   return el("section", { class: "settings-card" },
     el("h3", {}, "Server"),
     el("p", { class: "muted" }, "Set when the studio starts; restart it to change these."),
@@ -488,7 +508,8 @@ function serverSection(data) {
 
 // A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
 function settingsSections(data, project) {
-  const cards = project ? [projectSection(data), serverSection(data)] : [preferencesSection()];
+  const changes = accessChanges();
+  const cards = project ? [projectSection(data), serverSection(data)].filter(Boolean) : [preferencesSection(), ...(session.name ? [rolesSection(), tokensSection(changes), changes.place, ...(session.limited ? [] : [activitySection()])] : [])];
   const anchors = [];
   for (const card of cards) {
     anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
@@ -500,7 +521,7 @@ function settingsSections(data, project) {
       onclick: () => { if (target.localName === "details") target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, label)));
   const tab = (href, label, on) => el("a", { href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
-  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio, through its settings file." : "Your preferences, kept in this browser."),
+  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio." : session.name ? "Your preferences, roles and tokens." : "Your preferences, kept in this browser."),
     el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project)),
     el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }

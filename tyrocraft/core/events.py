@@ -20,8 +20,11 @@ expired, cancelled). A cancel request is a run event with ``event``
 ``cancel_requested`` and ``cancelled_by`` (``status``: the run's, unchanged).
 """
 
+import threading
+import time
+from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .nosql_engine import NoSQLEngine
 from .records import Event
@@ -31,12 +34,51 @@ EVENTS_COLLECTION = "events"
 SEQ_COLLECTION = "events_seq"
 
 
+#: Internal field of runs, escalations and events: the ID of the user who started the run at the
+#: top. Runs also have the name, ``started_by``. None without a login
+STARTER = "_starter"
+#: Its value for the runs of schedules, which are nobody's
+SCHEDULE = "schedule"
+#: Internal field of runs: for whom their requests are claimed, with the limits of their login
+CLAIM = "_claim"
+#: Internal field of runs: the ID of the personal token that whoever started them was logged in with
+STARTED_WITH = "_token"
+_starters: "OrderedDict[str, Tuple[Optional[str], float]]" = OrderedDict()  # of the runs last seen
+_starters_guard = threading.Lock()
+
+
+def starter_of(store: NoSQLEngine, run_id: str) -> Optional[str]:
+    """The ID of the user who started the run (:data:`STARTER`). It is remembered, not read for
+    each event; that there is none only for a moment, as runs of earlier versions may be marked."""
+    with _starters_guard:
+        starter, until = _starters.get(run_id, (None, 0.0))
+    if starter is not None or time.monotonic() < until:
+        return starter
+    run = store.find_one("workflow_runs", {"run_id": run_id})
+    if run is None:
+        return None
+    starter = run.get(STARTER)
+    with _starters_guard:
+        _starters[run_id] = starter, time.monotonic() + 2
+        while len(_starters) > 1000:
+            _starters.popitem(last=False)
+    return starter
+
+
+def forget_starters() -> None:
+    """Read them again: runs were marked."""
+    with _starters_guard:
+        _starters.clear()
+
+
 def record_event(
     store: NoSQLEngine, kind: str, run_id: Optional[str], status: Optional[str], **fields: Any
 ) -> Event:
     """Add an event with the store's next ``seq`` (in its own transaction, which
     joins the caller's); returns it."""
     with store.transaction():
+        if run_id is not None and (starter := starter_of(store, run_id)):
+            fields[STARTER] = starter
         seq = last_seq(store) + 1
         if seq == 1:
             store.insert(SEQ_COLLECTION, {"name": EVENTS_COLLECTION, "value": seq})
@@ -51,7 +93,7 @@ def record_event(
             **fields,
         }
         store.insert(EVENTS_COLLECTION, event)
-    return Event.model_validate(event)
+    return Event.model_validate({k: v for k, v in event.items() if not k.startswith("_")})
 
 
 def last_seq(store: NoSQLEngine) -> int:

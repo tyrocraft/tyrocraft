@@ -10,11 +10,14 @@ import pytest
 
 from tyrocraft.application import (
     AppContext,
+    access,
+    activity,
     analytics,
     assets,
     bpmn,
     escalations,
     events,
+    groups,
     improvement,
     lessons,
     logs,
@@ -36,6 +39,25 @@ from tyrocraft.tests.client_contract import ClientContract, Project, Synced, syn
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    "location",
+    "now",
+    "digest",
+    "session_name",
+    "logged_for",
+    "count_documents",
+    "copy_server",  # copy_store(with_groups=True)
+    "project_context",
+    "log_in",  # a browser's, over HTTP only
+    "log_out_everywhere",
+    "whoami",
+    "claiming",
+    "set_preferences",
+    "claims_by_default",
+    "local_user",
+    "keep_settings",
+    "sees_all",
+    "renew_local_token",
+    "revoke_local_tokens",
     # a request as a whole: start_run, start_draft_run, start_build and resume_run
     "start_definition",  # of a file of this machine: tyrocraft run
     "start_requested",
@@ -78,11 +100,14 @@ HELPERS = {
     "example_input",
 }
 MODULES: List[ModuleType] = [
+    access,
+    activity,
     analytics,
     assets,
     bpmn,
     escalations,
     events,
+    groups,
     improvement,
     lessons,
     logs,

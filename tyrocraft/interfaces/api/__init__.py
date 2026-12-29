@@ -10,16 +10,18 @@ becomes ``{"error", "errors"?, ...details}`` with its status
 import logging
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ...application.context import AppContext
 from ...application.errors import ApplicationError
 from . import (
+    access,
     analytics,
     escalations,
     events,
+    groups,
     improvement,
     lessons,
     logs,
@@ -28,7 +30,7 @@ from . import (
     settings,
     workflows,
 )
-from .base import application_error, error_response, validation_error
+from .base import application_error, authorize, error_response, validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,9 @@ ROUTERS = (
     workflows.router,
     events.router,
     logs.router,
+    access.router,
+    access.login,
+    groups.router,
 )
 
 
@@ -62,8 +67,9 @@ def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None)
         },
     )
     app.state.ctx = ctx
+    app.state.stopping = False  # whether the server is about to end
     for router in ROUTERS:
-        app.include_router(router)
+        app.include_router(router, dependencies=[Depends(authorize)])
 
     @app.get("/health", include_in_schema=False)
     def health() -> JSONResponse:

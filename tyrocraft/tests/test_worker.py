@@ -96,6 +96,33 @@ def test_a_released_job_is_queued_again(queue: JobQueue) -> None:
     assert (queue.claim("w2") or {})["job_id"] == job_id
 
 
+def test_a_second_stop_doesnt_cancel_a_job_again(queue: JobQueue, monkeypatch: Any) -> None:
+    """The Studio stops its workers when it hands their runs back, and when it closes."""
+    monkeypatch.setattr("tyrocraft.runtime.worker.CANCEL_SECONDS", 0.2)
+    started = threading.Event()
+    seen: List[str] = []
+
+    async def execute(job: Any) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            await asyncio.sleep(1)  # it records something
+            seen.append("recorded")
+            raise
+
+    job_id = queue.enqueue("r1", "run", {})
+    worker = Worker(queue.store, execute)
+    worker.start()
+    assert started.wait(10)
+    worker.stop(release=True)
+    worker.stop(release=True)
+    worker.join(10)
+    assert seen == ["cancelled", "recorded"]
+    assert (queue.get(job_id) or {})["status"] == QUEUED
+
+
 def test_a_worker_executes_jobs_and_renews_their_lease(tmp_path: Path) -> None:
     store = SQLiteEngine(str(tmp_path / "jobs.db"))
     done: List[Dict[str, Any]] = []
@@ -412,14 +439,12 @@ def test_a_resumed_run_does_not_repeat_its_finished_nodes(
 def test_the_studio_runs_a_worker_unless_told_not_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: List[str], runs_worker: bool
 ) -> None:
-    import uvicorn
-
-    from tyrocraft.cli import main
+    from tyrocraft import cli
 
     served: List[Any] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(app))
+    monkeypatch.setattr(cli, "_serve", lambda app, *_, **kwargs: served.append(app))
     SQLiteEngine(str(tmp_path / "status.db")).close()
-    main(["studio", "--store", str(tmp_path / "status.db"), *flags])
+    cli.main(["studio", "--store", str(tmp_path / "status.db"), *flags])
     assert served[0].state.ctx.run_worker is runs_worker
 
 
@@ -496,3 +521,47 @@ def test_max_jobs_is_a_whole_number_from_1(value: str, capsys: pytest.CaptureFix
     with pytest.raises(SystemExit):
         main(["worker", f"--max-jobs={value}"])
     assert "must be a whole number from 1" in capsys.readouterr().err
+
+
+def _unfinished_run(store: Any) -> Any:
+    """A run whose child run is under way, and its job, claimed by the worker a."""
+    status = WorkflowStatusLogger(store=store)
+    for run_id, parent in (("r", None), ("child", ("r", "nr"))):
+        status.workflow_started(run_id, {"workflow_id": "w", "nodes": []}, parent)
+    status.node_started("child", "nc", {"node_id": "n", "node_type": "task"})
+    queue = JobQueue(store)
+    queue.enqueue("r", "run", {})
+    return queue, queue.claim("a", lease_seconds=0.05)
+
+
+def _recorded(store: Any, run_id: str) -> Any:
+    run = WorkflowStatusLogger(store=store).get_run(run_id)
+    assert run is not None
+    return run.status, [node.status for node in run.nodes], run.error
+
+
+def test_a_run_whose_job_ended_with_an_error_fails_with_its_child_runs(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        _, job = _unfinished_run(store)
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("failed", [], "the store was gone")
+        assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
+
+
+def test_a_child_run_doesnt_outlive_a_run_that_has_ended(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        _, job = _unfinished_run(store)
+        WorkflowStatusLogger(store=store).workflow_finished("r", True)  # the child's end was lost
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("succeeded", [], None)
+        assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
+
+
+def test_a_run_that_another_worker_took_over_goes_on(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        queue, job = _unfinished_run(store)
+        time.sleep(0.1)
+        assert queue.claim("b")["job_id"] == job["job_id"]
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("running", [], None)
+        assert _recorded(store, "child") == ("running", ["running"], None)

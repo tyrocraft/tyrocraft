@@ -121,6 +121,11 @@ class QueuedLogHandler(StoreLogHandler):
         self._queue: queue.SimpleQueue[Union[Dict[str, Any], threading.Event, None]] = (
             queue.SimpleQueue()
         )
+        self._guard = threading.Lock()
+        self._stopped = False
+        self._start()
+
+    def _start(self) -> None:
         self._thread = threading.Thread(target=self._write, name="log-writer", daemon=True)
         self._thread.start()
 
@@ -128,6 +133,13 @@ class QueuedLogHandler(StoreLogHandler):
         if getattr(self._emitting, "active", False):
             return  # logged by the store while this handler's thread writes to it
         try:
+            # logging.config closes every handler there is, as when uvicorn is configured, but
+            # leaves those of the root logger in place: go on
+            with self._guard:
+                if self._stopped:
+                    return
+                if not self._thread.is_alive() and not sys.is_finalizing():
+                    self._start()
             self._queue.put(self.document(record))
         except Exception:
             self.handleError(record)
@@ -160,6 +172,12 @@ class QueuedLogHandler(StoreLogHandler):
             written = threading.Event()
             self._queue.put(written)
             written.wait(FLUSH_SECONDS)
+
+    def stop(self) -> None:
+        """Close it for good: a record that is on its way is dropped."""
+        with self._guard:
+            self._stopped = True
+        self.close()
 
     def close(self) -> None:
         if self._thread.is_alive():

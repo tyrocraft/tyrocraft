@@ -165,6 +165,7 @@ show up; the UI polls to refresh them.
 import logging
 from contextlib import asynccontextmanager
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional, Sequence, Union
 
@@ -176,12 +177,13 @@ from starlette.staticfiles import StaticFiles
 from ..application import events as events_uc
 from ..application import schedules as schedules_uc
 from ..application.context import AppContext
+from ..application.logs import project_context
 from ..application.workflows import load_workflows, scan_workflows
 from ..core.agent_component import ChatCompletionsClient
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
-from ..interfaces.guard import HostGuard
+from ..interfaces.guard import HostGuard, LoginGuard, ProxyLogin
 from ..runtime.scheduler import Scheduler, ScheduleStore
 from .mcp import McpEndpoint
 
@@ -214,6 +216,10 @@ def create_app(
     schedule_interval_seconds: Optional[float] = SCHEDULE_INTERVAL_SECONDS,
     run_worker: bool = True,
     allowed_hosts: Sequence[str] = (),
+    *,
+    login: bool = True,
+    trusted_proxies: Sequence[str] = (),
+    user_header: Optional[str] = None,
 ) -> FastAPI:
     """The studio as an ASGI app: the API (:mod:`tyrocraft.interfaces.api`) and the UI.
 
@@ -258,10 +264,17 @@ def create_app(
             wait for ``tyrocraft worker`` processes on the same store
         allowed_hosts: Host names the Studio may be opened under, besides ``localhost``
             and IP addresses, e.g. behind a reverse proxy
+        login: Ask for a login (a browser's session, or a personal token). Off: whoever uses
+            this machine may do everything, and requests from elsewhere are refused
+        trusted_proxies: Addresses of proxies that log people in and pass their names in
+            ``user_header``. The ASGI server must not change the address of the connection
+            (uvicorn: ``proxy_headers=False``)
+        user_header: The header with the name, e.g. ``Remote-User``
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
             names paths that don't exist, or no store is given
+        ValueError: ``trusted_proxies`` or ``user_header`` can't be used
     """
 
     ctx = AppContext.from_settings(
@@ -278,25 +291,37 @@ def create_app(
         assets,
     )
     ctx.run_worker = run_worker
+    ctx.login = login
     mcp = McpEndpoint(ctx)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        def start(project: AppContext) -> Scheduler:
+            """Start what a project does by itself: its log, schedules and worker."""
+            project.start_logs()
+            scheduler = Scheduler(
+                ScheduleStore(project.run_store()),
+                partial(schedules_uc.launch_scheduled, project),
+                partial(schedules_uc.run_active, project),
+                interval_seconds=schedule_interval_seconds or 0,
+                maintenance=partial(events_uc.prune_events_due, project),
+                context=project_context(project),
+            )
+            if schedule_interval_seconds is not None:
+                schedules_uc.ship_schedules(project)
+                scheduler.start()
+            project.run_worker = ctx.run_worker  # the server's, which may end or have ended before
+            if project.run_worker:  # also picks up runs queued while no worker ran
+                project.worker()
+            return scheduler
+
+        ctx.run_worker, app.state.stopping = run_worker, False  # the app may have stopped before
+        # The MCP SDK, before a worker starts: its modules import each other in a circle, which
+        # fails if a run imports it while mcp.running() imports one of its submodules
+        await run_in_threadpool(import_module, "mcp")
         # Opening the store and stopping threads block: keep them off the event loop
-        await run_in_threadpool(ctx.start_logs)
-        scheduler = Scheduler(
-            ScheduleStore(await run_in_threadpool(ctx.run_store)),
-            partial(schedules_uc.launch_scheduled, ctx),
-            partial(schedules_uc.run_active, ctx),
-            interval_seconds=schedule_interval_seconds or 0,
-            maintenance=partial(events_uc.prune_events_due, ctx),
-        )
-        app.state.scheduler = scheduler
-        if schedule_interval_seconds is not None:
-            await run_in_threadpool(schedules_uc.ship_schedules, ctx)
-            scheduler.start()
-        if run_worker:  # also picks up runs queued while no worker ran
-            await run_in_threadpool(ctx.worker)
+        scheduler = app.state.scheduler = await run_in_threadpool(start, ctx)
+        await run_in_threadpool(ctx.groups.start, lambda project: start(project).stop)
         async with mcp.running():
             yield
         await run_in_threadpool(scheduler.stop)
@@ -304,6 +329,12 @@ def create_app(
 
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))
+    app.add_middleware(LoginGuard, ctx=ctx)
+    if trusted_proxies or user_header:
+        if not login:
+            raise ValueError("without a login, nobody would look at the user of a proxy")
+        ProxyLogin(app, trusted_proxies, user_header)  # says now what is wrong with them
+        app.add_middleware(ProxyLogin, proxies=trusted_proxies, header=user_header)
     app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

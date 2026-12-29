@@ -163,7 +163,7 @@ By default a worker takes any number of runs at a time, which can be too many fo
   - **Filters**: the lowest level (kept in the browser), the source (*Runs*, *Studio and workers*, or one workflow's runs) and a text in the message, logger, run ID or traceback.
   - **A record** shows its time, level, source (its run's workflow, linked to the run, or the part of the process that wrote it), node and message. The message is cut to one line; click it for all of it, its logger, source line and run. JSON in it (or Python data, such as a request the OpenAI client logs at `DEBUG`) opens as the tree of **Input & output**, nested objects and arrays folded. An error shows its last line there; the traceback is under *Technical details*, with **Copy**.
 - **Inbox** (`#/inbox`): what runs are waiting for ([using it](../../tyrocraft/studio/static/guide/answer-requests.md)): a human node's question (`human_task`), with the tool calls that an action [approves too](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once), a failed node to decide on (`node_failure`, from `wait_for_human`), and a tool call to approve (`tool_approval`), from runs started here or by any process sharing `--store`.
-  - **Responder.** The [name](../../tyrocraft/studio/static/guide/getting-started.md#set-your-name) kept in the browser is sent as `responder` with every claim, answer and cancel; there is no login.
+  - **Responder.** The [name](../../tyrocraft/studio/static/guide/getting-started.md#set-your-name) of who is logged in is recorded with every claim, answer and cancel; without a login, the one kept in the browser.
   - **List.** The filter and the severity are in the address (`#/inbox?filter=open&severity=high`).
   - **Finished runs.** *Open* also lists the runs that finished since *Mark all as read* and counts them as Inbox items: `failed` and `abandoned` ones by default, `succeeded` ones if switched on under *Settings → You*; no dry runs, `cancelled` runs or child runs of workflow nodes. They are read from the run records (`GET /api/runs?finished_after=`), not stored as Inbox items; the read marker is kept in the browser and starts at the first visit, or when the setting is switched on.
   - **Request page.** After an answer, *Next request* opens the next one of the Inbox tab you came from. A request that decides itself within a day says when and how. The question (the message, the context as a read-only [form](#forms) and the answers), its facts, the run's graph with the node selected and the history of events.
@@ -195,19 +195,18 @@ By default a worker takes any number of runs at a time, which can be too many fo
   - The **Inbox** lists and counts proposed lessons, to approve, reworded if need be, or reject (`POST /api/lessons/{id}/approve`, `.../reject`), and lesson changes, to accept or decline (`POST /api/lessons/{id}/changes/{id}/accept`, `.../decline`).
 - **Settings** (the gear in the header): two pages, *You* (`#/settings`) and *Project* (`#/settings/project`), with a side nav of their groups. *Project* has a Save bar that stays at the bottom of the window and says when there are unsaved changes, and keeps rarely changed settings (retention, overrides, trends) folded under *Advanced*.
   - **You**, kept in this browser: your name (shown in the Inbox, editable only here), theme, how often lists refresh, runs per page, which Inbox tab opens first, whether the Inbox lists failed and successful finished runs, whether workflow pages offer a dry run first, and browser notifications of new Inbox items.
-  - **Project**, kept in `studio.json`: see [Project settings](#project-settings).
+  - **Project**, kept in `studio.json` or the store: see [Project settings](#project-settings).
   - **Server**, read-only, on the Project page: the status store, the settings file and the address, set when the studio starts.
 
 - **Your schemas and prompts.** `--schemas DIR` and `--prompts DIR` (each repeatable) add your directories before the bundled ones, as `schema_dirs` and `prompt_dirs` do for the engine, so the studio validates against, and builds prompts from, the same files as your engine. They are read fresh on each request, so edits show up.
 - **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively), or else the prebuilt workflow, with the same `workflow_id` and `version`. Without one, it shows the node executions only.
 - **Live updates.** The store and the workflows directory are read on every request, so runs that another process is recording and files you add or change show up by themselves. The run list, a run's page and the Inbox follow the server's event stream (Server-Sent Events, `GET /api/events` and `GET /api/runs/{run_id}/events`) and redraw when it reports a change; while the stream is down they poll instead, as the workflow pages always do (lists as often as *Settings → You* says, a running run's page every 2 seconds, until the run finishes). Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
-- **Who can reach it.** It has no login, so these rules apply:
+- **Who can use it.** Everybody has to [log in](access.md), and their role says what they may do. Besides:
   - Requests are refused if they name a host other than `localhost`, an IP address or a name given with `--allowed-host` (for example that of a reverse proxy). This keeps out websites that point their own name at your computer.
-  - `api_key_env` can't be changed on the Settings page or through the API, only in `studio.json`, followed by a restart. Otherwise a caller could have any environment variable sent to a server of their choice.
-  - `unattended_tools`, `mcp` and `model_registry`, which switch off approvals, start programs and name model servers, can only be changed from the machine the Studio runs on. The same goes for copying assets and stores to files. A request from outside a container doesn't count as one, nor does any request once `--allowed-host` is given, or one that a proxy marks as passed on. So a reverse proxy has to set `X-Forwarded-For`, or the Studio needs `--allowed-host`.
-  - The API key isn't sent to a new server in `base_url` until somebody confirms it on that machine: the Settings page asks when you save, `tyrocraft settings set --server URL --send-key` does the same, and a restart confirms it too.
+  - Settings that start programs, name servers, read files or switch off approvals can only be changed by a super admin who [confirms it](access.md#settings-and-files).
+  - The API key isn't sent to a new server in `base_url` until a super admin says so: the Settings page asks when you save, `tyrocraft settings set --send-key` does the same, and a restart confirms it too.
 - **Local, and writes only new files, runs and answers.**
-  - It binds to `127.0.0.1` by default (`--host`, `--port` to change) and has no login: anyone who can reach it can start and cancel runs on your model and answer escalations.
+  - It binds to `127.0.0.1` by default (`--host`, `--port` to change).
   - The only changes it makes are saving a valid workflow as a new file from the Create page, recording the runs it starts and its log, the claims, answers and cancels made in it, and the schedules created, changed or deleted on the Schedules page; it never overwrites or deletes anything else.
   - It shows the inputs and outputs of runs recorded with `capture_payloads=True`: the workflow's input and output side by side, and per node execution a full-width row with its input on the left and output on the right, as collapsible JSON trees (nested objects and arrays fold, long strings are clipped until "show all", `"[redacted]"` values are marked).
     Each has **Copy** and **Download**, as icons in its lower right corner (`<run_id>_input.json`, `<run_id>_output.json`, or `<run_id>_<node_id>_…` for a node's), as indented JSON; a payload truncated by `max_payload_bytes` has neither, since only a preview is stored.
@@ -249,14 +248,18 @@ Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.va
 ## Project settings
 
 The **Project** part of the Settings page is kept in `studio.json` beside `--store`
-(without `--store`, in the current directory if there is one there, else in `~/.tyrocraft/`, created on first use with `{"store": "sqlite:///workflow_status.sqlite", "assets": "store"}`, so the one database keeps your runs and your [assets](project-assets.md);
+(without `--store`, in the current directory if there is one there, else in `~/.tyrocraft/`, created on first use with `{"store": "sqlcipher:///workflow_status.sqlite", "assets": "store"}`, so the one database keeps your runs and your [assets](project-assets.md);
 or the file given with `--settings FILE`).
 Relative paths are relative to the file, so you can commit it with your workflows.
 **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path).
 A path inside the settings file's folder is filled in relative to it.
 
-A setting with a flag in the table below has a command-line flag too; a flag overrides the file until you save on the Settings page.
-**Save** checks the values (directories and files must exist, a model needs a base URL), writes the file and applies it to the next request, with no restart.
+**In the store.** With `assets: store`, the store keeps the settings too. The file then only has what the server needs to open the project: `store`, `assets` and the directories. The Studio and workers of their own take over a change within a second or with their next run. The MCP configuration is kept itself, not its path (write secrets in it as `${VARIABLE}`). A project of an earlier version moves its settings there when the Studio, a worker or a command that writes opens it. With `assets: files`, the file has everything, for Git and for editing by hand.
+
+`tyrocraft settings export > settings.json` prints the settings to take to another project, and `tyrocraft settings import settings.json` takes them over there. Those of the server stay behind: the store, the directories and `max_token_days`.
+
+A setting with a flag in the table below has a command-line flag too; a flag overrides the kept setting until you save on the Settings page.
+**Save** checks the values (directories and files must exist, a model needs a base URL), keeps them and applies them to the next request, with no restart.
 The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 
 <!-- BEGIN GENERATED: studio-settings -->
@@ -279,6 +282,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `unattended_tools` | Tools with side effects (`ledger/book`) that tool nodes call [without a question](mcp.md#mcp-tools). Set only here, never in a workflow: an imported one could allow itself the call | none | none |
 | `builder_workflows` | Workflows (`clarify.json`, `prebuilt:<file>`) that the workflow builder may [use as steps](building-workflows.md#existing-workflows-as-steps) | none | none |
 | `max_builder_workflows` | The most workflows `builder_workflows` takes | 100 | none |
+| `runs_of_others` | What viewers and runners may do with [runs that others started](access.md#runs-of-others): `act` as their role allows, only `view` them, or `hidden`. Creators and admins are exempt | `act` | none |
 | `log_level` | What the Studio and workers [store of their log](status-logging.md) and show on their terminal, from this level up: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`; a run's page shows its part | `INFO` | none |
 | `log_retention_days` | Days log records are kept | 30 | none |
 | `max_jobs` | Most runs a [worker](#workflow-studio) process executes at a time, those waiting for a person not counted | no limit | `--max-jobs` (`tyrocraft worker` only) |
@@ -306,6 +310,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `max_tokens_override` | Replaces the token limit per LLM request that task nodes set, prebuilt workflows included | not set | none |
 | `default_token_budget` | Token budget of a run, where the workflow sets none | no limit | none |
 | `token_budget_override` | Replaces the token budget that workflows set, prebuilt workflows included | not set | none |
+| `max_token_days` | The most days for which a new [personal token](access.md#tokens) can be valid, in all groups; `never` is refused then. Those that exist keep their end. Set in the group `default` only, by super admins | no limit | none |
 <!-- END GENERATED: studio-settings -->
 
 The time and token limits apply to runs started in the studio (how limits work: [Failure Semantics](running-workflows.md#failure-semantics)).

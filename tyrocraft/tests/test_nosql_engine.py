@@ -16,6 +16,7 @@ from tyrocraft.core.nosql_engine import (
     NOT_COPIED,
     NoSQLEngine,
     SQLiteEngine,
+    StoreFormatError,
     StoreNotEmpty,
     TinyDBEngine,
     copy_store,
@@ -884,7 +885,7 @@ class TestSQLiteStore:
         tiny = tmp_path / "tiny.json"
         with TinyDBEngine(str(tiny)) as engine:
             engine.insert("c", {"x": 1})
-        with pytest.raises(sqlite3.DatabaseError) as error:
+        with pytest.raises(StoreFormatError) as error:
             open_store(f"sqlite:///{tiny}")
         assert not is_sqlite_store(tiny), error  # the error keeps the failed engine alive
 

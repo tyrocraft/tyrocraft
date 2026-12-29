@@ -181,6 +181,7 @@ PARAMETERS = {
     "path": "Only this part, e.g. nodes[0].input_mapping",
     "prebuilt": "Also the package's own",
     "preview": "Start nothing, say what would run again",
+    "claim": "Claim what the run asks people for the person whose token this is",
     "proposed_by": "A name of yours for the decision log",
     "reason": "The evidence, for the person who decides",
     "replaces": "The content_version (get_workflow_definition) your change is based on",
@@ -905,15 +906,17 @@ def build_server(  # noqa: C901
         workflow_input: Dict[str, Any],
         dry_run: bool = False,
         idempotency_key: Optional[str] = None,
+        claim: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Start a run of a workflow; returns its ``run_id`` at once.
 
         ``workflow_input`` must match the workflow's input schema
         (get_workflow_definition with ``type="input"``). Follow the run with
-        get_execution_status.
+        get_execution_status. ``claim``: claim what the run asks people for whoever's token
+        this is (default: their preference).
         """
         return await known_file(
-            client.start_run, file, workflow_input, dry_run, idempotency_key, RESPONDER
+            client.start_run, file, workflow_input, dry_run, idempotency_key, RESPONDER, claim
         )
 
     @tool("Get a run's status", READS)

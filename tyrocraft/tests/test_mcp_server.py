@@ -509,7 +509,7 @@ def test_a_build_without_a_model_is_refused(session: Session) -> None:
         (
             ["--http", "--port", "9000"],
             "tyrocraft.cli._serve_http",
-            ("127.0.0.1", 9000, [], None),
+            ("127.0.0.1", 9000, [], None),  # and the users
         ),
     ],
 )
@@ -532,7 +532,7 @@ def test_cli_serves_the_studio_settings_over_a_transport(
     # In-process: a LocalClient on the studio options, no app (and so no scheduler)
     assert from_settings.call_args.args[:2] == (str(store), workflows)
     run.assert_awaited_once()
-    assert run.await_args.args[1:] == options
+    assert run.await_args.args[1:5] == options
 
 
 def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch) -> None:

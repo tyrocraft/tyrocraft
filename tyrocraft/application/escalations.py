@@ -22,6 +22,8 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from .errors import Conflict, Invalid, NotFound
 from .models import Escalation, EscalationDetail, EscalationList, RunSummary, dump
+from .roles import caller, signed
+from .visibility import check_may_act, for_caller, may_act
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: What :func:`act_on_escalation` can do
-VERBS = ("claim", "release", "resolve")
+VERBS = ("claim", "release", "resolve", "take-over")
 
 
 def _mark_abandoned(ctx: "AppContext") -> None:
@@ -71,6 +73,9 @@ def get_escalation(ctx: "AppContext", escalation_id: str) -> EscalationDetail:
         escalation = store.get(escalation_id)
         if escalation is None:
             raise NotFound(f"No escalation '{escalation_id}'")
+        stored = logger.store.find_one(
+            store.escalations_collection, {"escalation_id": escalation_id}
+        )
         events = store.events(escalation_id)
         run = logger.get_run(escalation.run_id)
     summary = run and RunSummary.model_validate(
@@ -87,6 +92,7 @@ def get_escalation(ctx: "AppContext", escalation_id: str) -> EscalationDetail:
         {
             **dump(escalation),
             "events": events,
+            "may_act": may_act(ctx, stored or {}),
             "run": summary,
             "workflow_file": entry["file"] if entry else None,
             "graph": graph(entry["definition"], statuses, rejected) if entry else None,
@@ -103,8 +109,10 @@ def act_on_escalation(
     action: str = "",
     response: Any = None,
     idempotency_key: Optional[str] = None,
+    holder: Optional[str] = None,
 ) -> Escalation:
-    """Claim, release or resolve an escalation; returns it as it is now.
+    """Claim, release or resolve an escalation; returns it as it is now. A creator can also
+    ``take-over`` the claim of ``holder``, who may be away.
 
     ``action``, ``response`` and ``idempotency_key`` apply to ``resolve`` only;
     repeating a resolution with the same key returns the stored one.
@@ -112,15 +120,26 @@ def act_on_escalation(
     Raises:
         NotFound: Unknown verb or escalation
         Conflict: Its state doesn't allow this (resolved, claimed by someone else, ...)
+        Forbidden: Only creators and admins take over
         Invalid: Unknown action, no responder, or a response failing the
             action's schema (``errors`` lists why)
     """
     if verb not in VERBS:
         raise NotFound(f"Unknown action '{verb}'")
+    responder = signed(responder)
     try:
         with ctx.escalations() as store:
+            asked = for_caller(ctx, store.store).find_one(
+                store.escalations_collection, {"escalation_id": escalation_id}
+            )
+            if asked is None:
+                raise EscalationNotFound(f"No escalation '{escalation_id}'")
+            check_may_act(ctx, asked)
             if verb == "claim":
                 changed = store.claim(escalation_id, responder)
+            elif verb == "take-over":
+                caller().check("take_over_claim", ctx.group)
+                changed = store.take_over(escalation_id, responder, holder)
             elif verb == "release":
                 changed = store.release(escalation_id, responder)
             else:
@@ -131,7 +150,12 @@ def act_on_escalation(
         raise Conflict(str(e)) from e
     except EscalationValidationError as e:
         raise Invalid(str(e), e.errors) from e
-    did = {"claim": "claimed", "release": "released", "resolve": "answered"}[verb]
+    did = {
+        "claim": "claimed",
+        "release": "released",
+        "resolve": "answered",
+        "take-over": "taken over",
+    }[verb]
     logger.info(
         "Inbox item %s %s by %s",
         changed.title or escalation_id,

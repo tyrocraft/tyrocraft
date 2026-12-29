@@ -804,3 +804,80 @@ class ClientContract:
             client.copy_store("new.json")
         with self.raises(BadRequest):
             client.copy_store(" ")
+
+    # Users and tokens
+
+    def test_users_and_tokens(self, client: Client) -> None:
+        added = client.add_user("alex", "runner")
+        assert added.token.token and added.user.groups == {"default": "runner"}
+        with self.raises(Conflict):
+            client.add_user("alex")
+        with self.raises(BadRequest):
+            client.set_role("alex", "runer")
+        client.set_role("alex", "creator")
+        assert client.list_members().members[0].role == "creator"
+        assert client.disable_user("alex").disabled and not client.enable_user("alex").disabled
+        token = client.create_token("laptop", "alex", "never", "default", "viewer")
+        assert (token.only_group, token.max_role, token.expires_at) == ("default", "viewer", None)
+        assert len(client.list_tokens("alex").tokens) == 2
+        assert client.revoke_token(token.token_id).deleted
+        with self.raises(NotFound):
+            client.revoke_token(token.token_id)
+        with self.raises(NotFound):
+            client.token_runs("nope")
+        for wrong in (["10.0.0.300"], [], "10.0.0.1"):
+            with self.raises(BadRequest):
+                client.create_token("kept", "alex", only_from=wrong)
+        kept = client.create_token("kept", "alex", only_from=["10.0.0.0/8"])
+        assert kept.only_from == ["10.0.0.0/8"]
+        for wrong in ("maybe", 7):  # nothing ends if it isn't clear what is asked
+            with self.raises(BadRequest):
+                client.revoke_token(kept.token_id, wrong)
+        assert client.token_runs(kept.token_id).problem is None
+        assert client.revoke_token(kept.token_id).runs_stopped == 0
+        assert client.token_runs(token.token_id).runs == []  # one that was revoked can have some
+        runs = client.token_runs(added.token.token_id)
+        assert (runs.runs, runs.others, runs.problem) == ([], 0, None)
+        activity = client.login_activity("alex")
+        assert (activity.places, activity.logins, activity.warnings) == ([], [], [])
+        with self.raises(ApplicationError):  # nobody is logged in
+            client.activity_seen(activity.until)
+        with self.raises(NotFound):
+            client.end_login("nope")
+        own = client.token_changes("alex", limit=2)
+        assert own.total == 8 and own.changes[0].change.startswith("revoked the token")
+        assert client.login_link("alex").path.startswith("#/login/")
+        assert client.remove_user("alex").deleted and client.list_users().users == []
+        changes = client.access_changes(limit=1)
+        assert len(changes.changes) == 1 and changes.total == 10
+
+    # Moving settings
+
+    def test_settings_move_and_two_people_save(self, client: Client) -> None:
+        exported = client.export_settings().settings
+        assert "store" not in exported and "max_jobs" in exported
+        view = client.import_settings({"settings": {"max_jobs": 7}})
+        assert view.settings.max_jobs == 7 and view.settings.workflows  # the rest stays
+        with self.raises(Invalid):
+            client.import_settings({"store": "x.sqlite"})
+        document = client.export_settings().settings | {"max_jobs": 8}
+        whole = {**view.model_dump()["settings"], **document}
+        client.save_settings(whole, replaces=view.version)
+        with self.raises(Conflict):
+            client.save_settings(whole, replaces=view.version)
+
+    # Groups
+
+    def test_groups(self, client: Client) -> None:
+        with self.raises(Conflict):
+            client.create_group("sales")  # a project with files is for one person
+        assert [(g.name, g.role) for g in client.list_groups().groups] == [
+            ("default", "super_admin")
+        ]
+        for call in (
+            lambda: client.rename_group("sales", "x"),
+            lambda: client.delete_group("sales", "sales"),
+            lambda: client.copy_workflow("prebuilt:clarify_task.json", "sales"),
+        ):
+            with self.raises(NotFound):
+                call()

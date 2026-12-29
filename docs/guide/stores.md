@@ -7,6 +7,8 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 | Location | Engine |
 |---|---|
 | `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
+| `sqlcipher:///path` | `SQLCipherEngine`: an [encrypted](#encrypted-stores) SQLite file |
+| `postgresql://user@host/database?schema=name` | `PostgresEngine`: a schema in [PostgreSQL](#postgresql), for several machines |
 | an existing file, whatever its name | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
 | a new or empty file ending in `.json`, and `":memory:"` | `TinyDBEngine` |
 | any other new or empty file | `SQLiteEngine` |
@@ -25,11 +27,85 @@ status = WorkflowStatusLogger(store=store)
 
 For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data; [copy it](#moving-to-another-store).
 
-**Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics, recommendations and lessons, and a worker takes the queued jobs of every project. Copies of one template have the same `workflow_id`, so a lesson that a person approved for one project, perhaps with business data, would be in the prompts of the other. If projects have to share a store, give their workflows different IDs.
+**Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics, recommendations and lessons, and a worker takes the queued jobs of every project. Copies of one template have the same `workflow_id`, so a lesson that a person approved for one project, perhaps with business data, would be in the prompts of the other. For several teams on one Studio, use [groups](access.md#groups), each of which has its own store. If projects have to share a store, give their workflows different IDs.
+
+## Encrypted stores
+
+`sqlcipher:///path` keeps the same documents in a file encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) (AES-256), as its `-wal` file. It needs the `studio` extra and a key of 32 random bytes.
+
+**Two kinds of project:**
+
+| | With files, for one developer | Served, for one or several people |
+|---|---|---|
+| Created by | `tyrocraft init` | `tyrocraft studio` where there is no project, `tyrocraft init --served` |
+| Workflows, prompts, settings | files, for Git | in the store |
+| Runs | SQLite, not encrypted | encrypted SQLite |
+
+**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. The key of a store can't be changed: copy the store to one with another key.
+
+`access.sqlite`, with the users, is encrypted with the same key. When a project moves to an encrypted store, its users are encrypted with the next start.
+
+- **A lost key means lost data.** Nobody can restore it. Keep a copy of the key, but not with the store or its backups.
+- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, workflows in folders.
+- Without the key, or with a wrong one, the store doesn't open. It is never opened or created unencrypted instead. An unencrypted file isn't converted: use `store copy`, both ways.
+- Writes take about twice as long as without encryption, reads about the same.
+- `sqlcipher3` has the zlib licence, SQLCipher in it a BSD one: whoever passes on an image or bundle with it includes its notice.
+
+### From a project with files to a served one
+
+In the folder of the project, with the Studio stopped:
+
+```bash
+tyrocraft init --served ../served
+tyrocraft store copy sqlcipher:///../served/studio.sqlite   # runs, Inbox, lessons, logs, schedules
+tyrocraft settings export > ../served/settings.json
+cp access.sqlite ../served/                                  # users, if there are any
+cd ../served
+tyrocraft assets import --workflows ../old/workflows --schemas ../old/schemas --prompts ../old/prompts
+tyrocraft settings import settings.json && rm settings.json
+tyrocraft studio
+```
+
+`../old` is the folder you came from. If it had the setting `max_token_days`, set it again: the export leaves it out. Delete `../old`, and its backups, once everything works: they aren't encrypted. A project of an earlier version whose workflows are in the store already needs only `tyrocraft store copy sqlcipher:///encrypted.sqlite`, and that location as its store in the settings.
+
+## PostgreSQL
+
+SQLite is the right store for a Studio on one machine, whatever its size. PostgreSQL is for workers on several machines. It needs the `postgres` extra (`pip install -e ".[postgres]"` in a checkout; the container image has it) and PostgreSQL 15 or newer.
+
+1. Create a database and a login that owns it:
+
+   ```sql
+   CREATE ROLE tyrocraft LOGIN PASSWORD '...';
+   CREATE DATABASE tyrocraft OWNER tyrocraft ENCODING 'UTF8' TEMPLATE template0;
+   ```
+
+2. Put the password into `TYROCRAFT_STORE_PASSWORD`, or `file:PATH` with the path of a file that has it. The usual places of PostgreSQL (`PGPASSWORD`, `~/.pgpass`) work too. A location with a password is refused, as locations are in settings and logs.
+3. Name the store in the project's `studio.json`:
+
+   ```json
+   {"assets": "store", "store": "postgresql://tyrocraft@db.example.com/tyrocraft"}
+   ```
+
+4. Start the Studio with `--settings studio.json`. It creates its tables. To bring a project along, run `tyrocraft store copy postgresql://tyrocraft@db.example.com/tyrocraft` in it before step 3, with the Studio stopped. It copies the project alone; with `--with-groups`, [the whole server](#a-whole-server). The same command with a `sqlite:///` or `sqlcipher:///` location brings it back.
+
+**What is where.** The option `schema` (default `tyrocraft`) names the project's schema. Others belong to it: `tyrocraft_access` (users, tokens, groups), `tyrocraft_server` (the server's log) and one per [group](access.md#groups). Several Studios can share a database if each has a `schema` of its own.
+
+**Security.** Everything in the database can be read by whoever administers it.
+
+- A connection to another machine needs TLS. By default the server's certificate is checked against the authorities that your machine trusts. For an authority of your own, add `&sslmode=verify-full&sslrootcert=/path/ca.crt`. `sslmode=require` encrypts without a check of who answers. Anything less is refused.
+- Encryption at rest is a matter of the database: an encrypted disk, or that of your provider.
+
+**When the connection is lost**, the Studio and the workers try for 30 seconds to get it back. What was being written in that moment fails, and a run with it, with the reason; nothing is stored by halves. You can [resume](running-workflows.md) such a run. A pooler such as PgBouncer has to work per transaction or session, not per statement.
+
+Why it is built this way: [ADR 0002](../adr/0002-postgresql.md).
+
+## Backup
+
+`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key: keep a copy of the key too, but elsewhere. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`. For PostgreSQL, use its own tools: `pg_dump --schema 'tyrocraft*' DATABASE > backup.sql` has the project with its users and all groups.
 
 ## The NoSQLEngine interface
 
-`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
+`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine`, `SQLiteEngine`, `SQLCipherEngine` and `PostgresEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). All are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
 
 **Methods**:
 - `insert(collection, document)`: Insert a single document, returns document ID
@@ -47,12 +123,13 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `drop_collection(collection)`: Remove an entire collection
 - `list_collections()`: List all collection names
 - `close()`: Close database connection
-- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite)
-- `snapshot()`: Context manager whose reads all see one state while others write (SQLite), or `None` if the engine can't
+- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite, across machines for PostgreSQL)
+- `snapshot()`: Context manager whose reads all see one state while others write (SQLite, PostgreSQL), or `None` if the engine can't
 - `optimize()`: Speed up queries, for regular maintenance (SQLite samples its indexes to choose the best one; TinyDB does nothing). The Studio and workers call it about once an hour; call it yourself for a store only your application uses
+- `undone(error)`: Whether the error is a lost connection in a transaction of which nothing was stored (PostgreSQL), so that it can be done again
 - `refresh()`: Drop cached data so the next read sees other processes' writes (TinyDB clears its query caches; SQLite needs nothing)
 
-**Query Operators** (TinyDB and SQLite implementations):
+**Query Operators:**
 - `$eq`: Equal (default if no operator specified)
 - `$gt`: Greater than
 - `$gte`: Greater than or equal
@@ -175,9 +252,25 @@ tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
 # Copied 238 documents to sqlite:///data/status.sqlite: 48 asset_snapshots, 69 workflow_node_runs, ...
 ```
 
-`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
+`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). That needs a [super admin's token](access.md#on-the-computer-that-runs-the-studio) in `TYROCRAFT_TOKEN`. Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
 
 In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
+
+### A whole server
+
+`--with-groups` also copies the users with their roles and tokens, and the project of every [group](access.md#groups). Stop the Studio and all workers first, then run it in the project:
+
+```bash
+tyrocraft store copy --with-groups --dry-run postgresql://tyrocraft@db.example.com/tyrocraft
+tyrocraft store copy --with-groups postgresql://tyrocraft@db.example.com/tyrocraft
+```
+
+- Groups keep their IDs, and tokens go on working. Browsers have to log in again, and the token that the Studio keeps for [commands on its computer](access.md#on-the-computer-that-runs-the-studio) isn't copied.
+- **Tokens work on both servers from then on**, and revoking one on the new server doesn't end it on the old one. Delete the old project once everything works, or revoke its tokens there.
+- **To PostgreSQL:** name the new store in `studio.json` afterwards, and start.
+- **To files**, such as `sqlcipher:///../new/studio.sqlite`: the folder has to exist and be another one than the project's. Users and groups are put beside the new store. Then write `{"assets": "store", "store": "sqlcipher:///studio.sqlite"}` into the new folder's `studio.json`.
+- Nothing may be at the targets yet. If something fails, what was made is removed again.
+- The server's own log stays behind.
 
 ## Storing Workflow Definitions with NoSQLEngine
 

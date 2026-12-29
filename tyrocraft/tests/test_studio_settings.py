@@ -145,17 +145,35 @@ def test_without_a_settings_file_settings_are_read_only(project: Path) -> None:
 
 
 def test_cli_reads_the_settings_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     settings = project / "custom.json"
     save_settings(settings, StudioSettings(workflows="flows", base_url="http://llm/v1"))
-    cli.main(["studio", "--store", str(project / "status.json"), "--settings", str(settings)])
+    cli.main(
+        [
+            "studio",
+            "--no-login",
+            "--store",
+            str(project / "status.json"),
+            "--settings",
+            str(settings),
+        ]
+    )
     with TestClient(serve.call_args.args[0]) as client:
         assert _files(client) == {"single_task_summary.json"}
         assert client.get("/api/settings").json()["file"] == str(settings)
 
     save_settings(settings, StudioSettings(workflows="nowhere"))
     with pytest.raises(SystemExit):
-        cli.main(["studio", "--store", str(project / "status.json"), "--settings", str(settings)])
+        cli.main(
+            [
+                "studio",
+                "--no-login",
+                "--store",
+                str(project / "status.json"),
+                "--settings",
+                str(settings),
+            ]
+        )
 
 
 def test_browse_lists_folders_anywhere(client: TestClient, project: Path) -> None:
@@ -224,18 +242,18 @@ def test_a_store_is_required(tmp_path: Path) -> None:
 def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.chdir(project)
     save_settings(project / "studio.json", StudioSettings(store="status.json"))
-    cli.main(["studio"])  # studio.json in the current directory
+    cli.main(["studio", "--no-login"])  # studio.json in the current directory
     with TestClient(serve.call_args.args[0]) as client:
         assert client.get("/api/settings").json()["store"] == str(project / "status.json")
 
     with pytest.raises(SystemExit):  # its directory must exist
-        cli.main(["studio", "--store", "sqlite:///new/s.sqlite"])
+        cli.main(["studio", "--no-login", "--store", "sqlite:///new/s.sqlite"])
     assert not (project / "new").exists()
     (project / "new").mkdir()
-    cli.main(["studio", "--store", "sqlite:///new/s.sqlite"])
+    cli.main(["studio", "--no-login", "--store", "sqlite:///new/s.sqlite"])
     with TestClient(serve.call_args.args[0]) as client:
         assert client.get("/api/settings").json()["store"] == f"sqlite:///{project}/new/s.sqlite"
         assert client.get("/api/runs").status_code == 200
@@ -245,15 +263,15 @@ def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
 def test_cli_without_store_or_settings_uses_the_home_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)  # no studio.json here
-    cli.main(["studio"])
+    cli.main(["studio", "--no-login"])
     home = tmp_path / "home" / ".tyrocraft"
     with TestClient(serve.call_args.args[0]) as client:
         body = client.get("/api/settings").json()
         assert body["file"] == str(home / "studio.json")
-        assert body["store"] == f"sqlite:///{home}/workflow_status.sqlite"
+        assert body["store"] == f"sqlcipher:///{home}/workflow_status.sqlite"
         assert body["settings"]["assets"] == "store"
         assert client.get("/api/runs").status_code == 200
         body_bytes = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
@@ -261,7 +279,10 @@ def test_cli_without_store_or_settings_uses_the_home_folder(
         saved = client.post("/api/workflows/mine.json", content=body_bytes, headers=headers)
         assert saved.status_code == 201 and saved.json()["revision"] == 1  # in the store
         assert "mine.json" in {w["file"] for w in client.get("/api/workflows").json()["workflows"]}
-    assert sorted(p.name for p in home.iterdir()) == ["studio.json", "workflow_status.sqlite"]
+    assert sorted(p.name for p in home.iterdir()) == [
+        "studio.json",
+        "workflow_status.sqlite",
+    ]
 
     with TestClient(serve.call_args.args[0]) as client:  # switch to files
         switched = client.put("/api/settings", json={"store": body["settings"]["store"]})
@@ -285,7 +306,7 @@ def test_cli_without_store_or_settings_uses_the_home_folder(
         assert client.get("/api/settings").json()["settings"]["workflows"] == "."
 
     save_settings(home / "studio.json", StudioSettings(store="sqlite:///other.sqlite"))
-    cli.main(["studio"])  # an existing file is kept
+    cli.main(["studio", "--no-login"])  # an existing file is kept
     with TestClient(serve.call_args.args[0]) as client:
         assert client.get("/api/settings").json()["store"] == f"sqlite:///{home}/other.sqlite"
 
@@ -296,9 +317,9 @@ def test_switching_to_a_new_tinydb_store_creates_it(
     saved = client.put("/api/settings", json={"store": "runs.json"})
     assert saved.status_code == 200
     assert saved.json()["store_after_restart"] == str(project / "runs.json")
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.chdir(project)
-    cli.main(["studio"])  # the restart opens it
+    cli.main(["studio", "--no-login"])  # the restart opens it
     with TestClient(serve.call_args.args[0]) as restarted:
         assert restarted.get("/api/runs").status_code == 200
     assert (project / "runs.json").is_file()

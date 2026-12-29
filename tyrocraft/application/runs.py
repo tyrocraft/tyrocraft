@@ -16,12 +16,16 @@ import logging
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -37,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import record_event
+from ..core.events import CLAIM, SCHEDULE, STARTED_WITH, record_event, starter_of
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -61,10 +65,12 @@ from ..core.status_logger import (
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_exceptions import WorkflowCancelledError, WorkflowError, root_cause
 from ..dry_run import DryRunClient
-from ..runtime.leases import expired
+from ..runtime.leases import HOLDER, TOKEN, expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
+from . import run_tokens
+from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
@@ -89,6 +95,8 @@ from .models import (
     ToolCall,
     dump,
 )
+from .roles import caller, signed
+from .visibility import check_may_act, for_caller, may_act
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -175,6 +183,50 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+#: Whether the run being started claims its requests for its starter (:func:`claiming`)
+_claims: ContextVar[bool] = ContextVar("claims", default=False)
+
+
+@contextmanager
+def claiming(ctx: "AppContext", asked: Optional[bool]) -> Iterator[None]:
+    """A block in which a request starts a run: whether its requests are claimed for whoever
+    asks (None: their preference).
+
+    Raises:
+        Invalid: They should be, but nobody is logged in
+    """
+    if asked and caller().user_id is None:
+        raise Invalid("claim: only for somebody who is logged in")
+    token = _claims.set(claims_by_default(ctx) if asked is None else asked)
+    try:
+        yield
+    finally:
+        _claims.reset(token)
+
+
+def _may_claim(ctx: "AppContext", starter: Record) -> Optional[str]:
+    """The name of a run's starter if they can answer its requests now, else None."""
+    try:
+        person = ctx.access.person(starter["user_id"], starter["only_group"], starter["max_role"])
+        person.check("act_on_escalation", ctx.group)
+    except ApplicationError:
+        return None
+    return person.name
+
+
+def _starter(
+    store: NoSQLEngine, started_by: Optional[Record], definition: Record, resumed: Optional[str]
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Whose run it is (the ID that :mod:`.visibility` goes by), and the name of who starts it. A
+    run that somebody else resumes stays whose it was: they want to see how it goes on."""
+    name = started_by["name"] if started_by else None
+    if resumed is not None and (whose := starter_of(store, resumed)) is not None:
+        return whose, name
+    if started_by is not None:
+        return started_by["user_id"], name
+    return (SCHEDULE, None) if SCHEDULED_TAG in definition.get("tags", []) else None
+
+
 def launch(
     ctx: "AppContext",
     run_id: str,
@@ -185,25 +237,50 @@ def launch(
 ) -> None:
     """Queue a run: its record (``queued``) and its job, in one transaction (the one
     place that starts execution); with ``resumes``, also its copy of the
-    checkpoints of the run it resumes, by the plan.
+    checkpoints of the run it resumes, by the plan. Who starts it, is the caller
+    (:func:`~.roles.caller`), never what a request says.
 
     A worker executes the job (:func:`execute_job`); the context's own worker is
     started and woken unless ``ctx.run_worker`` is off.
+
+    Raises:
+        Unauthorized, Forbidden, NotFound: The login of who starts it ended while the run was
+            prepared, or they may not start runs any more
     """
+    _check_starter(ctx)
     store = ctx.run_store()
     with store.transaction():
         if store.find_one(JOBS_COLLECTION, {"run_id": run_id}) is not None:
             return  # started at the same time with the same key (once())
+        started_by = run_tokens.starter(caller())
         WorkflowStatusLogger(store=store).workflow_queued(
-            run_id, definition, resumes[0] if resumes else None
+            run_id,
+            definition,
+            resumes[0] if resumes else None,
+            _starter(store, started_by, definition, resumes[0] if resumes else None),
+            started_by if _claims.get() else None,
+            started_by["token_id"] if started_by else None,
         )
         if resumes is not None:
             resumed_from, plan = resumes
             CheckpointStore(store).resume(
                 resumed_from, run_id, plan.docs, plan.fresh, plan.repeated[resumed_from]
             )
-        JobQueue(store).enqueue(run_id, kind, spec)
+        JobQueue(store).enqueue(run_id, kind, {**spec, "starter": started_by})
+    try:
+        # Once more, now that others see the run: whoever ends the login either finds the run
+        # (access.revoke_token) or ended it before this
+        _check_starter(ctx)
+    except Exception:  # also if it can't be looked up now
+        _cancel(ctx, run_id, caller().name)
+        raise
     _work_on(ctx, run_id)
+
+
+def _check_starter(ctx: "AppContext") -> None:
+    """Raise unless the caller of a request still may start runs."""
+    if (again := caller().again) is not None:
+        again().check("start_run", ctx.group)
 
 
 def _work_on(ctx: "AppContext", run_id: str) -> None:
@@ -222,7 +299,7 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
         return None
     worker, status = ctx.worker(), WorkflowStatusLogger(store=ctx.run_store())
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
+    while ctx.run_worker and time.monotonic() < deadline:  # not once the server stops
         run = status.get_run(run_id, include_nodes=False)
         if run is not None and run.status != QUEUED:
             return run
@@ -234,12 +311,29 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
     return None
 
 
-def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
-    """Record a run that ended before it started as failed."""
+def _fail_unfinished(store: NoSQLEngine, job: Record, error: str) -> None:
+    """Record the run of a job that ended with an error as failed, if nobody did: it never
+    started, or the store was gone just then. Else it would be unfinished without a worker."""
+    with store.transaction():
+        store.refresh()
+        claim = store.find_one(JOBS_COLLECTION, {"job_id": job.get("job_id")}) or {}
+        if any(claim.get(k) != job.get(k) for k in ("status", HOLDER, TOKEN)):
+            return  # the lease was over: another worker goes on with the run
+        _record_failed(store, job["run_id"], error)
+
+
+def _record_failed(store: NoSQLEngine, run_id: str, error: str) -> None:
+    """Record a run that no worker executes as failed, and its child runs, if they haven't ended."""
     status = WorkflowStatusLogger(store=store)
     run = status.get_run(run_id, include_nodes=False)
-    if run is not None and run.status == QUEUED:
-        status.workflow_finished(run_id, False, error=error)
+    for child in _unfinished_children(store, run_id):  # also of a run whose own end was stored
+        _record_failed(store, child.run_id, error)
+    if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED):
+        return
+    if run.status != QUEUED:
+        _forget_lost_attempt(store, run_id)
+        EscalationStore(store).drop_resumable(run_id)
+    status.workflow_finished(run_id, False, error=error)
 
 
 def _unfinished_children(store: NoSQLEngine, run_id: str) -> List[RunSummary]:
@@ -313,6 +407,9 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     project = current_project.set(ctx)  # the run's log records are this project's
     try:
         await _execute_job(ctx, job)
+    except Exception as e:  # e.g. no model any more
+        await asyncio.to_thread(_fail_unfinished, ctx.run_store(), job, str(e))
+        raise
     finally:
         current_project.reset(project)
 
@@ -320,6 +417,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
 async def _execute_job(ctx: "AppContext", job: Record) -> None:
     run_id, spec = job["run_id"], job["spec"]
     store = ctx.run_store()
+    await asyncio.to_thread(ctx.refresh_settings)
     run = await asyncio.to_thread(
         WorkflowStatusLogger(store=store).get_run, run_id, include_nodes=False
     )
@@ -331,31 +429,35 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
         return
     if run.status != QUEUED:
         await asyncio.to_thread(_forget_lost_attempt, store, run_id)
+    token = await asyncio.to_thread(run_tokens.issue, ctx, run_id, spec.get("starter"))
     try:
         run_logger = RunLogger(store, job=job)
-        run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
+        run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger, token)
         await asyncio.to_thread(check_model, run_engine, spec["definition"])
-        await _execute_run(
-            run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
-        )
-    except Exception as e:  # e.g. no model any more
-        await asyncio.to_thread(_fail_if_queued, store, run_id, str(e))
-        raise
+        await _execute_run(run_engine, run_logger, job, spec["definition"], spec["workflow_input"])
+    finally:
+        try:
+            run_tokens.revoke(ctx, token)  # not in a thread: that would be cancelled with the job
+        except Exception as e:  # the token is of no use either way: the run has ended
+            logger.warning("The token of run %s wasn't deleted: %s", run_id, e)
 
 
 async def _execute_run(
     engine: WorkflowEngine,
     run_logger: "RunLogger",
-    run_id: str,
+    job: Record,
     definition: Record,
     workflow_input: Any,
 ) -> None:
     """Run a workflow; the engine records the outcome."""
     try:
-        await engine.execute_async(definition, workflow_input, run_id=run_id)
+        await engine.execute_async(definition, workflow_input, run_id=job["run_id"])
     except Exception as e:  # recorded as a failed run by the engine's status logger
         logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
-        _fail_if_queued(run_logger.store, run_id, str(e))
+        await asyncio.to_thread(_fail_unfinished, run_logger.store, job, str(e))
+    else:
+        lost = "The end of the run couldn't be recorded: the store was unavailable"
+        await asyncio.to_thread(_fail_unfinished, run_logger.store, job, lost)
 
 
 def list_runs(
@@ -569,7 +671,9 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             plan = resumption.plan(run_id, start["definition"])
             warnings = _resume_warnings(ctx, status_logger, record, plan)
         build = _build(status_logger, record, descendants)
-        analytics = analytics_uc.kpis(ctx, status_logger, record.workflow_id, run_id)
+        stored = status_logger.store.find_one(status_logger.runs_collection, {"run_id": run_id})
+    with ctx.status(everything=True) as totals:
+        analytics = analytics_uc.kpis(ctx, totals, record.workflow_id, run_id)
     definitions = by_id_and_version(ctx.workflow_files())
     entry = definitions.get((record.workflow_id, str(record.version)))
     statuses, rejected = node_status([*nodes, *restored]), input_rejected(nodes)
@@ -599,6 +703,7 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "resume_warnings": warnings,
             "build": build,
             "analytics": analytics,
+            "may_act": may_act(ctx, stored or {}),
             "workflow_file": entry["file"] if entry else None,
             "diagram": diagram(entry["definition"], statuses, rejected) if entry else None,
             "graph": graph(entry["definition"], statuses, rejected) if entry else None,
@@ -690,7 +795,10 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
 
 
 def engine(
-    ctx: "AppContext", dry_run: bool, run_logger: Optional[RunLogger] = None
+    ctx: "AppContext",
+    dry_run: bool,
+    run_logger: Optional[RunLogger] = None,
+    run_token: Optional[str] = None,
 ) -> WorkflowEngine:
     """An engine for a run (with ``run_logger``) or for its preflight; without a model
     configured it only runs workflows that need none (:func:`check_model`)."""
@@ -702,8 +810,8 @@ def engine(
         schema_dirs=None if assets else ctx.schema_dirs,
         prompt_dirs=None if assets else ctx.prompt_dirs,
         workflows_dir=None if assets else ctx.workflows_dir,
-        escalations=EscalationStore(ctx.run_store()),
-        mcp_servers=ctx.mcp_config(),
+        escalations=EscalationStore(ctx.run_store(), may_claim=partial(_may_claim, ctx)),
+        mcp_servers=ctx.mcp_config(run_token),
         unattended_tools=ctx.settings.unattended_tools,
         builder_workflows=ctx.settings.builder_workflows,
         max_builder_workflows=ctx.settings.max_builder_workflows or MAX_BUILDER_WORKFLOWS,
@@ -795,7 +903,8 @@ def start_requested(ctx: "AppContext", asked: StartRunRequest) -> RunAccepted:
             started = start_draft_run(ctx, asked.definition or {}, asked.input, tags, run_id)
         return RunAccepted(run_id=started)
 
-    return once(ctx, asked.idempotency_key, _request("run", asked), start)
+    with claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, _request("run", asked), start)
 
 
 def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
@@ -813,17 +922,19 @@ def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
     metadata = request["task"].get("metadata")
     if isinstance(metadata, dict):
         metadata.pop("clarification_timestamp", None)
-    return once(ctx, asked.idempotency_key, request, start)
+    with claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, request, start)
 
 
 def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> RunResumed:
     """:func:`resume_run` as the request says; :func:`once` with its ``idempotency_key``."""
 
     def start(new_run_id: str) -> RunAccepted:
-        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id)
+        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id, asked.claim)
 
     request = {"resume": run_id, **_request("resume", asked)}
-    accepted = once(ctx, asked.idempotency_key, request, start)
+    with claiming(ctx, asked.claim):
+        accepted = once(ctx, asked.idempotency_key, request, start)
     if isinstance(accepted, RunResumed):
         return accepted
     return RunResumed(run_id=accepted.run_id, repeated=True, resumed_from=run_id)
@@ -831,7 +942,10 @@ def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> Ru
 
 def _request(kind: str, asked: BaseModel) -> Record:
     """What a repeated request has to have in common with the first."""
-    return {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    request = {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    if request.get("claim") is None:  # keys from before there was the field
+        request.pop("claim", None)
+    return request
 
 
 def start_draft_run(
@@ -882,6 +996,8 @@ def _dry_run_tagged(definition: Record) -> Record:
 
 #: The collection of idempotency keys, each with the run it started
 KEYS_COLLECTION = "idempotency_keys"
+#: The tag of the runs of schedules
+SCHEDULED_TAG = "scheduled"
 #: The tag of runs that an MCP client started
 MCP_TAG = "mcp"
 
@@ -899,6 +1015,12 @@ def once(
         return start(uuid.uuid4().hex)
     store = ctx.run_store()
     asked = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+    if (user_id := caller().user_id) is not None:
+        # Nobody learns of others' runs by a key they used. One from before there were users is
+        # the same request again
+        before = store.find_one(KEYS_COLLECTION, {"key": key, "request": asked})
+        whose = starter_of(store, before["run_id"]) if before else user_id
+        key = key if whose is None else f"{user_id}:{key}"
     with store.transaction():
         store.refresh()
         known = store.find_one(KEYS_COLLECTION, {"key": key})
@@ -907,7 +1029,7 @@ def once(
             record = {"key": key, "request": asked, "run_id": uuid.uuid4().hex}
             store.insert(KEYS_COLLECTION, record)
     if known is not None and known["request"] != asked:
-        raise Conflict(f"The idempotency key '{key}' was used for another request")
+        raise Conflict("This idempotency key was used for another request")
     run_id = (known or record)["run_id"]
     if known is not None and (running := _appears(ctx, key)):
         return RunAccepted(run_id=running, repeated=True)
@@ -1043,7 +1165,7 @@ def _resume(
     what that reuses and its warnings; ``dry_run`` False: with the engine of the run."""
     store = ctx.run_store()
     store.refresh()
-    status = WorkflowStatusLogger(store=store)
+    status = WorkflowStatusLogger(store=for_caller(ctx, store))
     run = status.get_run(run_id, include_nodes=False)
     if run is None:
         raise NotFound(f"No run '{run_id}'")
@@ -1114,7 +1236,7 @@ def _with_children(store: NoSQLEngine, run_id: str) -> List[str]:
     return [run_id, *(each for c in children for each in _with_children(store, c.run_id))]
 
 
-def _continue(ctx: "AppContext", run_id: str) -> bool:
+def _continue(ctx: "AppContext", run_id: str, claim: Optional[bool] = None) -> bool:
     """Let this process's worker go on with an unfinished run that no worker executes;
     False: the run has ended (or there is none).
 
@@ -1151,6 +1273,10 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
     check_model(run_engine, spec["definition"])
     if errors := run_engine.preflight(spec["definition"], spec["workflow_input"]):
         raise Invalid("The run can't go on here", errors)
+    if claim is not None:  # the run stays its starter's, its requests are for who goes on with it
+        for each in _with_children(store, run_id):
+            update = {CLAIM: run_tokens.starter(caller()) if claim else None}
+            store.update(status.runs_collection, {"run_id": each}, update)
     _work_on(ctx, run_id)
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while ctx.run_worker and time.monotonic() < deadline:
@@ -1170,11 +1296,13 @@ def resume_run(
     file: Optional[str] = None,
     from_node: Optional[str] = None,
     new_run_id: Optional[str] = None,
+    claim: Optional[bool] = None,
 ) -> RunResumed:
     """Go on with a run whose process has ended, if everything it asked is answered; else
     queue a new run that resumes a failed, cancelled or abandoned one with the same
     input: the definition it ran, or the listed workflow ``file`` (a changed version of
-    the same workflow). What had finished is restored from its checkpoints unless it
+    the same workflow). ``claim``: as asked for a run that goes on under its ID; a new one
+    follows :func:`claiming`. What had finished is restored from its checkpoints unless it
     changed (:mod:`~tyrocraft.core.resume`) or is ``from_node`` (one of the plan's
     ``from_nodes``) or after it; the timeout and token budget are
     fresh. The original run stays as it is.
@@ -1185,7 +1313,10 @@ def resume_run(
         Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
-    if file is None and from_node is None and _continue(ctx, run_id):
+    stored = for_caller(ctx, ctx.run_store()).find_one("workflow_runs", {"run_id": run_id})
+    if stored is not None:
+        check_may_act(ctx, stored)
+    if stored and file is None and from_node is None and _continue(ctx, run_id, claim):
         return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = new_run_id or uuid.uuid4().hex
@@ -1317,19 +1448,50 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
         NotFound: No such run
         Conflict: The run is no longer queued, running or suspended
     """
+    responder = signed(responder)
     if not isinstance(responder, str) or not responder.strip():
         raise Invalid("A responder name is required")
     with ctx.escalations() as store:
-        run = store.store.find_one(store.runs_collection, {"run_id": run_id})
+        run = for_caller(ctx, store.store).find_one(store.runs_collection, {"run_id": run_id})
         if run is None:
             raise NotFound(f"No run '{run_id}'")
+        check_may_act(ctx, run)
         if run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
             raise Conflict(f"Run '{run_id}' is {run.get('status')}: nothing to cancel")
-        cancelled = store.cancel_run(run_id, responder)
-    # Its worker reads the request; without one (its process has ended) it ends here
+    return RunCancelled(run_id=run_id, escalations_cancelled=_cancel(ctx, run_id, responder))
+
+
+def _cancel(ctx: "AppContext", run_id: str, responder: str) -> int:
+    """Ask a run to stop; how many of its escalations that cancelled."""
     run_store = ctx.run_store()
+    cancelled = EscalationStore(run_store).cancel_run(run_id, responder)
+    # Its worker reads the request; without one (its process has ended) it ends here
     queue, canceller = JobQueue(run_store), f"cancel:{uuid.uuid4().hex}"
     if (job := queue.claim(canceller, run_ids=[run_id])) is not None:
         _record_cancelled(run_store, run_id, responder)
         queue.finish(job["job_id"], canceller)
-    return RunCancelled(run_id=run_id, escalations_cancelled=cancelled)
+    return cancelled
+
+
+def _stop_run(ctx: "AppContext", run_id: str, responder: str) -> bool:
+    """Ask a run to stop, unless it has ended meanwhile; whether it was asked."""
+    store = ctx.run_store()
+    with store.transaction():
+        run = store.find_one("workflow_runs", {"run_id": run_id})
+        if run is None or run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
+            return False
+        _cancel(ctx, run_id, responder)
+    return True
+
+
+def _started_with(ctx: "AppContext", token_ids: List[str]) -> List[Record]:
+    """The unfinished runs of the group that were started with one of the personal tokens, without
+    those that belong to another run."""
+    store = ctx.run_store()
+    store.refresh()
+    active = {
+        "status": {"$in": [QUEUED, RUNNING, SUSPENDED]},
+        STARTED_WITH: {"$in": token_ids},
+        "parent_run_id": {"$exists": False},
+    }
+    return store.find(WorkflowStatusLogger(store=store).runs_collection, active)

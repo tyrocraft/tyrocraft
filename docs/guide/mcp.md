@@ -26,7 +26,7 @@ engine = WorkflowEngine(
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
 - **Secrets.** `${NAME}` in `command`, `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Servers in Python.** `"command": "${TYROCRAFT_PYTHON}"` starts the Python the framework runs in, which has its packages, whatever `python` is on the `PATH`. Set the variable to use another.
-- **Timeouts.** `timeout_seconds` (default 60) limits each tool call. *Settings → MCP servers* shows it.
+- **Timeouts.** `timeout_seconds` (default 60) limits each tool call. *Settings → MCP servers* shows it. A server that isn't ready 60 seconds after it was started or connected to is given up, and its process ended, at the latest when the run ends; the next use tries again.
 - **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
 - **Dry runs.** By default a dry run calls no tools: a tool node answers with a placeholder. With `"dry_run": true`, tool nodes call the server's tools in dry runs too, except those with `side_effects`; if a call fails, e.g. on a placeholder from an earlier step, its answer is a placeholder. Set it only for tools that are safe to try, as it is for the [basic tools](#basic-tools).
 - **On and off.** In a project (the Studio, its workers and the CLI), *Settings → MCP servers* lists every server with its tools, and switches each on or off. The setting `mcp_disabled` keeps what is off, e.g. `["crm", "basic-tools/convert_units"]`; your `mcp.json` stays as it is. The workflow builder doesn't choose what is off, and a workflow that names it fails validation. A server that is off isn't started or connected to. `GET /api/mcp-servers` returns the list, with why a server can't be reached.
@@ -110,7 +110,7 @@ The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as 
 claude mcp add --transport http tyrocraft http://127.0.0.1:8765/mcp
 ```
 
-- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Clients need a [token](access.md#commands-programs-and-mcp-clients), and may do what its user may; workflows get one by themselves. Requests from web pages of other hosts are refused.
 - **For workflows too.** Every project has the bundled [`mcp.json`](../../tyrocraft/mcp.json), which names this server `tyrocraft`, so a workflow's nodes can list its tools (`{"server": "tyrocraft", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
 - **Its address** in runs is `TYROCRAFT_MCP_URL`. `tyrocraft studio` sets it from `--host` and `--port` for its own runs; set it for an `tyrocraft worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 
@@ -123,7 +123,7 @@ claude mcp add tyrocraft -- tyrocraft mcp --settings /path/to/studio.json
 tyrocraft mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
 
-With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `TYROCRAFT_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
+With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. Clients send a [personal token](access.md#tokens) as `Authorization: Bearer <token>`, or the server's own from `TYROCRAFT_MCP_TOKEN`, which may do everything. With `--server` only the latter works. `--no-token` serves everybody who reaches the address, for networks you trust.
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Kind | Does |
@@ -137,7 +137,7 @@ With `--http`, requests from web pages of other hosts are refused, as are host n
 | `get_available_tools(search, offset)` | reads | The tools that a workflow's task and tool nodes may call, with the `input_schema` of their arguments. `side_effects`: each call asks a person. |
 | `get_available_models(offset)` | reads | The models a task node may name (`selected_model`). `default_model`: the one for nodes that name none. |
 | `build_workflow(task_name, task_description, clarifications, dry_run, without_model, idempotency_key)` | adds | Start building a workflow for a task with the prebuilt workflow builder. |
-| `execute_workflow(file, workflow_input, dry_run, idempotency_key)` | acts | Start a run of a workflow; returns its `run_id` at once. |
+| `execute_workflow(file, workflow_input, dry_run, idempotency_key, claim)` | acts | Start a run of a workflow; returns its `run_id` at once. |
 | `get_execution_status(run_id, output_path)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
 | `get_node_execution(run_id, node_run_id, path, offset)` | reads | One node execution of a run, to find out why it failed or did what it did. |
 | `get_execution_events(run_id, after, wait_seconds, limit)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. |

@@ -284,6 +284,8 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="logs.js" defer>',
         '<script src="help.js" defer>',
         '<script src="access.js" defer>',
+        '<script src="login.js" defer>',
+        '<script src="users.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -337,9 +339,9 @@ def test_cli_serves_on_localhost(
     store_path: Path, runs: Dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = Mock()
-    monkeypatch.setattr("uvicorn.run", run)
+    monkeypatch.setattr(cli, "_serve", run)
 
-    cli.main(["studio", "--store", str(store_path), "--workflows", str(EXAMPLES_DIR)])
+    cli.main(["studio", "--no-login", "--store", str(store_path), "--workflows", str(EXAMPLES_DIR)])
 
     assert run.call_args.kwargs == {"host": "127.0.0.1", "port": 8765}
 
@@ -359,9 +361,10 @@ def test_cli_tells_runs_where_its_mcp_server_is(
     args: list[str],
     url: str,
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
     monkeypatch.setattr(os, "environ", {**os.environ})
     os.environ.pop(MCP_URL_VARIABLE, None)
+    monkeypatch.setattr(cli, "_keep_token", Mock())
     cli.main(["studio", "--store", str(store_path), *args])
     assert os.environ[MCP_URL_VARIABLE] == url
 
@@ -963,15 +966,33 @@ def test_cli_passes_schema_directories(
     second.mkdir()
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
     cli.main(
-        ["studio", "--store", str(store_path), "--schemas", str(first), "--schemas", str(second)]
+        [
+            "studio",
+            "--no-login",
+            "--store",
+            str(store_path),
+            "--schemas",
+            str(first),
+            "--schemas",
+            str(second),
+        ]
     )
 
     assert create_app_spy.call_args.args[2] == [first, second]
     with pytest.raises(SystemExit):
-        cli.main(["studio", "--store", str(store_path), "--schemas", str(tmp_path / "missing")])
+        cli.main(
+            [
+                "studio",
+                "--no-login",
+                "--store",
+                str(store_path),
+                "--schemas",
+                str(tmp_path / "missing"),
+            ]
+        )
 
 
 # ------------------------------------------------------------ prompt templates
@@ -1045,9 +1066,9 @@ def test_cli_passes_prompt_directories(
     mine.mkdir()
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
-    cli.main(["studio", "--store", str(store_path), "--prompts", str(mine)])
+    cli.main(["studio", "--no-login", "--store", str(store_path), "--prompts", str(mine)])
 
     assert create_app_spy.call_args.args[3] == [mine]
 
@@ -1287,11 +1308,20 @@ def test_cli_configures_the_model(
 ) -> None:
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
     cli.main(
-        ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
+        [
+            "studio",
+            "--no-login",
+            "--store",
+            str(store_path),
+            "--base-url",
+            "http://llm:8000/v1",
+            "--model",
+            "m",
+        ]
     )
 
     assert create_app_spy.call_args.args[5] == "m"
@@ -1302,10 +1332,10 @@ def test_cli_configures_the_model(
         "m",
     )
     assert settings["api_key_set"] and settings["overridden"] == ["base_url", "model"]
-    cli.main(["studio", "--store", str(store_path)])
+    cli.main(["studio", "--no-login", "--store", str(store_path)])
     assert create_app_spy.call_args.args[4:] == (None, None, None, None)
     with pytest.raises(SystemExit):
-        cli.main(["studio", "--store", str(store_path), "--model", "m"])
+        cli.main(["studio", "--no-login", "--store", str(store_path), "--model", "m"])
 
 
 def test_input_to_start_from_without_an_example(run_store_path: Path) -> None:
@@ -1750,13 +1780,22 @@ def test_cli_passes_the_mcp_configuration(
     config.write_text('{"mcpServers": {}}')
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
-    cli.main(["studio", "--store", str(store_path), "--mcp", str(config)])
+    cli.main(["studio", "--no-login", "--store", str(store_path), "--mcp", str(config)])
 
     assert create_app_spy.call_args.args[6] == config
     with pytest.raises(SystemExit):
-        cli.main(["studio", "--store", str(store_path), "--mcp", str(tmp_path / "missing.json")])
+        cli.main(
+            [
+                "studio",
+                "--no-login",
+                "--store",
+                str(store_path),
+                "--mcp",
+                str(tmp_path / "missing.json"),
+            ]
+        )
 
 
 # --------------------------------------------------------- Clarify a task (#180)
@@ -2063,13 +2102,24 @@ def test_cli_passes_the_model_registry(
     registry.write_bytes(b"")
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
-    cli.main(["studio", "--store", str(store_path), "--model-registry", str(registry)])
+    cli.main(
+        ["studio", "--no-login", "--store", str(store_path), "--model-registry", str(registry)]
+    )
 
     assert create_app_spy.call_args.args[7] == str(registry)
     with pytest.raises(SystemExit):
-        cli.main(["studio", "--store", str(store_path), "--model-registry", str(tmp_path / "no")])
+        cli.main(
+            [
+                "studio",
+                "--no-login",
+                "--store",
+                str(store_path),
+                "--model-registry",
+                str(tmp_path / "no"),
+            ]
+        )
 
 
 # ------------------------------------------------------------------ schemas (#189)

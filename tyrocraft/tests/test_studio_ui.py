@@ -382,6 +382,7 @@ def test_app_bar_has_the_sections_a_more_menu_and_the_inbox() -> None:
         "help",
         "theme",
         "settings",
+        "me",
     ]
     assert '<script src="lib.js" defer>' in index
 
@@ -1964,7 +1965,7 @@ import uvicorn
 from tyrocraft.core.dependency_graph import execution_plan  # noqa: E402
 from tyrocraft.studio import create_app
 
-app = create_app(sys.argv[1], schedule_interval_seconds=None)
+app = create_app(sys.argv[1], schedule_interval_seconds=None, login=False)
 logger = logging.getLogger("tyrocraft.tests.log_page")
 written = itertools.count(1)
 

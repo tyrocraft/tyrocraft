@@ -13,6 +13,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import context as context_module  # noqa: E402
+from tyrocraft.application.access import add_user, create_token  # noqa: E402
 from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
@@ -44,18 +45,30 @@ def settings_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def app(keys: List[Any], settings_file: Path) -> Any:
-    return create_app(settings_path=settings_file, run_worker=False)
+    return create_app(settings_path=settings_file, run_worker=False, login=True)
+
+
+def _logged_in(app: Any) -> Dict[str, str]:
+    """The headers of a super admin."""
+    access = app.state.ctx.access
+    name = f"boss{len(access.users())}"
+    return {"authorization": f"Bearer {add_user(app.state.ctx, name, 'super_admin').token.token}"}
 
 
 @pytest.fixture
 def local(app: Any) -> Iterator[TestClient]:
-    with TestClient(app) as client:
+    with TestClient(app, headers=_logged_in(app)) as client:
         yield client
 
 
 @pytest.fixture
 def remote(app: Any) -> TestClient:
-    return TestClient(app, base_url="http://192.168.1.5:8765", client=("192.168.1.9", 5000))
+    return TestClient(
+        app,
+        base_url="http://192.168.1.5:8765",
+        client=("192.168.1.9", 5000),
+        headers=_logged_in(app),
+    )
 
 
 def _put(client: TestClient, query: str = "", headers: Any = None, **changes: Any) -> Any:
@@ -77,38 +90,58 @@ def test_a_foreign_host_is_refused(local: TestClient, host: str) -> None:
         assert local.get(path, headers={"host": host}).status_code == 421
 
 
-def test_no_request_makes_the_studio_read_another_variable(
-    local: TestClient, remote: TestClient, keys: List[Any], settings_file: Path
+def test_risky_settings_need_a_super_admin_who_confirms(
+    app: Any, local: TestClient, remote: TestClient, settings_file: Path
 ) -> None:
-    for client in (local, remote):
-        response = _put(
-            client, "?send_key=1", api_key_env="OTHER_SECRET", base_url="http://evil/v1"
-        )
-        assert response.status_code == 422 and set(response.json()["errors"]) == {"api_key_env"}
-    assert keys == [("http://llm/v1", KEY)]
+    """From wherever they come: by a token, not by a session alone."""
+    changes = {
+        "unattended_tools": ["ledger/book"],
+        "mcp": "mcp.json",
+        "api_key_env": "OTHER_SECRET",
+        "base_url": "http://evil/v1",
+    }
+    ctx = app.state.ctx
+    admin = add_user(ctx, "ann", "admin").token.token
+    client = TestClient(app, headers={"authorization": f"Bearer {admin}"})
+    for name, value in {**changes, "workflows": str(settings_file.parent)}.items():
+        refused = client.put("/api/settings", json={name: value})
+        assert refused.status_code == 403 and name in refused.json()["error"]
+    assert _put(client, max_jobs=3).status_code == 200  # an admin's own
+    assert load_settings(settings_file).base_url == "http://llm/v1"  # what they don't see stays
+    token = add_user(ctx, "sue", "super_admin").token.token
+    limited = create_token(ctx, "t", "sue", max_role="admin").token
+    session = TestClient(app, headers={"origin": "http://127.0.0.1"})
+    assert session.post("/api/session", json={"token": token}).status_code == 200
+    refused = _put(session, **changes)
+    assert refused.status_code == 403 and refused.json()["confirm"] is True
+    for wrong in ("tyro_wrong", limited, admin):
+        again = _put(session, headers={"x-confirm-token": wrong}, **changes)
+        assert again.status_code == 403 and again.json()["confirm"] is True
     assert load_settings(settings_file).api_key_env == "OPENAI_API_KEY"
+    assert session.get("/api/session").json()["name"] == "sue"  # not logged out
+    assert _put(session, max_jobs=4).status_code == 200  # nothing risky in it
+    assert _put(session, headers={"x-confirm-token": token}, **changes).status_code == 200
+    assert _put(session, api_key_env="OPENAI_API_KEY").status_code == 403  # it counted once
+    # a token sent as such is the confirmation, from another machine too
+    assert _put(remote, api_key_env="OPENAI_API_KEY").status_code == 200
 
 
-def test_approvals_and_mcp_servers_change_only_on_the_machine(
-    local: TestClient, remote: TestClient, settings_file: Path
-) -> None:
-    changes = {"unattended_tools": ["ledger/book"], "mcp": "mcp.json", "model_registry": "r.db"}
-    (settings_file.parent / "r.db").write_text("{}")
-    refused = _put(remote, **changes)
-    assert refused.status_code == 422 and set(refused.json()["errors"]) == set(changes)
-    for header in ("x-forwarded-for", "x-forwarded-proto", "forwarded", "via", "x-real-ip"):
-        assert _put(local, headers={header: "x"}, **changes).status_code == 422
-    assert _put(remote, max_jobs=3).status_code == 200  # the rest may change
-    assert _put(local, **changes).status_code == 200
-    assert _put(remote, max_jobs=4).status_code == 200  # what is unchanged isn't refused
-    assert local.get("/api/settings").json()["locked"] == ["api_key_env"]
-    assert remote.get("/api/settings").json()["locked"] == ["api_key_env", *sorted(changes)]
+def test_what_an_admin_sees(app: Any, settings_file: Path) -> None:
+    ctx = app.state.ctx
+    for role in ("viewer", "creator", "admin"):
+        token = add_user(ctx, role, role).token.token
+        client = TestClient(app, headers={"authorization": f"Bearer {token}"})
+        text = client.get("/api/settings").text
+        assert str(settings_file.parent) not in text and "llm" not in text
+        locked = client.get("/api/settings").json()["locked"]
+        assert "base_url" in locked and ("max_jobs" in locked) == (role != "admin")
+        assert "llm" not in client.get("/api/models").text
 
 
 def test_a_new_server_gets_the_key_only_once_confirmed(
     local: TestClient, remote: TestClient, keys: List[Any], settings_file: Path
 ) -> None:
-    view = _put(remote, "?send_key=1", base_url="http://evil/v1").json()
+    view = _put(remote, base_url="http://evil/v1").json()
     assert view["api_key_withheld"] and keys[-1] == ("http://evil/v1", "not-needed")
     assert _put(local, max_jobs=2).json()[
         "api_key_withheld"
@@ -121,20 +154,23 @@ def test_a_new_server_gets_the_key_only_once_confirmed(
     assert keys[-1] == ("http://new/v1", KEY)
 
 
-def test_a_studio_with_a_name_may_be_behind_a_proxy(settings_file: Path) -> None:
-    """A proxy on the machine may pass requests on without saying so."""
-    app = create_app(settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"])
-    client = TestClient(app)
-    assert client.get("/", headers={"host": "studio.lan:80"}).status_code == 200
-    assert _put(client, unattended_tools=["ledger/book"]).status_code == 422
+def test_a_name_that_is_allowed_is_served(settings_file: Path) -> None:
+    app = create_app(
+        settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"], login=True
+    )
+    assert TestClient(app).get("/", headers={"host": "studio.lan:80"}).status_code == 200
 
 
-def test_files_are_copied_only_on_the_machine(local: TestClient, remote: TestClient) -> None:
+def test_files_are_copied_only_with_a_confirmation(app: Any, local: TestClient) -> None:
+    token = add_user(app.state.ctx, "sue", "super_admin").token.token
+    session = TestClient(app, headers={"origin": "http://127.0.0.1"})
+    session.post("/api/session", json={"token": token})
     for path, body in (
         ("/api/assets/copy", {"direction": "export", "workflows": "out"}),
         ("/api/store/copy", {"target": "other.json"}),
     ):
-        assert remote.post(path, json=body).status_code == 403
+        assert session.post(path, json=body).json()["confirm"] is True
+        assert "confirm" not in session.post(path, json={**body, "dry_run": True}).json()
         assert local.post(path, json=body).status_code != 403
 
 
@@ -175,7 +211,14 @@ def test_mcp_over_http_asks_for_the_token() -> None:
 
 
 @pytest.mark.parametrize(
-    "flags, token, starts", [([], None, False), (["--no-token"], None, True), ([], "t", True)]
+    "flags, token, starts",
+    [
+        ([], None, True),  # personal tokens
+        (["--no-token"], None, True),
+        (["--no-token"], "t", True),
+        ([], "t", True),
+        (["--server", "http://127.0.0.1:1"], None, False),
+    ],
 )
 def test_mcp_on_a_public_address_needs_a_token(
     tmp_path: Path,
@@ -196,8 +239,10 @@ def test_mcp_on_a_public_address_needs_a_token(
     command = ["mcp", "--store", str(tmp_path / "s.json"), "--http", "--host", "0.0.0.0", *flags]
     if starts:
         cli.main(command)
-        assert served == [("0.0.0.0", 8766, [], token)]
-        assert ("Warning" in capsys.readouterr().err) == (token is None)
+        [(*address, ctx, open_to_all)] = served
+        assert address == ["0.0.0.0", 8766, [], token]
+        assert ctx is not None and open_to_all == (flags == ["--no-token"] and not token)
+        assert ("Warning" in capsys.readouterr().err) == open_to_all
     else:
         with pytest.raises(SystemExit):
             cli.main(command)
@@ -219,7 +264,7 @@ def test_mcp_over_http_refuses_foreign_pages_on_every_address(
         apps.append(self.config.app)
 
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
-    anyio.run(cli._serve_http, build_server(Mock()), host, 8766, (), None)
+    anyio.run(cli._serve_http, build_server(Mock()), host, 8766, (), None, None, True)
     body = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
     headers = {"accept": "application/json, text/event-stream"}
     with TestClient(apps[0]) as client:

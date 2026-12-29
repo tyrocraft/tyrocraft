@@ -16,8 +16,9 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
 | `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the bundled ones; calls to side-effecting tools wait for approval in the Inbox |
 | `--model-registry FILE` | Model registry (see populate_model_registry.py) the workflow builder chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
-| `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.tyrocraft/studio.json, created with a SQLite store that keeps the assets too); the flags above override it until the next save there |
+| `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.tyrocraft/studio.json; the Studio creates a missing one, with an encrypted store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
+| `--group NAME` | The group whose project to work on (default: the server's own, the group default) |
 | `--json` | Print the API's JSON body |
 <!-- END GENERATED: cli-options -->
 
@@ -26,13 +27,15 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments | Project options | Does |
 |---|---|---|---|
-| `tyrocraft studio` | `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` | all but `--server`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
-| `tyrocraft worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
+| `tyrocraft studio` | `--host HOST` `--port PORT` `--no-browser` `--no-login` `--trusted-proxy ADDRESS` `--user-header NAME` `--allowed-host NAME` `--no-worker` `--max-server-jobs N` | all but `--server`, `--group`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
+| `tyrocraft worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` `--max-server-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
 | `tyrocraft mcp` | `--http` `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` `--no-token` `--tools SETS` `--read-only` `--workflow-tool FILE` | all but `--json` | Serve the framework as an MCP server (stdio): list, build, save, validate and run workflows, with the studio's settings, store and runs |
 | `tyrocraft assets import` | `[store]` `--author AUTHOR` `--dry-run` | all but `--assets`, `--base-url`, `--model`, `--mcp`, `--model-registry`, `--json` | Save the files of the directories given in the store, as new versions |
-| `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
-| `tyrocraft store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
-| `tyrocraft init` | `[directory]` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
+| `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server`, `--group` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
+| `tyrocraft store copy` | `[source]` `target` `--dry-run` `--with-groups` | `--store`, `--settings`, `--server`, `--group` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
+| `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings`, `--group` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
+| `tyrocraft store key` | `--show` | none | Say where the key of this account's encrypted stores is |
+| `tyrocraft init` | `[directory]` `--served` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
 | `tyrocraft run` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | Run a workflow file, wait for it and print the result |
 | `tyrocraft workflows list` |  | all | List the workflows: yours, and those of the package |
 | `tyrocraft workflows get` | `file` | all | Show a workflow, whether it is valid and what input it takes |
@@ -40,19 +43,20 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft workflows save` | `file` `FILE` `--replaces REPLACES` `--author AUTHOR` | all | Save a valid workflow definition in the project |
 | `tyrocraft workflows history` | `kind` `path` | all | List the saved versions of a workflow, schema or prompt |
 | `tyrocraft workflows export` | `file` `--mode MODE` | all | Print a workflow as a file: as saved, self-contained or as a BPMN diagram |
+| `tyrocraft workflows copy` | `file` `to_group` `[name]` | all | Copy a workflow to another group, with the schemas and prompts it uses |
 | `tyrocraft schemas list` |  | all | List the schemas: yours, and those of the package |
 | `tyrocraft schemas get` | `name` | all | Show a schema, with its references resolved, and who uses it |
 | `tyrocraft runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | List runs, newest first |
 | `tyrocraft runs get` | `run_id` `--output-only` | all | Show how a run went, step by step, and its output |
 | `tyrocraft runs node` | `run_id` `node_run_id` | all | Show one step of a run: its input and output, and its errors |
-| `tyrocraft runs start` | `file` `--input JSON` `--dry-run` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Run one of the project's workflows and print the result |
-| `tyrocraft runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Go on with a run that failed, was cancelled or waited for a person |
+| `tyrocraft runs start` | `file` `--input JSON` `--dry-run` `--idempotency-key IDEMPOTENCY_KEY` `--no-claim` `--wait` `--output-only` | all | Run one of the project's workflows and print the result |
+| `tyrocraft runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--idempotency-key IDEMPOTENCY_KEY` `--no-claim` `--wait` `--output-only` | all | Go on with a run that failed, was cancelled or waited for a person |
 | `tyrocraft runs resume-plan` | `run_id` `--file FILE` `--from-node FROM_NODE` | all | Show what resuming a run would keep and what it would run again |
 | `tyrocraft runs cancel` | `run_id` `--responder RESPONDER` | all | Stop a run |
 | `tyrocraft runs events` | `run_id` `--after AFTER` `--follow` | all | List what happened in a run, or follow it |
 | `tyrocraft events` | `--after AFTER` `--limit LIMIT` | all | List what happened in all runs |
 | `tyrocraft logs` | `--before BEFORE` `--after AFTER` `--level LEVEL` `--source SOURCE` `--workflow-id WORKFLOW_ID` `--q Q` `--limit LIMIT` | all | Search the log of all runs |
-| `tyrocraft build` | `JSON` `--dry-run` `--without-model` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Have a workflow built from a description of the task |
+| `tyrocraft build` | `JSON` `--dry-run` `--without-model` `--idempotency-key IDEMPOTENCY_KEY` `--no-claim` `--wait` `--output-only` | all | Have a workflow built from a description of the task |
 | `tyrocraft bpmn read` | `FILE` `--calls JSON` | all | Show what a BPMN file contains and what is left open in it |
 | `tyrocraft bpmn build` | `FILE` `--leave-out` `--clarify` `--dry-run` `--without-model` `--calls JSON` `--wait` `--output-only` | all | Have a workflow built from a BPMN file |
 | `tyrocraft escalations list` | `--status STATUS` `--run-id RUN_ID` `--claimed-by CLAIMED_BY` `--unclaimed` `--limit LIMIT` | all | List what runs ask or asked |
@@ -60,6 +64,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft escalations claim` | `escalation_id` `--responder RESPONDER` | all | Say that you answer a request, so that nobody else does |
 | `tyrocraft escalations release` | `escalation_id` `--responder RESPONDER` | all | Give back a request you claimed |
 | `tyrocraft escalations resolve` | `escalation_id` `--responder RESPONDER` `--action ACTION` `--response JSON` `--idempotency-key IDEMPOTENCY_KEY` | all | Answer a request; its run goes on |
+| `tyrocraft escalations take-over` | `escalation_id` `--responder RESPONDER` `--holder HOLDER` | all | Claim a request that somebody else holds, who may be away |
 | `tyrocraft schedules list` |  | all | List the schedules and when they run next |
 | `tyrocraft schedules get` | `schedule_id` | all | Show one schedule |
 | `tyrocraft schedules create` | `JSON` | all | Run a workflow at set times |
@@ -67,7 +72,9 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft schedules delete` | `schedule_id` | all | Delete a schedule |
 | `tyrocraft schedules check` | `file` `cron` `--timezone TIMEZONE` | all | Check a cron expression and show the next times |
 | `tyrocraft settings get` |  | all | Show the project's settings |
-| `tyrocraft settings set` | `JSON` `--send-key` | all | Change settings of the project; the others stay as they are |
+| `tyrocraft settings set` | `JSON` `--send-key` `--replaces REPLACES` | all | Replace the project's settings; those left out get their default, except max_token_days, which stays |
+| `tyrocraft settings export` |  | all | Print the settings to take to another project, with the MCP configuration |
+| `tyrocraft settings import` | `JSON` | all | Take over exported settings; those left out stay as they are |
 | `tyrocraft recommendations list` | `--status STATUS` | all | List the recommendations of all workflows |
 | `tyrocraft recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | Propose a new prompt or output schema for a step |
 | `tyrocraft recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | Mark a workflow's recommendations as seen |
@@ -91,6 +98,27 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft lessons unpin` | `lesson_id` | all | Use a lesson only while it is among the most relevant |
 | `tyrocraft lessons delete` | `lesson_id` | all | Delete a lesson |
 | `tyrocraft lessons delete-old` | `--workflow-id WORKFLOW_ID` | all | Delete a workflow's lessons of earlier prompts and schemas |
+| `tyrocraft users list` |  | all | List the users with their roles |
+| `tyrocraft users members` |  | all | List who has a role in the group |
+| `tyrocraft users add` | `name` `--role ROLE` `--expires EXPIRES` | all | Add a user and print their first token, which is only shown then |
+| `tyrocraft users set-role` | `name` `role` | all | Change what a user may do |
+| `tyrocraft users disable` | `name` | all | Lock a user out; their tokens stop working at once |
+| `tyrocraft users enable` | `name` | all | Let a disabled user in again, with the tokens they had |
+| `tyrocraft users remove` | `name` | all | Delete a user and their tokens |
+| `tyrocraft users link` | `name` | all | Print a link that logs a user in once |
+| `tyrocraft users changes` | `--limit LIMIT` | all | List who changed which user, role or token, newest first |
+| `tyrocraft groups list` |  | all | List the groups, your role in each and how many requests wait there |
+| `tyrocraft groups create` | `name` | all | Make a group with an encrypted project of its own |
+| `tyrocraft groups rename` | `name` `new_name` | all | Give a group another name |
+| `tyrocraft groups delete` | `name` `confirm` | all | Stop a group's runs and delete all of its data |
+| `tyrocraft logins list` | `--user USER` `--limit LIMIT` | all | List where your tokens and logins were used, with warnings of what may not be you |
+| `tyrocraft logins seen` | `until` | all | Say that you know what logins list warned of |
+| `tyrocraft logins end` | `login_id` | all | Log a browser out |
+| `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
+| `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` `--only-from ONLY_FROM` | all | Create a token and print it, which is only possible then |
+| `tyrocraft tokens revoke` | `token_id` `--stop-runs` | all | Make a token invalid at once, with those made with it |
+| `tyrocraft tokens runs` | `token_id` | all | List the unfinished runs that were started with a token |
+| `tyrocraft tokens changes` | `--user USER` `--limit LIMIT` | all | List who changed your tokens, login links and roles, newest first |
 | `tyrocraft models` | `--refresh` | all | List the models that can be used |
 | `tyrocraft tools` |  | all | List the tools that workflows can call |
 | `tyrocraft mcp-servers` |  | all | List the MCP servers, and whether they can be reached |

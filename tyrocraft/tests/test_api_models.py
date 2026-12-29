@@ -3,6 +3,7 @@ which OpenAPI describes, and the client contract over HTTP reaches every JSON
 route with bodies that match their models."""
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Type
 
 import pytest
@@ -13,6 +14,8 @@ from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
+from tyrocraft import cli
+from tyrocraft.application.access import add_user, login_link  # noqa: E402
 from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.client import Client, HttpClient  # noqa: E402
@@ -142,6 +145,38 @@ class TestResponsesMatchTheirModels(ClientContract):
         if ran == {name for name in dir(cls) if name.startswith("test_")}:
             routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
             assert routes - REACHED == set()
+
+    def test_a_browser_logs_in_and_out(self, tmp_path: Path) -> None:
+        app = create_app(tmp_path / "s.sqlite", login=True)
+        code = login_link(app.state.ctx, add_user(app.state.ctx, "alex").user.name).path[8:]
+        http = TestClient(checking(app), headers={"origin": "http://127.0.0.1"})
+        assert http.post("/api/session", json={"code": code}).json()["name"] == "alex"
+        assert http.get("/api/session").json()["name"] == "alex"
+        asked = {"claim_requests": True}
+        assert http.put("/api/session", json=asked).json()["claim_requests"] is True
+        until = http.get("/api/logins").json()["until"]
+        assert http.post("/api/logins/seen", json={"until": until}).json()["logins"][0]["here"]
+        assert http.delete("/api/session").json()["name"] is None
+        code = login_link(app.state.ctx, "alex").path[8:]
+        http.post("/api/session", json={"code": code})
+        [login] = http.get("/api/logins").json()["logins"]
+        assert http.delete(f"/api/logins/{login['login_id']}").json()["deleted"]
+
+    def test_groups_are_made_and_deleted(self, tmp_path: Path) -> None:
+        pytest.importorskip("sqlcipher3")
+        cli.main(["init", "--served", str(tmp_path / "p")])
+        app = create_app(settings_path=tmp_path / "p" / "studio.json")
+        http = TestClient(checking(app))
+        made = http.post("/api/groups", json={"name": "hr"})
+        assert made.status_code == 201 and made.json()["name"] == "hr"
+        copy = {"file": "prebuilt:clarify_task.json", "to_group": "hr"}
+        assert http.post("/api/workflow-copies", json=copy).json()["valid"]
+        renamed = http.put("/api/groups/hr", json={"name": "people"}).json()
+        assert renamed["group_id"] == made.json()["group_id"]
+        confirm = {"confirm": "people"}
+        assert http.post("/api/groups/people/delete", json=confirm).json()["deleted"]
+        assert [g["name"] for g in http.get("/api/groups").json()["groups"]] == ["default"]
+        app.state.ctx.close()
 
     @pytest.fixture
     def client(self, project: Project) -> Iterator[Client]:

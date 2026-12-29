@@ -30,7 +30,7 @@ A new operation: its use case, one ``@operation`` here, its route (and a
 
 import functools
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Callable,
@@ -51,11 +51,14 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from tyrocraft.application import access as access_uc
+from tyrocraft.application import activity as activity_uc
 from tyrocraft.application import analytics as analytics_uc
 from tyrocraft.application import assets as assets_uc
 from tyrocraft.application import bpmn as bpmn_uc
 from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import events as events_uc
+from tyrocraft.application import groups as groups_uc
 from tyrocraft.application import improvement as improvement_uc
 from tyrocraft.application import lessons as lessons_uc
 from tyrocraft.application import logs as logs_uc
@@ -89,6 +92,7 @@ class Call(Generic[M]):
     body: Any = None
     content: Optional[str] = None
     download: bool = False
+    operation: str = ""  # its name, in the table of roles
 
 
 class Operation(Generic[P, M]):
@@ -113,7 +117,7 @@ class Operation(Generic[P, M]):
         request = self.request
 
         def operation(*args: Any, **kwargs: Any) -> Any:
-            return client.send(request(*args, **kwargs))
+            return client.send(replace(request(*args, **kwargs), operation=request.__name__))
 
         return functools.update_wrapper(operation, request)
 
@@ -155,9 +159,9 @@ def _start_build(ctx: AppContext, body: Record) -> models.RunAccepted:
     return runs_uc.build_requested(ctx, models.StartBuildRequest.model_validate(body))
 
 
-def _save_settings(ctx: AppContext, document: Any) -> models.SettingsView:
+def _save_settings(ctx: AppContext, document: Any, replaces: Optional[str]) -> models.SettingsView:
     settings_uc.check_editable(ctx)
-    return settings_uc.save_settings(ctx, document)
+    return settings_uc.save_settings(ctx, document, replaces=replaces)
 
 
 def _given(**fields: Any) -> Record:
@@ -351,13 +355,15 @@ class Operations:
         dry_run: bool = False,
         idempotency_key: Optional[str] = None,
         started_by: Optional[Literal["mcp"]] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/runs``: ``{"run_id"}`` of a run started in the background; the one
         started before (``repeated``) with an ``idempotency_key`` that was used already.
         Raises ``Unavailable``, ``NotFound``, ``Invalid``, ``Conflict`` (the key was used
-        for something else)."""
+        for something else). ``claim``: claim the run's requests for whoever starts it."""
         body = {"file": file, "input": workflow_input or {}, "dry_run": dry_run}
         body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: _start_run(ctx, body),
             models.RunAccepted,
@@ -374,12 +380,14 @@ class Operations:
         without_model: bool = False,
         idempotency_key: Optional[str] = None,
         started_by: Optional[Literal["mcp"]] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/builds``: ``{"run_id"}`` of a build from a clarified task.
         ``without_model``: it fails unless the workflow can run without a model.
         ``idempotency_key``: as for ``start_run``. Raises ``Unavailable``, ``Invalid``."""
         body = {"task": task, "dry_run": dry_run, "without_model": without_model}
         body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: _start_build(ctx, body),
             models.RunAccepted,
@@ -462,6 +470,7 @@ class Operations:
         file: Optional[str] = None,
         from_node: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunResumed]:
         """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
         a new run that goes on where a failed, cancelled or abandoned one ended, with
@@ -469,6 +478,7 @@ class Operations:
         ``from_node`` (one of the plan's ``from_nodes``) and everything after it run again.
         Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
         body = _given(file=file, from_node=from_node, idempotency_key=idempotency_key)
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: runs_uc.resume_requested(
                 ctx, run_id, models.ResumeRequest.model_validate(body)
@@ -880,14 +890,17 @@ class Operations:
         action: str = "",
         response: Any = None,
         idempotency_key: Optional[str] = None,
+        holder: Optional[str] = None,
     ) -> Call[models.Escalation]:
-        """``POST /api/escalations/{id}/{verb}``: claim, release or resolve.
+        """``POST /api/escalations/{id}/{verb}``: claim, release, resolve or take-over
+        (from ``holder``).
         Raises ``NotFound``, ``Invalid``, ``Conflict``."""
         body = {
             "responder": responder,
             "action": action,
             "response": response,
             "idempotency_key": idempotency_key,
+            **({} if holder is None else {"holder": holder}),
         }
         return Call(
             lambda ctx: escalations_uc.act_on_escalation(
@@ -898,6 +911,7 @@ class Operations:
                 action,
                 response,
                 idempotency_key,
+                holder,
             ),
             models.Escalation,
             "POST",
@@ -1129,17 +1143,44 @@ class Operations:
 
     @operation
     @staticmethod
-    def save_settings(document: Any, send_key: bool = False) -> Call[models.SettingsView]:
-        """``PUT /api/settings``: check, write and apply the whole settings object.
-        ``send_key``: the API key may go to a new server in ``base_url``; only from the
-        machine that the Studio runs on (``api_key_withheld``: it doesn't get it yet).
-        Raises ``Conflict`` (no settings file), ``Invalid`` (per-field ``errors``)."""
+    def save_settings(
+        document: Any, send_key: bool = False, replaces: Optional[str] = None
+    ) -> Call[models.SettingsView]:
+        """``PUT /api/settings``: check, keep and apply the whole settings object.
+        ``send_key``: the API key may go to a new server in ``base_url``
+        (``api_key_withheld``: it doesn't get it yet). ``replaces``: the ``version`` that the
+        change is based on. Raises ``Conflict`` (no settings file, or somebody else changed
+        them), ``Invalid`` (per-field ``errors``), ``Forbidden``."""
         return Call(
-            lambda ctx: _save_settings(ctx, document),
+            lambda ctx: _save_settings(ctx, document, replaces),
             models.SettingsView,
             "PUT",
             "/api/settings",
-            {"send_key": "1" if send_key else None},
+            {"send_key": "1" if send_key else None, "replaces": replaces},
+            content=json.dumps(document),
+        )
+
+    @operation
+    @staticmethod
+    def export_settings() -> Call[models.SettingsExport]:
+        """``GET /api/settings/export``: the settings to take to another project."""
+        return Call(
+            lambda ctx: settings_uc.export_settings(ctx),
+            models.SettingsExport,
+            "GET",
+            "/api/settings/export",
+        )
+
+    @operation
+    @staticmethod
+    def import_settings(document: Any) -> Call[models.SettingsView]:
+        """``POST /api/settings/import``: take over exported settings; those left out stay as
+        they are. Raises as ``save_settings``."""
+        return Call(
+            lambda ctx: settings_uc.import_settings(ctx, document),
+            models.SettingsView,
+            "POST",
+            "/api/settings/import",
             content=json.dumps(document),
         )
 
@@ -1251,15 +1292,316 @@ class Operations:
 
     @operation
     @staticmethod
-    def copy_store(target: Any, dry_run: bool = False) -> Call[models.StoreCopied]:
-        """``POST /api/store/copy``: copy everything to an empty or new store.
-        Raises ``BadRequest``, ``Invalid``."""
+    def copy_store(
+        target: Any, dry_run: bool = False, with_groups: bool = False
+    ) -> Call[models.StoreCopied]:
+        """``POST /api/store/copy``: copy everything to an empty or new store; ``with_groups``: the
+        users, tokens and groups too. Raises ``BadRequest``, ``Conflict``, ``Invalid``,
+        ``Unavailable``."""
+        copy = groups_uc.copy_server if with_groups else assets_uc.copy_store
         return Call(
-            lambda ctx: assets_uc.copy_store(ctx, target, dry_run),
+            lambda ctx: copy(ctx, target, dry_run),
             models.StoreCopied,
             "POST",
             "/api/store/copy",
-            body={"target": target, "dry_run": dry_run},
+            # Only if asked for: a Studio of an earlier version doesn't know it
+            body={
+                "target": target,
+                "dry_run": dry_run,
+                **({"with_groups": True} if with_groups else {}),
+            },
+        )
+
+    # Users, roles and tokens (application/access.py)
+
+    @operation
+    @staticmethod
+    def list_users() -> Call[models.UserList]:
+        """``GET /api/users``: every user with their roles."""
+        return Call(lambda ctx: access_uc.list_users(ctx), models.UserList, "GET", "/api/users")
+
+    @operation
+    @staticmethod
+    def list_members() -> Call[models.MemberList]:
+        """``GET /api/members``: who has which role in the group."""
+        return Call(
+            lambda ctx: access_uc.list_members(ctx), models.MemberList, "GET", "/api/members"
+        )
+
+    @operation
+    @staticmethod
+    def add_user(
+        name: str, role: Optional[str] = None, expires: Optional[str] = None
+    ) -> Call[models.NewUser]:
+        """``POST /api/users``: add a user, with a first token that is only shown now.
+        Raises ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.add_user(ctx, name, role, expires),
+            models.NewUser,
+            "POST",
+            "/api/users",
+            # Only if given: a Studio of an earlier version doesn't take null
+            body={
+                "name": name,
+                "role": role,
+                **({"expires": expires} if expires is not None else {}),
+            },
+        )
+
+    @operation
+    @staticmethod
+    def set_role(name: str, role: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/role``: the user's role in the group (``none``: take it
+        away), or ``super_admin``. Raises ``BadRequest``, ``NotFound``, ``Forbidden``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.set_role(ctx, name, role),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/role",
+            body={"role": role},
+        )
+
+    @operation
+    @staticmethod
+    def disable_user(name: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/disabled``: lock a user out. Raises ``NotFound``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.disable_user(ctx, name),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/disabled",
+            body={"disabled": True},
+        )
+
+    @operation
+    @staticmethod
+    def enable_user(name: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/disabled``: let a disabled user in again. Raises
+        ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.enable_user(ctx, name),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/disabled",
+            body={"disabled": False},
+        )
+
+    @operation
+    @staticmethod
+    def remove_user(name: str) -> Call[models.Deleted]:
+        """``DELETE /api/users/{name}``: delete a user with their tokens. Raises ``NotFound``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.remove_user(ctx, name),
+            models.Deleted,
+            "DELETE",
+            f"/api/users/{_segment(name)}",
+        )
+
+    @operation
+    @staticmethod
+    def login_link(name: str) -> Call[models.LoginLink]:
+        """``POST /api/login-links``: a link that logs the user in once, for a few
+        minutes. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.login_link(ctx, name),
+            models.LoginLink,
+            "POST",
+            "/api/login-links",
+            body={"name": name},
+        )
+
+    @operation
+    @staticmethod
+    def access_changes(limit: int = 100) -> Call[models.AccessChanges]:
+        """``GET /api/access-changes``: who changed which user, role or token; newest first."""
+        return Call(
+            lambda ctx: access_uc.access_changes(ctx, limit),
+            models.AccessChanges,
+            "GET",
+            "/api/access-changes",
+            {"limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def login_activity(user: Optional[str] = None, limit: int = 100) -> Call[models.LoginActivity]:
+        """``GET /api/logins``: where somebody's tokens and logins were used, and what may
+        be somebody else's doing. Raises ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: activity_uc.login_activity(ctx, user, limit),
+            models.LoginActivity,
+            "GET",
+            "/api/logins",
+            {"user": user, "limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def activity_seen(until: str) -> Call[models.LoginActivity]:
+        """``POST /api/logins/seen``: the caller knows what ``login_activity`` warned of,
+        ``until`` that answer. Raises ``BadRequest``, ``Unauthorized``."""
+        return Call(
+            lambda ctx: activity_uc.activity_seen(ctx, until),
+            models.LoginActivity,
+            "POST",
+            "/api/logins/seen",
+            body={"until": until},
+        )
+
+    @operation
+    @staticmethod
+    def end_login(login_id: str) -> Call[models.Deleted]:
+        """``DELETE /api/logins/{login_id}``: log a browser out. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: activity_uc.end_login(ctx, login_id),
+            models.Deleted,
+            "DELETE",
+            f"/api/logins/{_segment(login_id)}",
+        )
+
+    @operation
+    @staticmethod
+    def list_tokens(user: Optional[str] = None) -> Call[models.TokenList]:
+        """``GET /api/tokens``: personal tokens, without the secrets. Raises ``NotFound``,
+        ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.list_tokens(ctx, user),
+            models.TokenList,
+            "GET",
+            "/api/tokens",
+            {"user": user},
+        )
+
+    @operation
+    @staticmethod
+    def create_token(
+        name: str,
+        user: Optional[str] = None,
+        expires: Optional[str] = None,
+        only_group: Optional[str] = None,
+        max_role: Optional[str] = None,
+        only_from: Optional[List[str]] = None,
+    ) -> Call[models.NewToken]:
+        """``POST /api/tokens``: a personal token, only shown now, perhaps limited to a group,
+        a highest role and some addresses. Raises ``BadRequest``, ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.create_token(
+                ctx, name, user, expires, only_group, max_role, only_from
+            ),
+            models.NewToken,
+            "POST",
+            "/api/tokens",
+            body={
+                "name": name,
+                "user": user,
+                **({"expires": expires} if expires is not None else {}),
+                "only_group": only_group,
+                "max_role": max_role,
+                # An earlier server refuses it, but works without
+                **({"only_from": only_from} if only_from is not None else {}),
+            },
+        )
+
+    @operation
+    @staticmethod
+    def revoke_token(token_id: str, stop_runs: bool = False) -> Call[models.TokenRevoked]:
+        """``DELETE /api/tokens/{token_id}``: make a token invalid, with those
+        made with it, and with ``stop_runs`` stop their runs. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.revoke_token(ctx, token_id, stop_runs),
+            models.TokenRevoked,
+            "DELETE",
+            f"/api/tokens/{_segment(token_id)}",
+            None if stop_runs is False else {"stop_runs": stop_runs},
+        )
+
+    @operation
+    @staticmethod
+    def token_runs(token_id: str) -> Call[models.TokenRuns]:
+        """``GET /api/tokens/{token_id}/runs``: the unfinished runs started with a token,
+        or with those made with it. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.token_runs(ctx, token_id),
+            models.TokenRuns,
+            "GET",
+            f"/api/tokens/{_segment(token_id)}/runs",
+        )
+
+    @operation
+    @staticmethod
+    def token_changes(user: Optional[str] = None, limit: int = 20) -> Call[models.AccessChanges]:
+        """``GET /api/tokens/changes``: who changed somebody's tokens, login links and
+        roles; newest first. Raises ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.token_changes(ctx, user, limit),
+            models.AccessChanges,
+            "GET",
+            "/api/tokens/changes",
+            {"user": user, "limit": limit},
+        )
+
+    # Groups (application/groups.py)
+
+    @operation
+    @staticmethod
+    def list_groups() -> Call[models.GroupList]:
+        """``GET /api/groups``: the caller's groups, and how many requests wait in each."""
+        return Call(lambda ctx: groups_uc.list_groups(ctx), models.GroupList, "GET", "/api/groups")
+
+    @operation
+    @staticmethod
+    def create_group(name: str) -> Call[models.Group]:
+        """``POST /api/groups``: a group with a project of its own. Raises ``BadRequest``,
+        ``Conflict``, ``Unavailable``."""
+        return Call(
+            lambda ctx: groups_uc.create_group(ctx, name),
+            models.Group,
+            "POST",
+            "/api/groups",
+            body={"name": name},
+        )
+
+    @operation
+    @staticmethod
+    def rename_group(name: str, new_name: str) -> Call[models.Group]:
+        """``PUT /api/groups/{name}``. Raises ``NotFound``, ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: groups_uc.rename_group(ctx, name, new_name),
+            models.Group,
+            "PUT",
+            f"/api/groups/{_segment(name)}",
+            body={"name": new_name},
+        )
+
+    @operation
+    @staticmethod
+    def delete_group(name: str, confirm: str) -> Call[models.Deleted]:
+        """``POST /api/groups/{name}/delete``: stop its runs and delete all its data;
+        ``confirm``: its name once more. Raises ``NotFound``, ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: groups_uc.delete_group(ctx, name, confirm),
+            models.Deleted,
+            "POST",
+            f"/api/groups/{_segment(name)}/delete",
+            body={"confirm": confirm},
+        )
+
+    @operation
+    @staticmethod
+    def copy_workflow(
+        file: str, to_group: str, name: Optional[str] = None
+    ) -> Call[models.SavedWorkflow]:
+        """``POST /api/workflow-copies``: copy a workflow to another group, where the caller is
+        creator. Raises ``NotFound``, ``Forbidden``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: groups_uc.copy_workflow(ctx, file, to_group, name),
+            models.SavedWorkflow,
+            "POST",
+            "/api/workflow-copies",
+            body={"file": file, "to_group": to_group, "name": name},
         )
 
 

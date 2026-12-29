@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .agent_memory import lesson_text
-from .events import record_event
+from .events import CLAIM, STARTED_WITH, STARTER, record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
 from .workflow_exceptions import RejectedError, is_rejection, root_cause
@@ -221,12 +221,26 @@ class WorkflowStatusLogger:
         run_id: str,
         workflow_definition: Dict[str, Any],
         resumed_from: Optional[str] = None,
+        started_by: Optional[Tuple[str, Optional[str]]] = None,
+        claim: Optional[Dict[str, Any]] = None,
+        token_id: Optional[str] = None,
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
-        ``resumed_from``: the run it resumes."""
+        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user
+        (``events.SCHEDULE`` and None for a schedule);
+        ``claim``: for whom the requests of the run are claimed (``EscalationStore.may_claim``);
+        ``token_id``: the personal token with which it was started."""
         record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
+        if started_by is not None:
+            record[STARTER], name = started_by
+            if name is not None:
+                record["started_by"] = name
+        if claim is not None:
+            record[CLAIM] = claim
+        if token_id is not None:
+            record[STARTED_WITH] = token_id
         with self.store.transaction():
             self.store.insert(self.runs_collection, record)
             record_event(self.store, "run", run_id, QUEUED)
@@ -242,7 +256,7 @@ class WorkflowStatusLogger:
 
         ``parent``: the run and node ID of the workflow node that runs it, kept as
         ``parent_run_id`` and ``parent_node_id``; the run also gets the parent
-        run's tags (how it was started, e.g. ``dry-run``). ``resumed_from``: the run it
+        run's starter and tags (how it was started, e.g. ``dry-run``). ``resumed_from``: the run it
         resumes, if :meth:`workflow_queued` didn't record it (a child run).
         """
         record = self._run_record(run_id, workflow_definition)
@@ -250,8 +264,12 @@ class WorkflowStatusLogger:
             record["resumed_from"] = resumed_from
         if parent is not None:
             record["parent_run_id"], record["parent_node_id"] = parent
-            inherited = self._run(parent[0]).get("tags") or []
+            above = self._run(parent[0])
+            inherited = above.get("tags") or []
             record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
+            record.update(
+                {k: above[k] for k in (STARTER, "started_by", CLAIM, STARTED_WITH) if k in above}
+            )
         record = _flagged(record)
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):
@@ -595,43 +613,46 @@ class WorkflowStatusLogger:
         attempt counts, as a retry may get the lesson of its own failure. The
         node's record gets the counts and the group (``memory``).
         """
-        key = {"run_id": run_id, "node_run_id": node_run_id}
-        document = self.store.find_one(self.memory_collection, key)
-        if document is None:
-            document = {
-                **key,
-                "node_id": node_id,
-                "used": [],
-                "learned": [],
-                "attempts": 0,
-                "recorded_at": _now(),
-            }
-            self.store.insert(self.memory_collection, document)
-        changes: Dict[str, Any] = {}
-        if used is not None:
-            attempt = document["attempts"] + 1
-            seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
-            changes["attempts"] = attempt
-            if attempt == 1 and group is not None:
-                changes["group"] = group
-            changes["used"] = document["used"] + [
-                {
-                    "lesson": lesson_text(m),
-                    "node_id": m["node_id"],
-                    "count": m.get("count"),
-                    "attempt": attempt,
+        with self.store.transaction():  # once or not at all, as it counts the attempts
+            key = {"run_id": run_id, "node_run_id": node_run_id}
+            document = self.store.find_one(self.memory_collection, key)
+            if document is None:
+                document = {
+                    **key,
+                    "node_id": node_id,
+                    "used": [],
+                    "learned": [],
+                    "attempts": 0,
+                    "recorded_at": _now(),
                 }
-                for m in used
-                if (m["node_id"], lesson_text(m)) not in seen
-            ]
-        if learned is not None:
-            changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
-        document = {**document, **changes}
-        self.store.update(self.memory_collection, key, changes)
-        counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
-        if "group" in document:
-            counts["group"] = document["group"]
-        self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
+                self.store.insert(self.memory_collection, document)
+            changes: Dict[str, Any] = {}
+            if used is not None:
+                attempt = document["attempts"] + 1
+                seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
+                changes["attempts"] = attempt
+                if attempt == 1 and group is not None:
+                    changes["group"] = group
+                changes["used"] = document["used"] + [
+                    {
+                        "lesson": lesson_text(m),
+                        "node_id": m["node_id"],
+                        "count": m.get("count"),
+                        "attempt": attempt,
+                    }
+                    for m in used
+                    if (m["node_id"], lesson_text(m)) not in seen
+                ]
+            if learned is not None:
+                changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
+            document = {**document, **changes}
+            self.store.update(self.memory_collection, key, changes)
+            counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
+            if "group" in document:
+                counts["group"] = document["group"]
+            self.store.update(
+                self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts}
+            )
 
     def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[NodeMemory]:
         """The agent memory of a node execution (``used``, ``learned``), or None."""
@@ -795,8 +816,15 @@ class WorkflowStatusLogger:
 
 
 def report_status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Call a status logger method; a failure is logged and never breaks the workflow."""
+    """Call a status logger method; a failure is logged and never breaks the workflow. If only the
+    connection to the store was lost, it is called once more: a run would never end otherwise."""
     try:
+        try:
+            return method(*args, **kwargs)
+        except Exception as e:
+            store = getattr(getattr(method, "__self__", None), "store", None)
+            if not (isinstance(store, NoSQLEngine) and store.undone(e)):
+                raise
         return method(*args, **kwargs)
     except Exception:
         _internal_log.warning("Workflow status logging failed", exc_info=True)

@@ -16,6 +16,7 @@ import os
 import socket
 import threading
 import uuid
+from contextvars import Context
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any, Awaitable, Callable, Collection, Dict, List, Optional, Tuple
@@ -158,6 +159,9 @@ class Worker:
         maintenance: Called (in a thread, between claims) every ``maintenance_seconds``,
             the first time one interval after the start (e.g. event log retention,
             which decides itself whether it is due); errors are logged
+        full_elsewhere: Called (in a thread) before each claim: whether other workers of the
+            process leave no room, as they share a limit. They may exceed it for a moment
+        context: The context variables of its thread (default: none)
     """
 
     def __init__(
@@ -172,12 +176,15 @@ class Worker:
         run_ids: Optional[Collection[str]] = None,
         maintenance: Optional[Callable[[], Any]] = None,
         maintenance_seconds: float = MAINTENANCE_SECONDS,
+        full_elsewhere: Optional[Callable[[], bool]] = None,
+        context: Optional[Context] = None,
     ):
         self.queue = JobQueue(store)
         self.execute = execute
         self.name = name or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.lease_seconds, self.poll_seconds, self.max_jobs = lease_seconds, poll_seconds, max_jobs
         self.waiting, self.run_ids = waiting, run_ids
+        self.full_elsewhere, self.context = full_elsewhere, context or Context()
         self.full = False  # whether max_jobs kept it from claiming when it last looked
         self.maintenance, self.maintenance_seconds = maintenance, maintenance_seconds
         self.jobs: Dict[str, Tuple[Job, asyncio.Task[None]]] = {}  # by job id, while they run
@@ -189,7 +196,9 @@ class Worker:
 
     def start(self) -> None:
         """Run the worker in a daemon thread."""
-        self._thread = threading.Thread(target=self.run, name=f"worker-{self.name}", daemon=True)
+        self._thread = threading.Thread(
+            target=self.context.run, args=(self.run,), name=f"worker-{self.name}", daemon=True
+        )
         self._thread.start()
 
     def run(self) -> None:
@@ -219,6 +228,8 @@ class Worker:
             return
         running = dict(self.jobs)
         for job, execution in running.values():
+            if job.get(HANDED_OVER):
+                continue  # cancelled already: a second time would disturb how it ends
             job[HANDED_OVER] = True
             try:
                 self._loop.call_soon_threadsafe(execution.cancel)
@@ -283,6 +294,8 @@ class Worker:
 
     async def _is_full(self, run_ids: List[str]) -> bool:
         """Whether the jobs of ``run_ids``, those running, leave no room for another."""
+        if self.full_elsewhere is not None and await asyncio.to_thread(self.full_elsewhere):
+            return True
         limit = self.max_jobs
         if limit is None or len(run_ids) < limit:
             return False

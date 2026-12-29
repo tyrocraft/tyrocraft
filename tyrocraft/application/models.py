@@ -182,7 +182,7 @@ _IDEMPOTENCY_KEY: Any = Field(
 class StartRunRequest(Model):
     """``POST /api/runs``: run a listed workflow file, or dry-run an unsaved definition."""
 
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     file: Optional[str] = Field(
         None, description="A listed workflow file (yours or prebuilt:<file>)"
@@ -193,13 +193,18 @@ class StartRunRequest(Model):
     input: Dict[str, Any] = Field(default_factory=dict, description="The workflow input")
     dry_run: bool = Field(False, description="Answer task nodes with minimal valid output")
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
+    )
     started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class StartBuildRequest(Model):
     """``POST /api/builds``: build a workflow from a clarified task."""
 
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     task: Dict[str, Any] = Field(description="Task clarifier output")
     dry_run: bool = False
@@ -207,6 +212,11 @@ class StartBuildRequest(Model):
         False, description="Fail unless the workflow can run without a model"
     )
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
+    )
     started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
@@ -305,11 +315,18 @@ class RunResumed(RunAccepted):
 class ResumeRequest(Model):
     """``POST /api/runs/{run_id}/resume``: an empty object, or what to do otherwise."""
 
+    model_config = ConfigDict(extra="forbid")
+
     file: Optional[str] = Field(
         None, description="A listed file with the run's workflow_id (default: what the run ran)"
     )
     from_node: Optional[str] = Field(
         None, description="One of the plan's from_nodes: runs again, with everything after it"
+    )
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
     )
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
 
@@ -411,12 +428,17 @@ class ProposeRecommendationRequest(Model):
 
 
 class EscalationActionRequest(Model):
-    """``POST /api/escalations/{id}/claim|release|resolve``."""
+    """``POST /api/escalations/{id}/claim|release|resolve|take-over``."""
+
+    model_config = ConfigDict(extra="forbid")
 
     responder: str = ""
     action: str = Field("", description="The resolving action (resolve)")
     response: Any = Field(None, description="The response the action's schema asks for")
     idempotency_key: Optional[str] = None
+    holder: Optional[str] = Field(
+        None, description="Who holds it, as you last saw it (take-over): 409 if that changed"
+    )
 
 
 class ScheduleRequest(Model):
@@ -457,6 +479,7 @@ class CopyStoreRequest(Model):
 
     target: Optional[str] = None
     dry_run: bool = False
+    with_groups: bool = Field(False, description="Users, tokens and the groups' projects too")
 
 
 # --- Responses -------------------------------------------------------------
@@ -1034,6 +1057,9 @@ class Run(RunSummary):
         None, description="Of its workflow, to show the captured payloads as a form"
     )
     output_schema: Optional[Object] = None
+    may_act: Optional[bool] = Field(
+        None, description="False: the group's setting runs_of_others keeps the caller from acting"
+    )
 
 
 class NodeRun(RunNode):
@@ -1064,8 +1090,10 @@ class EscalationDetail(Escalation):
     graph: Optional[Graph]
     diagram: Optional[str]
 
-
-# Workflows, schemas and assets
+    # Workflows, schemas and assets
+    may_act: Optional[bool] = Field(
+        None, description="False: the group's setting runs_of_others keeps the caller from acting"
+    )
 
 
 class WorkflowSummary(Record):
@@ -1302,9 +1330,9 @@ class SettingsView(Model):
 
     file: Optional[str] = Field(description="None: started without a settings file")
     editable: bool
-    root: str
-    store: str
-    store_after_restart: str
+    root: Optional[str] = Field(description="This and other paths: null unless super admin")
+    store: Optional[str]
+    store_after_restart: Optional[str]
     settings: StudioSettings
     overridden: List[str]
     problems: Dict[str, str] = Field(description="Why a setting can't be used, by setting")
@@ -1312,9 +1340,15 @@ class SettingsView(Model):
     api_key_withheld: bool = Field(
         False, description="The base URL's server gets no key until the Studio is restarted"
     )
-    locked: List[str] = Field(
-        default_factory=list, description="Settings this caller can't change through the API"
-    )
+    locked: List[str] = Field(default_factory=list, description="Settings this caller can't change")
+    warnings: Dict[str, str] = Field(description="What should change, by setting")
+    version: str = Field(description="Of the settings, to save a change of them only if it fits")
+
+
+class SettingsExport(Model):
+    """``GET /api/settings/export``: the settings of the project, without the server's."""
+
+    settings: Dict[str, Any]
 
 
 class ListedModel(Model):
@@ -1453,6 +1487,12 @@ class StoreCopied(Model):
     copied: Dict[str, int]
     source: str
     target: str
+    users: Optional[Dict[str, int]] = Field(
+        None, description="What was copied of the users' store, with ``with_groups``"
+    )
+    groups: Optional[Dict[str, Dict[str, int]]] = Field(
+        None, description="What was copied of each group, with ``with_groups``"
+    )
 
 
 class LogEntry(LogRecord):
@@ -1489,3 +1529,319 @@ class RunEventPage(EventPage):
 
     run_id: str
     finished: bool = Field(description="The run had finished before these events were read")
+
+
+class User(Model):
+    """A person who may log in, and their role in each group."""
+
+    name: str
+    super_admin: bool = Field(description="May do everything, in every group")
+    groups: Dict[str, str] = Field(description="The role by group")
+    disabled: bool
+    created_at: str
+
+
+class UserList(Model):
+    """``GET /api/users``."""
+
+    users: List[User]
+
+
+class Member(Model):
+    """A user with a role in a group."""
+
+    name: str
+    role: str
+    disabled: bool
+
+
+class MemberList(Model):
+    """``GET /api/members``."""
+
+    group: str
+    members: List[Member]
+
+
+class Token(Model):
+    """A personal token, without the secret."""
+
+    token_id: str
+    name: str = Field(description="What it is for")
+    user: str
+    created_at: str
+    last_used_at: Optional[str] = Field(description="UTC, to within a few minutes")
+    expires_at: Optional[str] = Field(description="UTC; null: never")
+    only_group: Optional[str] = Field(description="The one group it works in; null: all")
+    max_role: Optional[str] = Field(description="The most it may do; null: what the user may")
+    made_with: Optional[str] = Field(
+        None, description="The ID of the token it was made with: it ends with that one"
+    )
+    only_from: Optional[List[str]] = Field(
+        None, description="The IP addresses and networks it works from; null: all"
+    )
+
+
+class NewToken(Token):
+    """A token that was just created: the only time that its secret is shown."""
+
+    token: str
+
+
+class TokenList(Model):
+    """``GET /api/tokens``."""
+
+    tokens: List[Token]
+    max_days: Optional[int] = Field(
+        None, description="For how long a new one can be valid (max_token_days); null: no limit"
+    )
+    login_ends_at: Optional[str] = Field(
+        None,
+        description="When the token ends that the caller is logged in with, and new ones of their "
+        "own at the latest; null: that doesn't limit them",
+    )
+
+
+class NewUser(Model):
+    """``POST /api/users``."""
+
+    user: User
+    token: NewToken
+
+
+class TokenRevoked(Deleted):
+    """``DELETE /api/tokens/{id}``."""
+
+    also_ended: int = Field(0, description="How many tokens ended with it, made with it")
+    runs_stopped: Optional[int] = Field(
+        None, description="Its runs that were told to stop (stop_runs); null: as runs_active"
+    )
+    runs_active: Optional[int] = Field(
+        None,
+        description="Runs started with those tokens that go on, with the rights of the user; "
+        "null: the server is of an earlier version, which doesn't know",
+    )
+    problem: Optional[str] = Field(None, description="Why there may be more runs than these")
+
+
+class TokenRun(Model):
+    """An unfinished run that was started with a token."""
+
+    run_id: str
+    group: str
+    workflow_name: Optional[str] = None
+    status: str
+    started_at: Optional[str] = Field(None, description="UTC")
+
+
+class TokenRuns(Model):
+    """``GET /api/tokens/{id}/runs``."""
+
+    runs: List[TokenRun]
+    others: int = Field(0, description="Further ones, in groups where the caller has no role")
+    problem: Optional[str] = Field(None, description="Why there may be more runs than these")
+
+
+class LoginPlace(Model):
+    """Where a token or a login was used."""
+
+    kind: str = Field(description="token, login (a browser's) or proxy (it logged the user in)")
+    login_id: str = Field(description="The ID of the token or login")
+    name: Optional[str] = Field(None, description="The token's name")
+    ended: bool = Field(False, description="The token or login has ended")
+    address: Optional[str] = Field(
+        None, description="IP address, of IPv6 the network; null: not known"
+    )
+    program: str = Field(description="What it said that it is: anybody can say anything")
+    more: bool = Field(False, description="Several further places, counted together")
+    first_at: str = Field(description="UTC")
+    last_at: str = Field(description="UTC, to within a few minutes")
+    refused: int = Field(0, description="Requests from there that weren't allowed")
+    new: bool = Field(False, description="The address wasn't seen before the last days")
+    here: bool = Field(False, description="This request comes from that address")
+
+
+class BrowserLogin(Model):
+    """A browser in which somebody is logged in."""
+
+    login_id: str
+    here: bool = Field(False, description="It is the one that asks")
+    program: Optional[str] = Field(None, description="As of its latest use, like the address")
+    address: Optional[str] = None
+    token: Optional[str] = Field(None, description="The name of the token with which it ends")
+    created_at: str = Field(description="UTC")
+    last_used_at: str = Field(description="UTC, to within a few minutes")
+
+
+class LoginWarning(Model):
+    """Something that may be somebody else's doing."""
+
+    kind: str = Field(
+        description="created, ended (still used after its end), elsewhere (used where it doesn't "
+        "work) or refused"
+    )
+    token_id: str
+    at: str = Field(description="UTC")
+    text: str
+
+
+class LoginActivity(Model):
+    """``GET /api/logins``, ``POST /api/logins/seen``."""
+
+    user: str
+    warnings: List[LoginWarning]
+    logins: List[BrowserLogin]
+    places: List[LoginPlace] = Field(description="The latest first")
+    total: int = Field(description="How many places there are, beyond those listed")
+    address: Optional[str] = Field(None, description="Where this request comes from")
+    until: str = Field(description="When this was put together, for POST /api/logins/seen")
+
+
+class AccessChange(Model):
+    """A change of a user, role or token."""
+
+    at: str
+    by: str
+    change: str
+
+
+class AccessChanges(Model):
+    """``GET /api/access-changes``, ``GET /api/tokens/changes``: newest first."""
+
+    changes: List[AccessChange]
+    total: int = Field(description="How many there are, beyond those listed")
+
+
+class _Strict(Model):
+    """A request in which a misspelled field is refused, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AddUserRequest(_Strict):
+    """``POST /api/users``."""
+
+    name: Any
+    role: Optional[str] = None
+    expires: Union[int, str, None] = Field(
+        default=None,
+        description="Days until the first token expires, or never; null: 90, or max_token_days if "
+        "that is less",
+    )
+
+
+class RoleRequest(_Strict):
+    """``PUT /api/users/{name}/role``."""
+
+    role: str = Field(description="viewer, runner, creator, admin, super_admin or none")
+
+
+class DisabledRequest(_Strict):
+    """``PUT /api/users/{name}/disabled``."""
+
+    disabled: bool
+
+
+class CreateTokenRequest(_Strict):
+    """``POST /api/tokens``."""
+
+    name: Any
+    user: Optional[str] = None
+    expires: Union[int, str, None] = Field(
+        default=None, description="Days, or never; null: 90, or max_token_days if that is less"
+    )
+    only_group: Optional[str] = None
+    max_role: Optional[str] = None
+    only_from: Optional[List[str]] = Field(
+        default=None, description="IP addresses and networks; null: those of one's login"
+    )
+
+
+class LoginLink(Model):
+    """A link that logs a user in once."""
+
+    user: str
+    path: str = Field(description="What to add to the Studio's address")
+    expires_at: str
+    made_with: Optional[str] = Field(
+        None,
+        description="The ID of the user's token it was made with: the login ends with that one",
+    )
+
+
+class SeenRequest(_Strict):
+    """``POST /api/logins/seen``."""
+
+    until: str = Field(description="That of the answer in which the warnings were")
+
+
+class LoginLinkRequest(_Strict):
+    """``POST /api/login-links``."""
+
+    name: str
+
+
+class LoginRequest(_Strict):
+    """``POST /api/session``: a personal token, or the code of a one-time link."""
+
+    token: Optional[str] = None
+    code: Optional[str] = None
+
+
+class Session(Model):
+    """``GET /api/session``: who is logged in; ``name`` is null if nobody is."""
+
+    login: bool = Field(description="Whether this Studio asks for a login")
+    name: Optional[str]
+    role: Optional[str] = Field(description="In this group, with the limits of the login")
+    super_admin: bool
+    groups: Dict[str, str] = Field(description="The role by group")
+    limited: bool = Field(description="Logged in with a limited token")
+    by_proxy: bool = Field(False, description="Logged in by the proxy in front of the Studio")
+    runs_of_others: str = Field(
+        "act", description="What they may do with runs that others started: act, view or hidden"
+    )
+    claim_requests: bool = Field(
+        False, description="Claim the requests of runs they start, unless they say otherwise"
+    )
+
+
+class PreferencesRequest(_Strict):
+    """``PUT /api/session``: what the user wants by default."""
+
+    claim_requests: bool
+
+
+class Group(Model):
+    """A group, and what the caller is in it."""
+
+    name: str
+    group_id: str
+    role: str
+    open_count: int = Field(description="Requests that wait there, as the caller sees them")
+    problem: Optional[str] = Field(description="Why its project can't be used")
+
+
+class GroupList(Model):
+    """``GET /api/groups``: the groups in which the caller has a role."""
+
+    groups: List[Group]
+
+
+class GroupRequest(_Strict):
+    """``POST /api/groups``, ``PUT /api/groups/{name}``."""
+
+    name: str
+
+
+class DeleteGroupRequest(_Strict):
+    """``POST /api/groups/{name}/delete``."""
+
+    confirm: str = Field(description="The group's name")
+
+
+class CopyWorkflowRequest(_Strict):
+    """``POST /api/workflow-copies``."""
+
+    file: str
+    to_group: str
+    name: Optional[str] = Field(None, description="The file there; default: as here")

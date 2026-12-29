@@ -22,12 +22,15 @@
   <script src="logs.js" defer></script>
   <script src="help.js" defer></script>
   <script src="access.js" defer></script>
+  <script src="login.js" defer></script>
+  <script src="users.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <button type="button" id="skip" class="skip">Skip to content</button>
   <header>
     <a href="#/" class="brand"><span class="brand-mark" aria-hidden="true"><svg data-icon="workflow" aria-hidden="true"></svg></span>Workflow Studio</a>
+    <span id="groups" hidden></span>
     <nav aria-label="Sections">
       <a href="#/" data-section="runs"><svg data-icon="activity" aria-hidden="true"></svg>Runs</a>
       <a href="#/workflows" data-section="workflows"><svg data-icon="workflow" aria-hidden="true"></svg>Workflows</a>
@@ -51,8 +54,10 @@
       <svg class="i dark" data-icon="moon" aria-hidden="true"></svg>
     </button>
     <a class="button icon" href="#/settings" data-section="settings" aria-label="Settings" title="Settings"><svg class="i" data-icon="settings" aria-hidden="true"></svg></a>
+    <span id="me" hidden></span>
     </div>
   </header>
+  <div id="notice" role="status"></div>
   <main id="view" tabindex="-1"></main>
   <p id="announce" class="sr-only" role="status"></p>
 </body>

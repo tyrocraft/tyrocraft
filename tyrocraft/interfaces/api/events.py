@@ -3,13 +3,14 @@
 Each event is sent as ``id: <seq>``, ``event: <kind>`` and ``data: <event JSON>``.
 A client resumes where it left off with the ``Last-Event-ID`` header (browsers'
 ``EventSource`` sends it when it reconnects) or ``?after=<seq>``. A stream ends
-after ``STREAM_SECONDS`` (``EventSource`` reconnects by itself) and a run's
-stream once the run and its chained build (if any) have finished.
+after ``STREAM_SECONDS`` (``EventSource`` reconnects by itself) or when the server
+stops, and a run's stream once the run and its chained build (if any) have finished.
 """
 
 import asyncio
 import json
 import time
+from contextlib import nullcontext
 from typing import Any, AsyncIterator, Dict, Optional, Union
 
 from fastapi import APIRouter, Request
@@ -17,15 +18,20 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...application import events as events_uc
+from ...application.errors import ApplicationError
 from ...application.models import EventPage, RunEventPage
+from ...application.roles import Caller, acting_as
 from ...core.records import Event, dump
-from .base import Ctx, returns
+from ..guard import CALLER
+from .base import Ctx, returns, sender
 
 router = APIRouter(prefix="/api", tags=["events"])
 
 #: How often a stream looks for new events, and how long it stays open
 POLL_SECONDS = 0.5
 STREAM_SECONDS = 30.0
+#: How often an open stream asks whether its reader may still read
+RECHECK_SECONDS = 5.0
 #: How long the browser waits before it reconnects (ms)
 RETRY_MS = 1000
 
@@ -56,19 +62,31 @@ async def _stream(
     included), after its last events. ``finished`` was read before any event."""
     yield f"retry: {RETRY_MS}\n\n"
     deadline = time.monotonic() + STREAM_SECONDS
+    person: Optional[Caller] = request.scope.get(CALLER)
+    allowed_until = time.monotonic() + RECHECK_SECONDS
     check = False  # the run may have finished: ask before the next read
     while True:
+        if time.monotonic() >= allowed_until:
+            try:
+                person = await run_in_threadpool(sender, request)
+            except ApplicationError:
+                return  # the client asks again, and learns why
+            allowed_until = time.monotonic() + RECHECK_SECONDS
         if check and run_id:
             finished = await run_in_threadpool(events_uc.run_finished, ctx, run_id)
             check = False
-        for event in await run_in_threadpool(events_uc.list_events, ctx, after, run_id):
+        with acting_as(person) if person else nullcontext():  # with the role they have now
+            found = await run_in_threadpool(events_uc.list_events, ctx, after, run_id)
+        for event in found:
             yield _sse(event)
             after = event.seq
             kind, status = event.kind, event.status
             if run_id and (kind == "build" or (kind == "run" and status in events_uc.FINISHED)):
                 check = True
                 check = True
-        if finished or time.monotonic() >= deadline or await request.is_disconnected():
+        if finished or request.app.state.stopping or time.monotonic() >= deadline:
+            return
+        if await request.is_disconnected():
             return
         if not check:
             await asyncio.sleep(POLL_SECONDS)

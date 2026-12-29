@@ -58,7 +58,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Awaitable, Dict, FrozenSet, List, Optional, Tuple, Union, cast
+from typing import Any, Awaitable, Dict, FrozenSet, List, Optional, Set, Tuple, Union, cast
 
 from .effects import Effect, Steps, drive, drive_async
 from .effects import call as call_maybe_async
@@ -73,6 +73,8 @@ DEFAULT_MAX_TOOL_CALLS = 10
 DEFAULT_TOOL_TIMEOUT_SECONDS = 60.0
 #: Timeout for starting or connecting to a server and listing its tools
 CONNECT_TIMEOUT_SECONDS = 60.0
+#: How long a connection may take to close before it is cancelled
+CLOSE_TIMEOUT_SECONDS = 10.0
 #: Longer tool results are truncated before they are returned to the model
 MAX_TOOL_RESULT_CHARS = 20_000
 
@@ -150,7 +152,7 @@ class MCPServerConfig:
     env: Optional[Dict[str, str]] = None
     cwd: Optional[str] = None
     url: Optional[str] = None
-    headers: Dict[str, str] = field(default_factory=dict)
+    headers: Dict[str, str] = field(default_factory=dict, repr=False)  # often secrets
     server: Any = None
     side_effect_tools: FrozenSet[str] = frozenset()
     #: ``side_effects`` as a flag for the whole server; None: not declared
@@ -538,10 +540,21 @@ class _Connection:
 
     async def close(self) -> None:
         self._stop.set()
-        try:
-            await asyncio.wait_for(self._task, 10)
-        except Exception:  # noqa: BLE001 - best effort, includes TimeoutError
+        if self._ready.cancel():  # it is still starting, and nobody waits for that any more
             self._task.cancel()
+        # Not wait_for: it raises CancelledError if the task was cancelled before its first step
+        _, pending = await asyncio.wait([self._task], timeout=CLOSE_TIMEOUT_SECONDS)
+        if pending:
+            self._task.cancel()
+            await asyncio.wait([self._task], timeout=5)  # the loop may stop after this
+
+
+_CLOSED = "The run's MCP connections are already closed"
+
+
+def _not_in_time(references: List[Dict[str, Any]]) -> ToolConnectionError:
+    servers = ", ".join(sorted({f"'{reference['server']}'" for reference in references}))
+    return ToolConnectionError(f"Cannot connect to MCP server {servers} in time")
 
 
 def _config_error(error: BaseException) -> Optional[MCPConfigError]:
@@ -586,6 +599,7 @@ class MCPToolManager:
         self._thread: Optional[threading.Thread] = None
         self._start_lock = threading.Lock()
         self._connections: Dict[str, _Connection] = {}
+        self._closing: Set[asyncio.Task[None]] = set()  # of dropped connections
         self._connect_locks: Dict[str, asyncio.Lock] = {}
         self._closed = False
 
@@ -596,7 +610,7 @@ class MCPToolManager:
         with self._start_lock:
             if self._closed:
                 coroutine.close()
-                raise ToolConnectionError("The run's MCP connections are already closed")
+                raise ToolConnectionError(_CLOSED)
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
                 self._thread = threading.Thread(
@@ -632,6 +646,8 @@ class MCPToolManager:
             )
         lock = self._connect_locks.setdefault(server, asyncio.Lock())
         async with lock:
+            if self._closed:  # while this waited for the lock: nobody would close a new one
+                raise ToolConnectionError(_CLOSED)
             connection = self._connections.get(server)
             if connection is None:
                 connection = _Connection(self.servers[server])
@@ -641,7 +657,12 @@ class MCPToolManager:
             except MCPConfigError:
                 raise
             except BaseException as e:
-                self._connections.pop(server, None)
+                task = asyncio.current_task()
+                if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
+                    raise  # who waits for the server was cancelled: that isn't its failure
+                self._drop(server, connection)  # not awaited: the error needn't wait for its end
+                if self._closed and isinstance(e, asyncio.CancelledError):
+                    raise ToolConnectionError(_CLOSED) from e
                 if (wrong := _config_error(e)) is not None:
                     raise wrong from e
                 raise ToolConnectionError(
@@ -649,10 +670,14 @@ class MCPToolManager:
                 ) from e
             return connection
 
-    async def _drop(self, server: str, connection: _Connection) -> None:
+    def _drop(self, server: str, connection: _Connection) -> "asyncio.Task[None]":
+        """Forget ``connection`` and close it, in a task that closing the manager waits for."""
         if self._connections.get(server) is connection:
             del self._connections[server]
-        await connection.close()
+        closing = asyncio.get_running_loop().create_task(connection.close())
+        self._closing.add(closing)
+        closing.add_done_callback(self._closing.discard)
+        return closing
 
     def resolve(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
         """The specs of the referenced tools, connecting to their servers as needed.
@@ -661,11 +686,17 @@ class MCPToolManager:
             MCPConfigError: Unknown server or tool
             ToolConnectionError: A server cannot be reached
         """
-        return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:
+            raise _not_in_time(references) from e
 
     async def resolve_async(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
         """:meth:`resolve`, awaited."""
-        return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:  # e.g. another node's attempt took most of the time
+            raise _not_in_time(references) from e
 
     def _resolving(self, references: List[Dict[str, Any]]) -> Tuple[Any, float]:
         """The coroutine resolving ``references`` and its time limit."""
@@ -730,7 +761,7 @@ class MCPToolManager:
             except mcp.MCPError as e:
                 if e.code == types.CONNECTION_CLOSED:
                     # Lost connection: fail the node; a retry or later node reconnects
-                    await self._drop(spec.server, connection)
+                    await asyncio.shield(self._drop(spec.server, connection))
                     raise ToolConnectionError(
                         f"Lost the connection to MCP server '{spec.server}' during '{spec.name}'"
                     ) from e
@@ -758,7 +789,7 @@ class MCPToolManager:
         ) from error
 
     async def _close_all(self) -> None:
-        await asyncio.gather(*(c.close() for c in self._connections.values()))
+        await asyncio.gather(*(c.close() for c in self._connections.values()), *self._closing)
 
     async def aclose(self) -> None:
         """Close every connection; await it on the loop the connections live on."""

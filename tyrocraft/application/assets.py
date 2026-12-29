@@ -21,12 +21,15 @@ from ..core.nosql_engine import (
     open_engine,
     open_store,
     resolve_store,
+    same_store,
+    store_exists,
     store_file,
     store_problem,
 )
 from ..core.nosql_engine import copy_store as _copy_store
 from .errors import BadRequest, Invalid
 from .models import AssetsCopied, StoreCopied
+from .roles import signed
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +114,7 @@ def copy_assets(
             if exporting:  # all three, so the settings can name them
                 for kind_folders in folders.values():
                     kind_folders[0].mkdir(parents=True, exist_ok=True)
-            copied = _copy(source, target, kinds, author=None if exporting else author)
+            copied = _copy(source, target, kinds, author=None if exporting else signed(author))
     except AssetError as e:
         raise BadRequest(str(e)) from e
     if not dry_run:
@@ -125,6 +128,18 @@ def copy_assets(
         folders={KINDS[k]: [str(d) for d in ds] for k, ds in folders.items()},
         store=ctx.store,
     )
+
+
+def count_documents(ctx: StoreContext) -> Dict[str, int]:
+    """How many documents of each collection a copy of the store would have."""
+    source = ctx.run_store()
+    source.refresh()  # see what other processes wrote
+    with source.transaction():
+        return {
+            c: n
+            for c in source.list_collections()
+            if c not in NOT_COPIED and (n := source.count(c))
+        }
 
 
 def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCopied:
@@ -142,10 +157,7 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
     location = resolve_store(ctx.root, target.strip())
     assert location is not None
     problem = store_problem(location, creatable=True)
-    if (
-        not problem
-        and Path(store_file(location)).resolve() == Path(store_file(ctx.store)).resolve()
-    ):
+    if not problem and same_store(location, ctx.store):
         problem = "it is the store in use"
     if problem:
         raise Invalid(f"Target store: {problem}")
@@ -153,14 +165,9 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
     source.refresh()  # see what other processes wrote
     try:
         if dry_run:
-            with source.transaction():
-                copied = {
-                    c: n
-                    for c in source.list_collections()
-                    if c not in NOT_COPIED and (n := source.count(c))
-                }
+            copied = count_documents(ctx)
         # Before its format is looked at: a store that isn't copied to mustn't be upgraded
-        if Path(store_file(location)).is_file():
+        if store_file(location) != ":memory:" and store_exists(location):
             with open_engine(location, auto_create_dir=False) as existing:
                 check_empty(existing)
                 check_not_newer(existing)
@@ -171,4 +178,11 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
         raise Invalid(str(e)) from e
     if not dry_run:
         logger.info("Store copied to %s: %d documents", location, sum(copied.values()))
-    return StoreCopied(dry_run=bool(dry_run), copied=copied, source=ctx.store, target=location)
+    return StoreCopied(
+        dry_run=bool(dry_run),
+        copied=copied,
+        source=ctx.store,
+        target=location,
+        users=None,
+        groups=None,
+    )

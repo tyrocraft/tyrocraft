@@ -40,8 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Tag of the runs a schedule started
-SCHEDULED_TAG = "scheduled"
+SCHEDULED_TAG = runs.SCHEDULED_TAG
 #: The schedules every project gets: name -> workflow file and cron, in local time
 BUNDLED = {
     "improve_workflows": ("prebuilt:improve_workflows.json", "7 10 * * 1"),
@@ -55,14 +54,14 @@ EDITABLE = ("workflow_file", "cron", "timezone", "input", "overlap", "enabled")
 
 def list_schedules(ctx: "AppContext") -> ScheduleList:
     """Every schedule, and the time zone new ones default to."""
-    with ctx.status() as logger:
+    with ctx.status(everything=True) as logger:
         found = ScheduleStore(logger.store).list()
     return ScheduleList(schedules=found, timezone=local_timezone())
 
 
 def get_schedule(ctx: "AppContext", schedule_id: str) -> Schedule:
     """One schedule (``NotFound`` if there is none)."""
-    with ctx.status() as logger:
+    with ctx.status(everything=True) as logger:
         found = ScheduleStore(logger.store).get(schedule_id)
     if found is None:
         raise NotFound("No such schedule")
@@ -82,7 +81,7 @@ def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> Sc
     workflow_id = (entry.get("definition") or {}).get("workflow_id")
     p95 = None
     if isinstance(workflow_id, str):
-        with ctx.status() as logger:
+        with ctx.status(everything=True) as logger:
             kpis = workflow_analytics(logger, workflow_id, **ctx.analytics_options())
         p95_ms = kpis["workflow"]["duration_ms"]["p95"]
         p95 = p95_ms / 1000 if p95_ms is not None else None

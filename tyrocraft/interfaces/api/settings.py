@@ -6,9 +6,10 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from ...application import assets as assets_uc
+from ...application import groups as groups_uc
 from ...application import settings as settings_uc
 from ...application.context import AppContext
-from ...application.errors import Conflict, Forbidden
+from ...application.errors import Conflict
 from ...application.models import (
     AssetsCopied,
     Browse,
@@ -18,21 +19,21 @@ from ...application.models import (
     McpServerList,
     ModelList,
     SettingsDocument,
+    SettingsExport,
     SettingsView,
     StoreCopied,
     ToolList,
 )
-from ..guard import is_local
+from ...application.roles import confirm
 from .base import Ctx, M, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
 
 @router.get("/settings", **returns(SettingsView))
-async def get_settings(request: Request, ctx: Ctx) -> SettingsView:
+async def get_settings(ctx: Ctx) -> SettingsView:
     """The settings, where each comes from, and whether they can be saved."""
-    view = await run_in_threadpool(settings_uc.get_settings, ctx)
-    return _for_caller(view, request)
+    return await run_in_threadpool(settings_uc.get_settings, ctx)
 
 
 @router.get("/models", **returns(ModelList))
@@ -76,35 +77,34 @@ async def save_settings(
     request: Request,
     ctx: Ctx,
     send_key: Optional[str] = Query(
-        None, description="1: send the API key to the new server of base_url (this machine only)"
+        None, description="1: send the API key to the new server of base_url"
+    ),
+    replaces: Optional[str] = Query(
+        None, description="The version that the change is based on: 409 if it changed meanwhile"
     ),
 ) -> SettingsView:
-    """PUT the whole settings object: checked, written to the file, applied at once.
+    """PUT the whole settings object: checked, kept and applied at once.
 
-    422 for a change of ``api_key_env``, and over the network also of ``mcp`` or
-    ``unattended_tools``."""
+    What an admin may not change needs a super admin, and with a session also a personal token in
+    the header ``X-Confirm-Token`` (403 with ``confirm: true``)."""
     settings_uc.check_editable(ctx)
     document = await request_model(request, SettingsDocument)
-    view = await run_in_threadpool(
-        settings_uc.save_settings, ctx, document.root, _origin(request), send_key == "1"
+    return await run_in_threadpool(
+        settings_uc.save_settings, ctx, document.root, send_key == "1", replaces
     )
-    return _for_caller(view, request)
 
 
-def _origin(request: Request) -> settings_uc.Origin:
-    return "local" if is_local(request) else "network"
+@router.get("/settings/export", **returns(SettingsExport))
+async def export_settings(ctx: Ctx) -> SettingsExport:
+    """The settings to take to another project."""
+    return await run_in_threadpool(settings_uc.export_settings, ctx)
 
 
-def _for_caller(view: SettingsView, request: Request) -> SettingsView:
-    """``view`` with the settings the request's sender can't change."""
-    network = () if is_local(request) else settings_uc.LOCAL_ONLY
-    return view.model_copy(update={"locked": [*settings_uc.FILE_ONLY, *network]})
-
-
-def _writes_files(request: Request) -> None:
-    """403 for a request over the network: it could write files, an ``mcp.json`` too, anywhere."""
-    if not is_local(request):
-        raise Forbidden("Files can only be copied on the machine the Studio runs on")
+@router.post("/settings/import", **returns(SettingsView), openapi_extra=body(SettingsDocument))
+async def import_settings(request: Request, ctx: Ctx) -> SettingsView:
+    """Take over exported settings; those that are left out stay as they are."""
+    document = await request_model(request, SettingsDocument)
+    return await run_in_threadpool(settings_uc.import_settings, ctx, document.root)
 
 
 async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -> M:
@@ -118,7 +118,8 @@ async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -
 async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
     """Copy the latest assets between the store and folders, for the Settings page."""
     copy = await _settings_request(request, ctx, CopyAssetsRequest)
-    _writes_files(request)
+    if not copy.dry_run:
+        confirm()
     return await run_in_threadpool(
         lambda: assets_uc.copy_assets(
             ctx,
@@ -137,7 +138,7 @@ async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
 async def copy_store(request: Request, ctx: Ctx) -> StoreCopied:
     """Copy everything in the status store to an empty or new store."""
     copy = await _settings_request(request, ctx, CopyStoreRequest)
-    _writes_files(request)
-    return await run_in_threadpool(
-        lambda: assets_uc.copy_store(ctx, copy.target, dry_run=copy.dry_run)
-    )
+    if not copy.dry_run:
+        confirm()
+    use_case = groups_uc.copy_server if copy.with_groups else assets_uc.copy_store
+    return await run_in_threadpool(lambda: use_case(ctx, copy.target, dry_run=copy.dry_run))

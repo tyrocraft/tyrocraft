@@ -45,6 +45,7 @@ import logging
 import os
 import threading
 import uuid
+from contextvars import Context
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -389,7 +390,10 @@ class Scheduler:
         lease_seconds: Optional[float] = None,
         maintenance: Optional[Callable[[], Any]] = None,
         maintenance_seconds: float = 3600,
+        context: Optional[Context] = None,
     ):
+        #: The context variables of its thread (default: none)
+        self.context = context or Context()
         self.schedules = schedules
         self.launch = launch
         self.is_active = is_active
@@ -488,7 +492,9 @@ class Scheduler:
                 except Exception:  # keep scheduling; the next tick tries again
                     logger.exception("Scheduler tick failed")
 
-        self._thread = threading.Thread(target=loop, name="workflow-scheduler", daemon=True)
+        self._thread = threading.Thread(
+            target=self.context.run, args=(loop,), name="workflow-scheduler", daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> None:

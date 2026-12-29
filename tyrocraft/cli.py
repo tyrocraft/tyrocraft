@@ -25,17 +25,26 @@ tyrocraft worker --store status.sqlite                      # execute queued run
 """
 
 import argparse
+import asyncio
 import json
 import os
+import queue
 import shlex
 import signal
+import socket
+import sqlite3
 import sys
 import textwrap
 import threading
+import time
+from contextlib import contextmanager, suppress
+from datetime import timedelta
 from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from queue import Empty, SimpleQueue
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
+from urllib.parse import urlsplit
 
 #: Not from PyPI: tyrocraft there is another project
 NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" in a checkout'
@@ -90,13 +99,38 @@ def build_parser() -> argparse.ArgumentParser:
     _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    studio.add_argument(
+        "--no-browser", action="store_true", help="Print the login link, but open no browser"
+    )
+    studio.add_argument(
+        "--no-login",
+        action="store_true",
+        help="Ask nobody to log in: whoever uses this machine may do everything. Only on an address "
+        "of this machine, without --allowed-host",
+    )
+    studio.add_argument(
+        "--trusted-proxy",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="IP address of a proxy that logs people in and passes their name in --user-header "
+        "(repeatable)",
+    )
+    studio.add_argument(
+        "--user-header",
+        metavar="NAME",
+        help="The header with the name of who is logged in, e.g. Remote-User; only accepted from "
+        "--trusted-proxy",
+    )
     _add_allowed_host(studio)
     _add_no_worker(studio)
+    _add_max_server_jobs(studio)
     worker = commands.add_parser(
         "worker",
         help="Execute queued runs of the studio's store (SQLite to share it between processes)",
     )
     _add_studio_options(worker)
+    _add_group(worker)
     worker.add_argument(
         "--lease-seconds",
         type=float,
@@ -109,14 +143,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         metavar="N",
         help="Most runs to execute at a time; runs waiting for a person don't count "
-        "(default: the setting max_jobs, else no limit)",
+        "(default: the setting max_jobs, else no limit); in each group",
     )
+    _add_max_server_jobs(worker)
     mcp = commands.add_parser(
         "mcp",
         help="Serve the framework as an MCP server (stdio): list, build, save, validate and run "
         "workflows, with the studio's settings, store and runs",
     )
     _add_studio_options(mcp)
+    _add_group(mcp)
     mcp.add_argument(
         "--http", action="store_true", help="Serve streamable HTTP (at /mcp) instead of stdio"
     )
@@ -127,8 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument(
         "--no-token",
         action="store_true",
-        help="With --http on an address other machines reach: serve without "
-        "TYROCRAFT_MCP_TOKEN, the token clients otherwise have to send. Only for networks you trust",
+        help="With --http: serve everybody who reaches the address, without a token. "
+        "Only for networks you trust",
     )
     mcp.add_argument(
         "--tools",
@@ -191,12 +227,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
+    copying.add_argument(
+        "--with-groups",
+        action="store_true",
+        help="Copy the whole server: also its users, roles and tokens, and the project of every "
+        "group. Stop the Studio and its workers first",
+    )
     _add_store_options(copying)
+    backing_up = store_actions.add_parser(
+        "backup",
+        help="Copy a SQLite store to a new file while it is in use, encrypted with the same key "
+        "if it is",
+    )
+    backing_up.add_argument(
+        "source", nargs="?", help="The store (a file or location); default: the project's"
+    )
+    backing_up.add_argument("target", type=Path, help="The new file")
+    _add_project_choice(backing_up)
+    showing = store_actions.add_parser(
+        "key", help="Say where the key of this account's encrypted stores is"
+    )
+    showing.add_argument("--show", action="store_true", help="Print the key itself")
     init = commands.add_parser(
         "init", help="Start a project: a folder with a workflow, an example input and settings"
     )
     init.add_argument(
         "directory", nargs="?", type=Path, default=Path(), help="Where (default: this folder)"
+    )
+    init.add_argument(
+        "--served",
+        action="store_true",
+        help="A project for several people instead: everything in an encrypted store, no files",
     )
     init.add_argument("--base-url", metavar="URL", help="The model server, for the settings")
     init.add_argument("--model", help="The model, for the settings (needs --base-url)")
@@ -209,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_studio_options(project)
     _add_server_option(project)
+    _add_group(project)
     add_commands(commands, common)
     parser.description = _overview({a.dest: a.help or "" for a in commands._choices_actions})
     return parser
@@ -242,7 +304,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _assets(parser, args)
         return
     if args.command == "store":
-        _copy_store(parser, args)
+        {"copy": _copy_store, "backup": _back_up_store, "key": _show_key}[args.action](parser, args)
         return
 
     if args.command == "mcp":
@@ -252,16 +314,164 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _serve_worker(parser, args)
         return
     from .application.context import MCP_URL_VARIABLE
+    from .interfaces.guard import ProxyLogin, is_loopback
+
+    if args.no_login and (args.allowed_host or not is_loopback(args.host)):
+        parser.error("--no-login: only on an address of this machine, and without --allowed-host")
+
+    if args.trusted_proxy or args.user_header:
+        if args.no_login:
+            parser.error("--no-login: not with --trusted-proxy and --user-header")
+        try:
+            ProxyLogin(lambda *_: None, args.trusted_proxy, args.user_header)  # type: ignore[arg-type]
+        except ValueError as e:
+            parser.error(str(e))
 
     # Where this studio's runs find its own MCP server (the bundled mcp.json)
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(args.host, args.host)
     address = f"[{host}]" if ":" in host else host
     os.environ.setdefault(MCP_URL_VARIABLE, f"http://{address}:{args.port}/mcp")
     app = _studio_app(parser, args)
+    print(f"Workflow Studio on http://{args.host}:{args.port}")
+    url = f"http://{address}:{args.port}"
+    stopped = _Stopped()
+    keeper = threading.Thread(target=_keep_token, args=(app.state.ctx, url, stopped), daemon=True)
+
+    def end_token() -> None:
+        stopped.set()
+        if keeper.ident is not None:  # it was started
+            with suppress(KeyboardInterrupt):  # somebody doesn't want to wait
+                keeper.join(END_TOKEN_SECONDS)
+            if keeper.is_alive():
+                _warn(f"{_MAY_WORK.format(url)}: this takes too long")
+
+    with _cleaning_up(end_token):
+        if not args.no_login:
+            _show_login(parser, app.state.ctx, url, args.no_browser)
+        # With a trusted proxy, the address of the connection itself counts
+        options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
+        started = (lambda: None) if args.no_login else keeper.start
+        _serve(app, started, stopped.set, host=args.host, port=args.port, **options)
+
+
+def _serve(
+    app: Any, started: Callable[[], None], stopping: Callable[[], None], **options: Any
+) -> None:
+    """``uvicorn.run``, which calls ``started`` once it answers at its port (not if that is taken),
+    and ``stopping`` as soon as a signal stops it: open connections can hold it up for
+    ``STOP_SECONDS``."""
     import uvicorn
 
-    print(f"Workflow Studio on http://{args.host}:{args.port}")
-    uvicorn.run(app, host=args.host, port=args.port)
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: Any = None) -> None:
+            await super().startup(sockets)
+            if self.started:
+                started()
+
+        async def shutdown(self, sockets: Any = None) -> None:
+            # First the runs, which may call this server, then its requests
+            await asyncio.to_thread(app.state.ctx.hand_back)
+            await super().shutdown(sockets)
+
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            stopping()
+            app.state.stopping = True  # ends the event streams of open pages
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, timeout_graceful_shutdown=STOP_SECONDS, **options))
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit(3)  # as uvicorn.run
+
+
+def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
+    from .application.access import local_user
+
+    try:
+        user = local_user(ctx)
+        if user is None:
+            parser.error("a Studio with a login needs a store in a file, or --no-login")
+        code, _ = ctx.access.add_link(user["user_id"])
+    except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
+        parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
+    link = f"{url}/#/login/{code}"
+    print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
+    if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return  # a service, a container, a script
+
+    def open_browser() -> None:
+        import webbrowser
+
+        for _ in range(100):  # once the Studio answers
+            with suppress(OSError):
+                socket.create_connection((urlsplit(url).hostname, urlsplit(url).port), 1).close()
+                webbrowser.open(link)
+                return
+            time.sleep(0.1)
+
+    threading.Thread(target=open_browser, daemon=True).start()
+
+
+#: How often the token for commands is renewed; it is valid for longer
+RENEW_TOKEN_EVERY = timedelta(hours=1)
+#: How long the Studio waits at its end until the token is revoked
+END_TOKEN_SECONDS = 10.0
+#: How long it waits for open requests, once its runs are handed back: Docker kills it after 10
+STOP_SECONDS = 3
+_MAY_WORK = "The token for commands with --server {} may work for another day"
+
+
+class _Stopped:
+    """Whether the Studio has stopped, for the one thread that waits for it. A signal can say so
+    while the one before does: a ``threading.Event`` would wait for itself then."""
+
+    def __init__(self) -> None:
+        self._said: SimpleQueue[None] = SimpleQueue()
+
+    def set(self) -> None:
+        self._said.put(None)
+
+    def wait(self, seconds: float) -> bool:
+        try:
+            self._said.get(timeout=seconds)
+        except Empty:
+            return False
+        return True
+
+
+def _warn(text: str) -> None:
+    with suppress(OSError):  # the terminal may be gone
+        print(text, file=sys.stderr)
+
+
+def _keep_token(ctx: Any, url: str, stopped: _Stopped) -> None:
+    """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
+    has ``stopped``: then it is removed and revoked."""
+    from .application.access import now, renew_local_token, revoke_local_tokens
+    from .interfaces.client.tokens import forget_token, keep_token, kept_token
+
+    made: List[str] = []
+    due, wait, said = now(), 0.0, ""
+    while not stopped.wait(wait):
+        wait = 60.0  # by the clock: a computer that slept for a day has an expired token
+        if now() < due and (said or kept_token(url)):  # the file may be deleted meanwhile
+            continue
+        due = now() + RENEW_TOKEN_EVERY
+        try:
+            made.append(renew_local_token(ctx, url))
+            keep_token(url, made[-1])
+            said = ""
+        except Exception as e:  # also the database's own; the next time it may work again
+            before, said = said, str(e) or type(e).__name__
+            if said != before:
+                _warn(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}")
+    for end in (partial(forget_token, url, made), partial(revoke_local_tokens, ctx, made)):
+        try:
+            end()
+        except Exception as e:
+            _warn(f"{_MAY_WORK.format(url)}: {e}")
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -274,6 +484,13 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     from .core import PREBUILT_WORKFLOWS_DIR
 
     root: Path = args.directory
+    if args.served:
+        if args.base_url or args.model:
+            parser.error("--served: set the model server later, on the Settings page")
+        if not _create_served(parser, root / SETTINGS_FILE):
+            parser.error(f"there is a project in {root}")
+        print(f"Open it in the browser:\n  tyrocraft studio --settings {root / SETTINGS_FILE}")
+        return
     workflow = PREBUILT_WORKFLOWS_DIR / "templates" / "single_task_summary.json"
     text = workflow.read_text(encoding="utf-8")
     example = json.dumps(json.loads(text)["workflow_input"]["examples"][0], indent=2)
@@ -313,6 +530,16 @@ def _add_no_worker(parser: argparse.ArgumentParser) -> None:
         "--no-worker",
         action="store_true",
         help="Don't execute runs in this process: they wait for tyrocraft worker",
+    )
+
+
+def _add_max_server_jobs(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-server-jobs",
+        type=_positive_int,
+        metavar="N",
+        help="Most runs that this process executes at a time in all groups together (default: no "
+        "limit)",
     )
 
 
@@ -390,8 +617,8 @@ def _add_studio_options(parser: argparse._ActionsContainer) -> None:
         type=Path,
         metavar="FILE",
         help="Settings file the Settings page edits (default: studio.json beside --store, "
-        "else in the current directory, else ~/.tyrocraft/studio.json, created with "
-        "a SQLite store that keeps the assets too); "
+        "else in the current directory, else ~/.tyrocraft/studio.json; the Studio creates a missing "
+        "one, with an encrypted store that keeps the assets too); "
         "the flags above override it until the next save there",
     )
 
@@ -406,6 +633,11 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
     """``assets``/``store``: the project (``--store``, ``--settings``, as the other commands;
     not the studio's ``--workflows/--schemas/--prompts``, which ``assets import`` reads)
     or ``--server``."""
+    _add_project_choice(parser)
+    _add_server_option(parser, _ON_SERVER)
+
+
+def _add_project_choice(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--store", help="The project's store (default: the settings' store); not with a store"
     )
@@ -415,7 +647,7 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help="The project's settings file (found as for the other commands); not with a store",
     )
-    _add_server_option(parser, _ON_SERVER)
+    _add_group(parser)
 
 
 def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[str] = None) -> None:
@@ -428,19 +660,44 @@ def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[st
     )
 
 
+def _add_group(parser: argparse._ActionsContainer) -> None:
+    parser.add_argument(
+        "--group",
+        metavar="NAME",
+        help="The group whose project to work on (default: the server's own, the group default)",
+    )
+
+
+def _in_group(parser: argparse.ArgumentParser, ctx: Any, group: Optional[str]) -> Any:
+    """The project of the group, or ``ctx`` itself without one."""
+    from .application.errors import ApplicationError, NotFound
+
+    if group is None:
+        return ctx
+    try:
+        return ctx.groups.open(ctx.groups.find(group))
+    except NotFound:
+        ctx.close()
+        parser.error(f"--group: there is no group {group}")
+    except ApplicationError as e:
+        problem = ", ".join(ctx.groups.problems.values()) or e.message
+        ctx.close()
+        parser.error(f"--group {group}: {problem}")
+
+
 def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
     """An ``HttpClient`` for ``--server``, else a ``LocalClient`` on the studio options."""
     from .interfaces.client import HttpClient, LocalClient
 
     if args.server:
-        return HttpClient(args.server)
+        return HttpClient(args.server, group=args.group)
     from .application.context import AppContext
 
     command = getattr(args, "client_command", None)
     reads = command is not None and command.reads
     ctx = _from_studio_options(parser, args, AppContext.from_settings, reads)
     ctx.own_runs = set()  # a command executes what it starts, not what others left behind
-    return LocalClient(ctx)
+    return LocalClient(_in_group(parser, ctx, args.group))
 
 
 def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -467,9 +724,17 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
     app = _from_studio_options(
         parser,
         args,
-        partial(create_app, run_worker=not args.no_worker, allowed_hosts=args.allowed_host),
+        partial(
+            create_app,
+            run_worker=not args.no_worker,
+            allowed_hosts=args.allowed_host,
+            login=not args.no_login,
+            trusted_proxies=args.trusted_proxy,
+            user_header=args.user_header,
+        ),
     )
     app.state.ctx.terminal_logs = True
+    app.state.ctx.groups.max_jobs = args.max_server_jobs
     return app
 
 
@@ -483,18 +748,56 @@ def _stop_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, stop)
 
 
+@contextmanager
+def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
+    """A block with ``clean_up`` at its end, also if that is SIGTERM (systemd, Docker; uvicorn
+    sends it on once it has stopped) or SIGHUP (a closed terminal). They end the process as ever
+    then. One that is ignored, as with nohup, stays so."""
+
+    def clean_up_once() -> None:
+        """Another signal would start it again inside itself: a closed terminal can send two."""
+        for number in handled:
+            signal.signal(number, signal.SIG_IGN)
+        clean_up()
+
+    def end(number: int, _: Any) -> None:
+        clean_up_once()
+        signal.signal(number, signal.SIG_DFL)
+        signal.raise_signal(number)
+
+    names: Sequence[str] = ("SIGTERM", "SIGHUP")
+    if os.getpid() == 1 or threading.current_thread() is not threading.main_thread():
+        names = ()  # they don't end the first process of a container; a thread can't handle them
+    numbers = [getattr(signal, name) for name in names if hasattr(signal, name)]  # Windows
+    handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
+    for number in handled:
+        signal.signal(number, end)
+    try:
+        yield
+    finally:
+        clean_up_once()
+        for number in handled:
+            signal.signal(number, signal.SIG_DFL)
+
+
 def _exit_on_signals(close: Callable[[], None]) -> None:
     """End the process on SIGTERM and Ctrl-C, after ``close``. A stdio server waits for its
-    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself."""
+    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself.
 
-    def end(*_: Any) -> None:
-        closing = threading.Thread(target=close, daemon=True)  # the signal may have come
-        closing.start()  # while this thread held a lock that closing needs
+    The signal only wakes a thread that waits for it. The main thread goes on, as it may have
+    been interrupted while it held a lock that closing needs, or that starting a thread needs."""
+    came: queue.SimpleQueue[None] = queue.SimpleQueue()  # its put() may interrupt itself
+
+    def end() -> None:
+        came.get()
+        closing = threading.Thread(target=close, daemon=True)
+        closing.start()
         closing.join(10)
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, end)
-    signal.signal(signal.SIGINT, end)
+    threading.Thread(target=end, name="exit-on-signal", daemon=True).start()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: came.put(None))
 
 
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -508,18 +811,32 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
     ctx.terminal_logs = True
     _stop_on_sigterm()
-    max_jobs = args.max_jobs or ctx.settings.max_jobs
-    worker = ctx.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
-    print(f"Worker {worker.name} on {ctx.store}", flush=True)
+    ctx.groups.max_jobs = args.max_server_jobs
+    only = _in_group(parser, ctx, args.group) if args.group else None
+
+    def start(project: Any) -> Any:
+        max_jobs = args.max_jobs or project.settings.max_jobs
+        worker = project.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
+        print(f"Worker {worker.name} on {project.store}", flush=True)
+        return worker
+
+    worker = start(only or ctx)
+    if only is None:  # also those of groups that are made while it runs
+        ctx.groups.start(lambda project: partial(_nothing, start(project)))
     try:
         while worker.is_alive():
             worker.join(1.0)
+        ctx.close()
     except KeyboardInterrupt:
         ctx.close()
         # Everything is stored. Python would now wait for threads that run what can't be
         # cancelled, such as a function of a workflow
         sys.stdout.flush()
         os._exit(0)
+
+
+def _nothing(*_: Any) -> None:
+    """How to stop a worker that its project stops when it closes."""
 
 
 def _from_studio_options(
@@ -534,9 +851,11 @@ def _from_studio_options(
     Without a project, one in the home folder is used, and created unless the command only
     ``reads``: then it works on an empty one that isn't kept. Such a command refuses a
     ``--store`` that doesn't exist, unless ``missing_store``: then it mustn't open it."""
-    from .core.nosql_engine import store_file, store_problem
+    from .core.nosql_engine import is_database, store_file, store_problem
 
     if args.store is not None:
+        if is_database(args.store) and not args.settings:
+            parser.error("a store in a database needs --settings FILE, the project's settings file")
         problem = store_problem(args.store, creatable=True)
         if not problem and reads and not missing_store:
             problem = store_problem(args.store)
@@ -559,18 +878,21 @@ def _from_studio_options(
     settings_path: Optional[Path]
     if args.settings:
         settings_path = args.settings
+        if args.store is None and getattr(args, "command", None) == "studio":
+            _create_served(parser, args.settings)
     elif args.store:
         settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE
     elif Path(SETTINGS_FILE).is_file():
         settings_path = Path(SETTINGS_FILE)
-    elif home_settings(create=False).is_file():
+    elif home_settings().is_file():
         settings_path = home_settings()
     elif reads:
         settings_path, store = None, "sqlite:///:memory:"
         assets = assets or ("files" if args.workflows or args.schemas or args.prompts else "store")
     else:
         settings_path = home_settings()
-        if args.command != "studio":
+        _create_served(parser, settings_path, "workflow_status.sqlite")
+        if getattr(args, "command", None) != "studio":
             print(f"Using the project in {settings_path.parent}", file=sys.stderr)
     try:
         return factory(
@@ -585,9 +907,26 @@ def _from_studio_options(
             base_url=args.base_url,
             assets=assets,
             settings_path=settings_path,
+            **({"reads": True} if reads else {}),
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")
+
+
+def _create_served(
+    parser: argparse.ArgumentParser, path: Path, store: str = "studio.sqlite"
+) -> bool:
+    """Create the served project of the settings file ``path``, unless there is one."""
+    from .application.project_settings import SettingsError, create_served_project
+    from .core.nosql_engine import StoreFormatError
+
+    try:
+        said = create_served_project(path, store)
+    except (OSError, StoreFormatError, SettingsError) as e:
+        parser.error(f"can't create the project in {path.parent}: {e}")
+    if said:
+        print(said, file=sys.stderr)
+    return said is not None
 
 
 def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -613,23 +952,26 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     offer = Offer([*sets, *([READ_ONLY] if args.read_only else [])], args.workflow_tool)
     client: Any
     if args.server:
-        client = AsyncHttpClient(args.server)
+        client = AsyncHttpClient(args.server, group=args.group)
     else:
         from .application.context import AppContext
 
         ctx = _from_studio_options(parser, args, AppContext.from_settings)
         ctx.run_worker = not args.no_worker
+        ctx = _in_group(parser, ctx, args.group)
         client = AsyncLocalClient(ctx)
 
     token = os.environ.get(MCP_TOKEN_VARIABLE)
-    if args.http and not is_loopback(args.host) and not token:
-        if not args.no_token:
-            parser.error(
-                f"other machines can reach {args.host}, and there is no login: set "
-                f"{MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, "
-                "or pass --no-token"
-            )
+    if args.http and args.server and not token and not args.no_token:
+        parser.error(
+            f"whoever reaches {args.host}:{args.port} would act with your token at {args.server}: "
+            f"set {MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, or pass "
+            "--no-token"
+        )
+    if args.http and args.no_token and not token and not is_loopback(args.host):
         print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
+
+    users = None if args.server else ctx
 
     async def serve() -> None:
         async with client:
@@ -638,7 +980,15 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
                 await anyio.to_thread.run_sync(client.ctx.worker)
             server = build_server(client, args.server, lambda: offer)
             if args.http:
-                await _serve_http(server, args.host, args.port, args.allowed_host, token)
+                await _serve_http(
+                    server,
+                    args.host,
+                    args.port,
+                    args.allowed_host,
+                    token,
+                    users,
+                    args.no_token and not token,
+                )
             else:
                 await server.run_stdio_async()
 
@@ -648,7 +998,13 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
 
 async def _serve_http(
-    server: Any, host: str, port: int, names: Sequence[str], token: Optional[str]
+    server: Any,
+    host: str,
+    port: int,
+    names: Sequence[str],
+    token: Optional[str],
+    users: Any = None,
+    open_to_all: bool = False,
 ) -> None:
     """Serve the MCP ``server`` at ``/mcp``, with the checks of :mod:`.interfaces.guard`."""
     import uvicorn
@@ -661,12 +1017,14 @@ async def _serve_http(
             validate_host=False, allowed_origins=ALLOWED_ORIGINS
         )
     )
-    guarded = HostGuard(TokenGuard(app, token), names)
+    guarded = HostGuard(TokenGuard(app, token, users, open_to_all), names)
     await uvicorn.Server(uvicorn.Config(guarded, host=host, port=port)).serve()
 
 
 class _Store:
     """One store, without settings: the context of the store-only commands."""
+
+    group = "default"  # as AppContext has one; whoever runs the command may use any
 
     def __init__(self, location: str, auto_create_dir: bool = False):
         self.root, self.store, self._auto_create_dir = Path.cwd(), location, auto_create_dir
@@ -687,6 +1045,8 @@ class _Store:
         if self._engine is not None:
             self._engine.close()
 
+    close_server = close
+
 
 def _store_client(
     parser: argparse.ArgumentParser, args: argparse.Namespace, location: Optional[str], what: str
@@ -696,10 +1056,10 @@ def _store_client(
     ``--store``/``--settings`` (as the other commands)."""
     from .interfaces.client import HttpClient, LocalClient
 
-    if location is not None and (args.server or args.store or args.settings):
-        parser.error(f"give either {what} or --server/--store/--settings")
+    if location is not None and (args.server or args.store or args.settings or args.group):
+        parser.error(f"give either {what} or --server/--store/--settings/--group")
     if args.server:
-        return HttpClient(args.server)
+        return HttpClient(args.server, group=args.group)
     if location is not None:
         store: Any = _Store(location, auto_create_dir=args.action == "import")
         return LocalClient(store)
@@ -711,18 +1071,21 @@ def _store_client(
     options.store, options.settings = args.store, args.settings
     importing = args.action == "import"
     reads = not importing or args.dry_run  # what is copied from isn't written to
-    return LocalClient(
-        _from_studio_options(parser, options, AppContext.from_settings, reads, importing)
-    )
+    ctx = _from_studio_options(parser, options, AppContext.from_settings, reads, importing)
+    return LocalClient(_in_group(parser, ctx, args.group))
 
 
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``store copy``: every collection of one store (or the ``--server``'s) into another,
     empty one."""
     from .application.errors import ApplicationError
-    from .core.nosql_engine import resolve_store, store_file, store_problem
+    from .core.nosql_engine import resolve_store, same_store, store_problem
     from .interfaces.commands import fail
 
+    if args.with_groups and (args.source or args.group):
+        parser.error(
+            "--with-groups copies the server of a project: leave out the source and --group"
+        )
     client = _store_client(parser, args, args.source, "the source store")
     target = args.target
     try:
@@ -732,10 +1095,11 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             if problem := store_problem(args.target, creatable=True):
                 parser.error(f"target: {problem}")
             source = args.source or client.ctx.store
-            if Path(store_file(source)).resolve() == Path(store_file(args.target)).resolve():
+            if same_store(source, args.target):
                 parser.error("source and target are the same store")
             target = resolve_store(Path.cwd(), args.target)  # the project's root may differ
-        copied = client.copy_store(target, dry_run=args.dry_run).copied
+        result = client.copy_store(target, args.dry_run, args.with_groups)
+        copied = result.copied
     except ApplicationError as e:
         fail(e)
     finally:
@@ -744,6 +1108,50 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
     verb = "Would copy" if args.dry_run else "Copied"
     print(f"{verb} {total} documents to {args.target}" + (f": {detail}" if detail else ""))
+    if args.with_groups:
+        if result.users is None:
+            parser.exit(1, "Only the project: this Studio is too old to copy users and groups\n")
+        people = result.users
+        print(f"{verb} {people.get('users', 0)} users with {people.get('tokens', 0)} tokens")
+        for name, counts in (result.groups or {}).items():
+            print(f"{verb} {sum(counts.values())} documents of the group {name}")
+
+
+def _show_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``store key``: where the key is, or the key."""
+    from .core.nosql_engine import StoreKeyError
+    from .core.sqlcipher_engine import key_place, store_key
+
+    try:
+        key = store_key()
+    except StoreKeyError as e:
+        parser.error(str(e))
+    print(key if args.show else f"The key of your encrypted stores is in {key_place()}")
+
+
+def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``store backup``: a copy of a store in use, page by page."""
+    from .core.nosql_engine import SQLiteEngine, StoreFormatError, open_store, store_problem
+
+    args.server = None
+    client = _store_client(parser, args, args.source, "the source store")
+    try:
+        location = args.source or client.ctx.store
+        if problem := store_problem(location):
+            parser.error(f"source: {problem}")
+        with open_store(location, auto_create_dir=False) as store:
+            if not isinstance(store, SQLiteEngine):
+                parser.error("this store isn't SQLite: use tyrocraft store copy, or pg_dump")
+            store.backup(args.target)
+    except StoreFormatError as e:
+        parser.error(f"source: {e}")
+    except FileExistsError:
+        parser.error(f"{args.target} exists: a backup is always a new file")
+    except OSError as e:
+        parser.error(f"target: {e}")
+    finally:
+        client.close()
+    print(f"Backed up {location} to {args.target}")
 
 
 def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

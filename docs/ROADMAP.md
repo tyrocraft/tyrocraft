@@ -70,7 +70,6 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 
 ## Smaller ideas
 
-- **Logins and roles for the Studio** ([#10](https://github.com/tyrocraft/tyrocraft/issues/10)). The [Workflow Studio](guide/studio.md) has no login; a name entered in the browser is recorded with claims, answers and cancels.
 - **Tool calls side by side** ([#7](https://github.com/tyrocraft/tyrocraft/issues/7)). Those of one model message run one after another. Only for tools without side effects.
 - **Compact input** ([#8](https://github.com/tyrocraft/tyrocraft/issues/8)). Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
 - **Fewer store writes** ([#9](https://github.com/tyrocraft/tyrocraft/issues/9)). SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.

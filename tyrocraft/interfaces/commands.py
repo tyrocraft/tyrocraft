@@ -46,6 +46,7 @@ from tyrocraft.application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 from tyrocraft.application.models import Run, RunAccepted, WorkflowExport, dump
@@ -60,6 +61,7 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
     Conflict: 4,
     Unavailable: 4,
     Forbidden: 5,
+    Unauthorized: 5,
     Invalid: 6,
 }
 
@@ -80,6 +82,7 @@ ACTIVE = ("queued", "running")
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
     *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
+    *("login_activity", "access_changes", "token_changes", "token_runs", "export_settings"),
 )
 
 
@@ -189,7 +192,8 @@ def run_file(
     )
 
 
-_VERB_ONLY = ("action", "response", "idempotency_key")
+_NO_ANSWER = ("action", "response", "idempotency_key")
+_VERB_ONLY = (*_NO_ANSWER, "holder")
 COMMANDS: Tuple[Command, ...] = (
     Command("run", None, "run_file", call=run_file),
     Command("workflows", "list", "list_workflows"),
@@ -217,7 +221,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("escalations", "get", "get_escalation"),
     Command("escalations", "claim", "act_on_escalation", {"verb": "claim"}, _VERB_ONLY),
     Command("escalations", "release", "act_on_escalation", {"verb": "release"}, _VERB_ONLY),
-    Command("escalations", "resolve", "act_on_escalation", {"verb": "resolve"}),
+    Command("escalations", "resolve", "act_on_escalation", {"verb": "resolve"}, ("holder",)),
+    Command("escalations", "take-over", "act_on_escalation", {"verb": "take-over"}, _NO_ANSWER),
     Command("schedules", "list", "list_schedules"),
     Command("schedules", "get", "get_schedule"),
     Command("schedules", "create", "create_schedule"),
@@ -226,6 +231,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("schedules", "check", "check_schedule"),
     Command("settings", "get", "get_settings"),
     Command("settings", "set", "save_settings"),
+    Command("settings", "export", "export_settings"),
+    Command("settings", "import", "import_settings"),
     Command("recommendations", "list", "list_recommendations"),
     Command("recommendations", "propose", "propose_recommendation"),
     Command("recommendations", "acknowledge", "acknowledge"),
@@ -249,6 +256,28 @@ COMMANDS: Tuple[Command, ...] = (
     Command("lessons", "unpin", "change_lesson", {"pinned": False}, ("text",)),
     Command("lessons", "delete", "delete_lesson"),
     Command("lessons", "delete-old", "delete_old_lessons"),
+    Command("users", "list", "list_users"),
+    Command("users", "members", "list_members"),
+    Command("users", "add", "add_user"),
+    Command("users", "set-role", "set_role"),
+    Command("users", "disable", "disable_user"),
+    Command("users", "enable", "enable_user"),
+    Command("users", "remove", "remove_user"),
+    Command("users", "link", "login_link"),
+    Command("users", "changes", "access_changes"),
+    Command("groups", "list", "list_groups"),
+    Command("groups", "create", "create_group"),
+    Command("groups", "rename", "rename_group"),
+    Command("groups", "delete", "delete_group"),
+    Command("workflows", "copy", "copy_workflow", positional=("name",)),
+    Command("logins", "list", "login_activity"),
+    Command("logins", "seen", "activity_seen"),
+    Command("logins", "end", "end_login"),
+    Command("tokens", "list", "list_tokens"),
+    Command("tokens", "create", "create_token"),
+    Command("tokens", "revoke", "revoke_token"),
+    Command("tokens", "runs", "token_runs"),
+    Command("tokens", "changes", "token_changes"),
     Command("models", None, "list_models"),
     Command("tools", None, "list_tools"),
     Command("mcp-servers", None, "list_mcp_servers"),
@@ -317,6 +346,8 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
         if param.name in JSON_PARAMS:
             meta = "JSON" if param.name not in command.text else "FILE"
             kwargs: Dict[str, Any] = {"metavar": meta}
+        elif kind is bool and param.default is None:  # unsaid is something else than no
+            kwargs = {"action": argparse.BooleanOptionalAction}
         elif kind is bool:
             kwargs = {"action": "store_true"}
         elif kind is list:
@@ -332,8 +363,12 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
             parser.add_argument(param.name, **kwargs)
         else:
             option = "--" + name.replace("_", "-")
-            if not required and kind is not bool:
+            if not required and (kind is not bool or param.default is None):
                 kwargs["default"] = param.default
+            if (
+                param.name == "responder"
+            ):  # who is logged in, else it is needed: the use case says so
+                required, kwargs["default"] = False, ""
             parser.add_argument(option, dest=param.name, required=required, **kwargs)
 
 
@@ -414,7 +449,7 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     if command.method == "save_settings" and data.get("api_key_withheld"):
         print(
             f"{data['settings']['base_url']} doesn't get the API key yet: "
-            "save again with --send-key on the machine the Studio runs on, or restart the Studio",
+            "save again with --send-key, or restart the Studio",
             file=sys.stderr,
         )
     if code := _problem(command, data):
@@ -471,6 +506,7 @@ def _render_run(run: Dict[str, Any]) -> str:
         "workflow": f"{run.get('workflow_id')} {run.get('version') or ''}".rstrip(),
         "status": run.get("status"),
         "error": run.get("error"),
+        "started by": run.get("started_by"),
         "duration": _seconds(run.get("duration_ms")),
         "tags": ", ".join(run.get("tags") or []),
     }
@@ -502,8 +538,70 @@ def _render_validation(result: Dict[str, Any]) -> str:
 
 
 #: How the text form of a method's result differs from :func:`render`
+def _render_users(result: Dict[str, Any]) -> str:
+    """The users as a table, with their roles as text."""
+    rows = [
+        {
+            "name": user["name"],
+            "roles": "super_admin"
+            if user["super_admin"]
+            else ", ".join(f"{role} in {group}" for group, role in user["groups"].items()),
+            "disabled": user["disabled"],
+            "created_at": user["created_at"],
+        }
+        for user in result["users"]
+    ]
+    return render({"users": rows})
+
+
+def _render_new_user(result: Dict[str, Any]) -> str:
+    return f"{_render_users({'users': [result['user']]})}\n{_render_new_token(result['token'])}"
+
+
+def _render_new_token(token: Dict[str, Any]) -> str:
+    until = token["expires_at"] or "never"
+    shown = f"token: {token['token']}\nIt is only shown now. It expires: {until}"
+    if made_with := token.get("made_with"):
+        shown += f"\nIt ends with the token it was made with ({made_with}), at the latest"
+    if only_from := token.get("only_from"):
+        shown += f"\nIt only works from {', '.join(only_from)}"
+    return shown
+
+
+def _render_tokens(result: Dict[str, Any]) -> str:
+    limits = {k: v for k, v in result.items() if k != "tokens" and v is not None}
+    return render({"tokens": result["tokens"], **limits})
+
+
+def _render_revoked(revoked: Dict[str, Any]) -> str:
+    if revoked["runs_active"] is None:
+        revoked = {**revoked, "problem": "The server doesn't say which runs go on: it is older"}
+    return render(revoked)
+
+
+def _render_link(link: Dict[str, Any]) -> str:
+    shown = (
+        f"Add this to the Studio's address, e.g. http://127.0.0.1:8765/{link['path']}\n"
+        f"It logs {link['user']} in, once, until {link['expires_at']}"
+    )
+    if made_with := link.get("made_with"):
+        shown += f"\nThe login ends with the token the link was made with ({made_with})"
+    return shown
+
+
+def _render_export(exported: Dict[str, Any]) -> str:
+    return json.dumps(exported, indent=2)
+
+
 RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "validate_workflow": _render_validation,
+    "list_users": _render_users,
+    "add_user": _render_new_user,
+    "create_token": _render_new_token,
+    "list_tokens": _render_tokens,
+    "revoke_token": _render_revoked,
+    "login_link": _render_link,
+    "export_settings": _render_export,  # to redirect into a file
     **dict.fromkeys((*STARTS, "get_run"), _render_run),
 }
 

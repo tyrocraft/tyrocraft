@@ -99,6 +99,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `node_executor.py`: NodeExecutor: runs one node by its type and applies its error handling.
   - `nodes/`: The node types: one module each, with a class that `NodeExecutor` inherits.
   - `nosql_engine.py`: Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
+  - `postgres_engine.py`: Stores in PostgreSQL (`postgresql://user@host/database?schema=name`).
   - `prebuilt_agent_component.py`: PrebuiltAgentComponent: an AgentComponent that loads its schemas and prompts by name.
   - `prompt_loader.py`: PromptLoader: cached prompt files and template rendering.
   - `recommendations.py`: Recommendations: what to change in a workflow, from its recorded runs.
@@ -114,9 +115,11 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `schema_resolver.py`: SchemaResolver: turns a workflow's schema and prompt sources into schemas and prompt text.
   - `schema_utils.py`: Shared helpers for field paths in schemas and data, schema types and traversal.
   - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
+  - `sqlcipher_engine.py`: Encrypted SQLite stores (`sqlcipher:///path`), on SQLCipher.
   - `status_logger.py`: Workflow status logging.
   - `subworkflows.py`: Workflow nodes: a node that runs another workflow (#256).
   - `tool_failures.py`: Unreliable tools: tool nodes whose calls often fail with the same kind of error.
+  - `user_folder.py`: Files of this account: what belongs into no project (the key of its stores, its tokens), and
   - `workflow_assembly.py`: Deterministic assembly of a workflow definition from the workflow builder's outputs.
   - `workflow_engine.py`: WorkflowEngine: validates, builds and executes workflows.
   - `workflow_exceptions.py`: Exceptions of the workflow engine.

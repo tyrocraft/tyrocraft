@@ -17,10 +17,22 @@ from starlette.types import Receive, Scope, Send
 
 from ..application.context import MCP_URL_VARIABLE, AppContext
 from ..interfaces.client import AsyncLocalClient
-from ..interfaces.guard import ALLOWED_ORIGINS
+from ..interfaces.client.protocol import Call, M
+from ..interfaces.guard import ALLOWED_ORIGINS, CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Whether the request being answered asked for every tool
 _all_tools: ContextVar[bool] = ContextVar("all_tools", default=False)
+
+
+#: The project of the group whose address the request being answered came to
+_project: ContextVar[Optional[AppContext]] = ContextVar("mcp_project", default=None)
+
+
+class _GroupClient(AsyncLocalClient):
+    """Every operation on the project of the group that the request names."""
+
+    async def send(self, call: Call[M]) -> M:
+        return await AsyncLocalClient(_project.get() or self.ctx).send(call)
 
 
 class McpEndpoint:
@@ -38,13 +50,13 @@ class McpEndpoint:
         from ..mcp_server import Offer, build_server
 
         def offer() -> Offer:
-            settings = self.ctx.settings
+            settings = (_project.get() or self.ctx).settings
             sets = () if _all_tools.get() else settings.mcp_tools
             return Offer(sets, settings.mcp_workflows)
 
         address = os.environ.get(MCP_URL_VARIABLE)  # tyrocraft studio sets it
         studio = address.removesuffix("/mcp") if address else None
-        server = build_server(AsyncLocalClient(self.ctx), studio, offer)
+        server = build_server(_GroupClient(self.ctx), studio, offer)
         # Stateless: a client goes on after a restart, and none keeps a connection open
         server.streamable_http_app(
             stateless_http=True,
@@ -60,12 +72,18 @@ class McpEndpoint:
                 self._sessions = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if self._sessions is None or not self.ctx.settings.serves_mcp:
+        ctx: AppContext = scope.get(PROJECT) or self.ctx
+        if self._sessions is None or not ctx.settings.serves_mcp:
             error = {"error": "The MCP server is switched off (setting mcp_server)"}
             await JSONResponse(error, status_code=404)(scope, receive, send)
             return
+        if self.ctx.login and CALLER not in scope:  # LoginGuard lets nobody else through
+            await JSONResponse({"error": HOW_TO_LOG_IN}, 401)(scope, receive, send)
+            return
+        project = _project.set(ctx)
         token = _all_tools.set(b"tools=all" in scope.get("query_string", b"").split(b"&"))
         try:
             await self._sessions.handle_request(scope, receive, send)
         finally:
             _all_tools.reset(token)
+            _project.reset(project)

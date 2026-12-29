@@ -4,6 +4,7 @@
 the use cases in-process, on an
 :class:`~tyrocraft.application.context.AppContext`."""
 
+from dataclasses import replace
 from functools import partial
 from typing import Any, TypeVar
 
@@ -11,6 +12,9 @@ import anyio.to_thread
 from pydantic import BaseModel
 
 from tyrocraft.application.context import AppContext
+from tyrocraft.application.errors import Forbidden
+from tyrocraft.application.roles import acting_as, caller
+from tyrocraft.application.uses import refused
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
 
 M = TypeVar("M", bound=BaseModel)
@@ -33,11 +37,22 @@ class LocalClient(Client):
         self.close()
 
     def close(self) -> None:
-        self.ctx.close()
+        self.ctx.close_server()
 
     def send(self, call: Call[M]) -> M:
-        """The result of ``call``'s use case on the context."""
-        return call.local(self.ctx)
+        """The result of ``call``'s use case on the context, if the caller may use it: whoever
+        runs this process may, a request that an MCP server answers needs the role. Who sent one is
+        looked up again for each call: a tool may wait for a run while their role is taken."""
+        person = caller()
+        if person.again is not None:
+            person = replace(person.again(), again=person.again)
+        try:
+            person.check(call.operation, self.ctx.group)
+            with acting_as(person):
+                return call.local(self.ctx)
+        except Forbidden:
+            refused()
+            raise
 
 
 class AsyncLocalClient(AsyncClient):
@@ -59,7 +74,7 @@ class AsyncLocalClient(AsyncClient):
         await self.close()
 
     async def close(self) -> None:
-        await anyio.to_thread.run_sync(self.ctx.close)
+        await anyio.to_thread.run_sync(self.ctx.close_server)
 
     async def send(self, call: Call[M]) -> M:
         """The result of ``call``'s use case, run in a worker thread."""

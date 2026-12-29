@@ -100,6 +100,7 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           COVERAGE_FILE: coverage-${{ matrix.part }}
+          REQUIRE_POSTGRES: "1" # the runner has it: its tests mustn't be skipped
         run: |
           # The engine's part is everything else, so that a new file is always in one of them
           files=(tyrocraft/tests/test_{studio,api,mcp_server,cli,client}*.py)

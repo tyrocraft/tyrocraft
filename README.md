@@ -39,7 +39,7 @@ The project is in beta. What is **stable** changes only after a deprecation; wha
 | Level | Features |
 |---|---|
 | Stable | Engine, node types, schemas, stores, status log, human-in-the-loop, MCP tools, command line |
-| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API |
+| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API, logins, roles and groups, encrypted and PostgreSQL stores |
 
 ## Installation
 
@@ -173,6 +173,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Create a Workflow](tyrocraft/studio/static/guide/create-workflows.md) | How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. |
 | [When a Run Fails](tyrocraft/studio/static/guide/failed-runs.md) | How to find out why a run stopped, and whether to resume it, start it again or ask for help. |
 | [Getting Started with the Studio](tyrocraft/studio/static/guide/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
+| [Roles, Tokens and Groups](tyrocraft/studio/static/guide/roles-and-groups.md) | Who may do what in the Studio, how you work in several groups, and how you let commands and AI assistants in with a token. |
 | [Run a Workflow](tyrocraft/studio/static/guide/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
 | [Track Quality](tyrocraft/studio/static/guide/track-quality.md) | How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. |
 
@@ -180,6 +181,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
+| [Users, Roles and Tokens](docs/guide/access.md) | Who may use a Studio and what they may do there: users have a role, and log in with personal tokens. |
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
 | [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |
@@ -227,6 +229,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Tyrocraft Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
 | [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for Tyrocraft. |
 | [ADR 0001: One application core behind CLI, API and MCP](docs/adr/0001-layered-architecture.md) | The framework has four entry points: the Workflow Studio UI, its JSON API, the MCP server and the CLI. |
+| [ADR 0002: PostgreSQL as an optional store](docs/adr/0002-postgresql.md) | SQLite keeps a Studio and its workers on one machine: its file has to be on a local disk. |
 | [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in Tyrocraft. |
 <!-- END GENERATED: docs-index -->
 

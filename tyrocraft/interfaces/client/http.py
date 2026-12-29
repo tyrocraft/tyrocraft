@@ -4,8 +4,10 @@
 the Studio REST API, on :mod:`httpx`."""
 
 import json
+import os
 import re
-from typing import Any, Dict, Optional, Type, TypeVar
+from ipaddress import ip_address
+from typing import Any, Dict, Generator, Optional, Type, TypeVar
 from urllib.parse import unquote
 
 import httpx
@@ -18,19 +20,29 @@ from tyrocraft.application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
+from tyrocraft.interfaces.client.tokens import LOOPBACK, TOKEN_VARIABLE, kept_token
 
 # Error status -> error class, the inverse of ``interfaces.api.base.ERROR_STATUS``. 409 is both
 # ``Conflict`` and ``Unavailable`` there; it comes back as ``Conflict``.
 ERRORS: Dict[int, Type[ApplicationError]] = {
     400: BadRequest,
+    401: Unauthorized,
     403: Forbidden,
     404: NotFound,
     409: Conflict,
     422: Invalid,
 }
+
+#: What to do if the token that the Studio keeps for commands isn't enough
+KEPT_IS_LIMITED = (
+    ". The token that tyrocraft studio keeps for your commands is an admin's at most: run the "
+    f"command on the project itself, without --server, or set {TOKEN_VARIABLE} to a token of a "
+    "super admin without limits"
+)
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -64,7 +76,14 @@ def _result(call: Call[M], response: httpx.Response) -> M:
     message = str(data.pop("error", response.reason_phrase))
     errors = data.pop("errors", None)
     error = ERRORS.get(response.status_code, ApplicationError)
+    if data.get("limited") and _sent_the_kept_token(response.request):
+        message += KEPT_IS_LIMITED
     raise error(message, errors=errors, details=data or None)
+
+
+def _sent_the_kept_token(request: httpx.Request) -> bool:
+    kept = kept_token(str(request.url))
+    return bool(kept) and request.headers.get("Authorization") == f"Bearer {kept}"
 
 
 def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -> Unavailable:
@@ -81,6 +100,55 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
     return Unavailable(message)
 
 
+def _options(
+    base_url: str, timeout: float, token: Optional[str], group: Optional[str]
+) -> Dict[str, Any]:
+    url = httpx.URL(base_url)
+    # By this name, people find it among the programs that use their tokens
+    options: Dict[str, Any] = {"timeout": timeout, "headers": {"User-Agent": "tyrocraft"}}
+    if token := token or os.environ.get(TOKEN_VARIABLE, "").strip():
+        options["headers"]["Authorization"] = f"Bearer {token}"
+    elif not url.userinfo:  # else httpx sends that
+        url = _address(url)
+        options["auth"] = _KeptToken(str(url))
+    options["base_url"] = url
+    if _on_this_computer(url.host):  # no proxy of the environment gets the token
+        options["mounts"] = {f"all://{url.netloc.decode()}": None}
+    if group is not None:
+        options["params"] = {"group": group}  # sent with every request
+    return options
+
+
+def _on_this_computer(host: str) -> bool:
+    try:
+        return host == "localhost" or ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _address(url: httpx.URL) -> httpx.URL:
+    """``url``, with the address of the Studio that keeps a token instead of ``localhost``: at the
+    other address of that name, a program of somebody else may listen."""
+    if url.host == "localhost" and not kept_token(str(url)):
+        for host in LOOPBACK:
+            if kept_token(str(there := url.copy_with(host=host))):
+                return there
+    return url
+
+
+class _KeptToken(httpx.Auth):
+    """Sends the kept token for the Studio at ``url`` as it is with each request: it is renewed
+    while a client is open, such as ``tyrocraft mcp --server``."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        if "Authorization" not in request.headers and (token := kept_token(self.url)):
+            request.headers["Authorization"] = f"Bearer {token}"
+        yield request
+
+
 class HttpClient(Client):
     """Every Studio operation, as a request to a running Studio's REST API.
 
@@ -90,6 +158,9 @@ class HttpClient(Client):
             ``base_url`` applies), e.g. Starlette's ``TestClient`` for an
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
+        token: The personal token to send, with ``base_url``; default: that of
+            ``TYROCRAFT_TOKEN``, else the one that the Studio keeps (:mod:`~.tokens`)
+        group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -101,10 +172,12 @@ class HttpClient(Client):
         *,
         http: Optional[httpx.Client] = None,
         timeout: float = 30.0,
+        token: Optional[str] = None,
+        group: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.Client(base_url=base_url or "", timeout=timeout)
+        self.http = http or httpx.Client(**_options(base_url or "", timeout, token, group))
 
     def __enter__(self) -> "HttpClient":
         return self
@@ -133,6 +206,9 @@ class AsyncHttpClient(AsyncClient):
             ``base_url`` applies), e.g. one on :class:`httpx.ASGITransport` for an
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
+        token: The personal token to send, with ``base_url``; default: that of
+            ``TYROCRAFT_TOKEN``, else the one that the Studio keeps (:mod:`~.tokens`)
+        group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -144,10 +220,12 @@ class AsyncHttpClient(AsyncClient):
         *,
         http: Optional[httpx.AsyncClient] = None,
         timeout: float = 30.0,
+        token: Optional[str] = None,
+        group: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.AsyncClient(base_url=base_url or "", timeout=timeout)
+        self.http = http or httpx.AsyncClient(**_options(base_url or "", timeout, token, group))
 
     async def __aenter__(self) -> "AsyncHttpClient":
         return self

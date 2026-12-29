@@ -52,8 +52,16 @@ studio = [
     "fastapi>=0.115.7",
     "starlette>=0.44.0,<2.0.0",
     "uvicorn>=0.29.0",
+    # Encrypted stores (core/sqlcipher_engine.py); no wheels for 32 bit
+    "sqlcipher3>=0.6.2,<1.0.0",
+]
+# PostgreSQL as the store (core/postgres_engine.py)
+postgres = [
+    "psycopg[binary]>=3.2.0,<4.0.0",
 ]
 dev = [
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "sqlcipher3>=0.6.2,<1.0.0",
     "mcp-openapi-proxy>=0.4.0,<0.5.0",
     "fastapi>=0.115.7",
     "starlette>=0.44.0,<2.0.0",

@@ -245,7 +245,7 @@ maintainer):
   synchronous behind async edges, instead of async use cases and an async
   database layer (SQLAlchemy with aiosqlite or asyncpg). Node execution still
   becomes fully async (#289).
-- **5 (deployment):** SQLite is the supported multi-process store; Postgres
+- **5 (deployment):** (PostgreSQL has come since, as an option: [ADR 0002](0002-postgresql.md).) SQLite is the supported multi-process store; Postgres
   or MongoDB come as a pluggable adapter when a server deployment is planned,
   instead of Postgres being the production target now. No ORM: the document
   store reads and writes the Pydantic models (SQLModel considered, rejected
