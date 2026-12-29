@@ -6,14 +6,17 @@ the file's directory, so the file can be checked in next to the workflows.
 Personal preferences (your name, theme, refresh rate) stay in the browser.
 """
 
+import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 from .. import __version__
@@ -40,6 +43,8 @@ from ..core.nosql_engine import (
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 from ..core.sqlcipher_engine import ensure_key, key_place, store_key
+
+logger = logging.getLogger(__name__)
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -653,6 +658,50 @@ def load_settings(path: Path) -> StudioSettings:
     return StudioSettings.from_dict(document)
 
 
+@contextlib.contextmanager
+def settings_lock(path: Path) -> Iterator[None]:
+    """A block that reads the settings file and replaces it: other processes that do so wait.
+
+    It locks the folder: the file itself is replaced, and a lock file would end up in Git. Take
+    it before a transaction of the store, never inside one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        if sys.platform != "win32":
+            import fcntl
+
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX)  # ends when the folder is closed
+            except OSError as e:  # some network file systems
+                logger.warning("Can't lock %s against other processes: %s", path.parent, e)
+        yield
+    finally:
+        os.close(folder)
+
+
+def settings_on_disk(
+    path: Path, known: StudioSettings, store: Optional[Callable[[], NoSQLEngine]]
+) -> StudioSettings:
+    """The settings that the file at ``path`` has now. If it says that they are in the store: those
+    in ``store``, or, without one or if there are none in it, the server's settings from the file
+    and the others from ``known``.
+
+    Raises:
+        SettingsError: They can't be read
+    """
+    now = load_settings(path)
+    try:
+        now.mcp_document()
+    except ValueError as e:
+        raise SettingsError({"mcp": f"not a valid MCP configuration: {e}"}) from e
+    if now.assets != "store":
+        return now
+    if store is not None and (found := stored_settings(store())) is not None:
+        return with_stored(now, found)
+    return replace(known, **{name: getattr(now, name) for name in SERVER_SETTINGS})
+
+
 def latest_limits(
     settings: StudioSettings, path: Optional[Path], store: Callable[[], NoSQLEngine]
 ) -> StudioSettings:
@@ -738,8 +787,15 @@ def create_served_project(path: Path, store: str = "studio.sqlite") -> Optional[
         SettingsError: The file can't be read
         OSError: The folder can't be written
     """
+    if load_settings(path).store is not None:
+        return None
+    with settings_lock(path):
+        return _create_served_project(path, store)
+
+
+def _create_served_project(path: Path, store: str) -> Optional[str]:
     settings = load_settings(path)
-    if settings.store is not None:
+    if settings.store is not None:  # another process was faster
         return None
     file = path.parent / store
     earlier = file.is_file() and file.stat().st_size > 0 and is_sqlite_store(file)

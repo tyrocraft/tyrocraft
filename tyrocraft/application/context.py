@@ -56,6 +56,7 @@ from .project_settings import (
     StudioSettings,
     load_settings,
     save_server_settings,
+    settings_lock,
     store_settings,
     stored_settings,
     with_stored,
@@ -125,17 +126,24 @@ def _settings_in_store(
     if store_problem(location, creatable=True) or not (moves or store_exists(location)):
         return None
     with open_store(location, auto_create_dir=False) as store:
-        with store.transaction():
-            if found := stored_settings(store):
-                return with_stored(file, found)
-            if not moves or file.assets != "store":  # only for this launch: the file stays
-                return None
-            moved = file.with_mcp_document(root)
-            if moved.problems(root):  # stays in the file, where somebody can put it right
-                return None
-            store_settings(store, moved)
-    assert settings_path is not None
-    save_server_settings(settings_path, file)  # once the others are surely kept
+        if found := stored_settings(store):
+            return with_stored(file, found)
+        if not moves or file.assets != "store":  # only for this launch: the file stays
+            return None
+        assert settings_path is not None
+        with settings_lock(settings_path):
+            with store.transaction():
+                store.refresh()
+                if found := stored_settings(store):  # another process has just moved them
+                    return with_stored(file, found)
+                if load_settings(settings_path) != file:
+                    why = f"{settings_path} changed while it was opened: try again"
+                    raise SettingsError({"settings": why})
+                moved = file.with_mcp_document(root)
+                if moved.problems(root):  # stays in the file, where somebody can put it right
+                    return None
+                store_settings(store, moved)
+            save_server_settings(settings_path, file)  # once the others are surely kept
     logger.info("The settings of %s are in the store now", settings_path)
     return moved
 
@@ -174,6 +182,8 @@ class AppContext:
         self.overridden: List[str] = overridden if overridden is not None else []
         self.llm_client, self._inline_mcp = llm_client, inline_mcp
         self.settings = StudioSettings()
+        #: What the settings file had when this process last read or wrote it, without the flags
+        self.settings_seen_in_file = settings
         #: The servers the API key may go to: what was set on this machine
         self._key_servers: Set[Tuple[str, str]] = set()
         #: The base URL, key variable and whether the key is sent, of ``llm_client``
@@ -285,6 +295,7 @@ class AppContext:
         _check_store(store)
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
         ctx = cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
+        ctx.settings_seen_in_file = file
         ctx.flags = {k: v for k, v in overrides.items() if v not in (None, []) and k != "store"}
         return ctx
 
@@ -356,7 +367,7 @@ class AppContext:
             if not found.get("in_file"):
                 settings = with_stored(self.settings, found)
             elif self.settings_path is not None:
-                settings = load_settings(self.settings_path)
+                settings = self.settings_seen_in_file = load_settings(self.settings_path)
             else:
                 return
             settings = settings.merged({k: v for k, v in self.flags.items() if k != "assets"})

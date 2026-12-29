@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
@@ -41,9 +41,10 @@ from .project_settings import (
     SERVER_WIDE_SETTINGS,
     SettingsError,
     StudioSettings,
-    latest_limits,
     leave_store,
     load_settings,
+    settings_lock,
+    settings_on_disk,
     store_settings,
 )
 from .roles import ADMIN, DEFAULT_GROUP, at_least, caller, confirm
@@ -247,9 +248,11 @@ def save_settings(
     new server as ``base_url`` gets the API key only with ``send_key``, or after a restart.
     A limit for the whole server (:data:`~.project_settings.SERVER_WIDE_SETTINGS`) ends only with a
     null, not if it is left out. ``replaces``: the ``version`` of the settings that the change is based on.
+    Without it, the change counts as based on those in effect here.
 
     Raises:
-        Conflict: No settings file to save to, or they changed since ``replaces``
+        Conflict: No settings file to save to, or the settings changed since, also in the file.
+            Those in effect are the changed ones then
         Invalid: The settings can't be used (``errors`` maps each field to why)
         Forbidden: Only a super admin may change one of them, or has to confirm it
     """
@@ -264,23 +267,66 @@ def _save(
     partial: bool = False,
 ) -> SettingsView:
     """``partial``: what ``document`` leaves out stays as it is. Reading, checking and writing
-    are one step, also for other processes that share the store."""
-    in_store = ctx.settings.assets == "store"
-    with ctx.settings_guard, ctx.run_store().transaction() if in_store else nullcontext():
+    are one step, also for other processes that share the store or the file."""
+    check_editable(ctx)
+    assert ctx.settings_path is not None
+    with (
+        ctx.settings_guard,
+        settings_lock(ctx.settings_path),
+        ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
+    ):
         ctx.refresh_settings(at_once=True)
         try:
-            latest = latest_limits(ctx.settings, ctx.settings_path, ctx.run_store)
+            changed, hidden = _take_over(ctx, ctx.settings_path)
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
                 raise Invalid("The settings in the store can't be read", e.errors) from e
             # Saving replaces a broken file
-            logger.warning("Limits in the settings file can't be read: those known before count")
+            logger.warning("The settings file can't be read: the settings known before count")
         else:
-            if latest != ctx.settings:  # so that no save lifts one it doesn't know of
-                ctx.apply(latest, keep_client=True, trusted=False)
+            if hidden or (changed and not partial and replaces is None):
+                raise Conflict(
+                    f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
+                    "load the settings again"
+                )
         if partial:
             document = {**ctx.settings.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces)
+
+
+def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str]]:
+    """Put into effect what another process or an editor changed in the settings file since this
+    one last read it, except where a flag counts: the names of the settings that changed, and of
+    those among them that saving would overwrite with a flag's value.
+
+    Raises:
+        SettingsError: The file, or the settings in the store that it points to, can't be read
+        Conflict: The settings moved into the store or out of it, which takes a restart
+    """
+    if not path.is_file():
+        return [], []
+    mine, seen = ctx.settings, ctx.settings_seen_in_file
+    in_store = mine.assets == "store"  # then they are up to date (AppContext.refresh_settings)
+    now = settings_on_disk(path, seen, None if in_store else ctx.run_store)
+    moved = (now.assets == "store") != in_store and now.assets != seen.assets
+    if moved and "assets" not in ctx.flags:
+        raise Conflict(
+            f"The settings file says 'assets: {now.assets or 'files'}' now: restart this process "
+            "to use the settings from there"
+        )
+    ctx.settings_seen_in_file = now
+    changed = [name for name, value in now.to_dict().items() if value != getattr(seen, name)]
+    taken = {
+        name: getattr(now, name)
+        for name in changed
+        if name not in ctx.flags and getattr(mine, name) == getattr(seen, name)
+    }
+    if taken:
+        # Not trusted: nobody confirmed that a new server gets the API key
+        ctx.apply(replace(mine, **taken), trusted=False)
+        logger.info("Settings changed in the file: %s", ", ".join(taken))
+    kept = ctx.settings
+    return changed, [n for n in changed if n not in taken and getattr(kept, n) != getattr(now, n)]
 
 
 def _readable(path: Optional[Path]) -> bool:
@@ -293,8 +339,6 @@ def _readable(path: Optional[Path]) -> bool:
 def _save_settings(
     ctx: "AppContext", document: Any, send_key: bool, replaces: Optional[str]
 ) -> SettingsView:
-    check_editable(ctx)
-    assert ctx.settings_path is not None
     before, in_process = ctx.settings, caller().user_id is None
     if replaces is not None and replaces != before.version():
         raise Conflict("Somebody else changed the settings meanwhile: load them again")
@@ -340,6 +384,7 @@ def _save_settings(
     except Exception:
         ctx.apply(before, trusted=False)  # its server is one already if it was confirmed
         raise
+    ctx.settings_seen_in_file = settings
     if changed:
         logger.info("Settings changed: %s", ", ".join(changed))  # never their values
     ctx.overridden.clear()  # what is kept now is what is in effect
