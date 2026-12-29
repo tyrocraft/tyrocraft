@@ -347,7 +347,8 @@ def test_whoever_has_a_token_cant_silence_its_warnings(ctx: AppContext) -> None:
 
 def test_refusals_that_go_on(ctx: AppContext) -> None:
     """They can be dismissed while the program goes on, and warn again when there are far more."""
-    narrow = _from(ctx, "10.0.0.6", access.create_token(ctx, "n", "alex", max_role="viewer").token)
+    token = access.create_token(ctx, "n", "alex", max_role="viewer").token
+    narrow = _from(ctx, "10.0.0.6", token)
     mine = _from(ctx, "10.0.0.1", access.create_token(ctx, "mine", "alex").token)
 
     def tries(times: int) -> List[str]:
@@ -359,9 +360,12 @@ def test_refusals_that_go_on(ctx: AppContext) -> None:
     until = mine.get("/api/logins").json()["until"]
     tries(1)
     assert not mine.post("/api/logins/seen", json={"until": until}).json()["warnings"]
-    _store(ctx).delete(uses.USES, {"address": "10.0.0.6"})  # as after 90 days
     assert tries(42) == []
     assert "50 times" in tries(1)[0]
+    until = mine.get("/api/logins").json()["until"]
+    assert not mine.post("/api/logins/seen", json={"until": until}).json()["warnings"]
+    narrow = _from(ctx, "203.0.113.9", token)  # from elsewhere, five are enough
+    assert (tries(4), "203.0.113.9" in tries(1)[0]) == ([], True)
 
 
 def test_one_of_many_places_that_comes_back_is_no_news(
@@ -378,6 +382,8 @@ def test_one_of_many_places_that_comes_back_is_no_news(
     assert mine.post("/api/logins/seen", json={"until": until}).json()["warnings"] == []
     _from(ctx, "10.0.1.0", gone.token).get("/api/workflows")
     assert mine.get("/api/logins").json()["warnings"] == []
+    _from(ctx, "203.0.113.9", gone.token).get("/api/workflows")  # that one was never there
+    assert "203.0.113.9" in mine.get("/api/logins").json()["warnings"][0]["text"]
 
 
 def test_a_forgotten_program_warns_once(ctx: AppContext) -> None:
