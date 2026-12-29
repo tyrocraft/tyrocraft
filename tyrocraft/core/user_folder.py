@@ -2,10 +2,13 @@
 changes of files that only one process may make at a time."""
 
 import contextlib
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Iterator
+
+logger = logging.getLogger(__name__)
 
 
 def config_folder() -> Path:
@@ -43,3 +46,23 @@ def only_one_process(lock: Path) -> Iterator[None]:
 
             fcntl.flock(file, fcntl.LOCK_EX)  # ends when the file is closed
         yield
+
+
+@contextlib.contextmanager
+def folder_lock(folder: Path) -> Iterator[None]:
+    """Lets one thread or process at a time replace files in ``folder``. It leaves no file there,
+    which would end up in Git."""
+    if sys.platform == "win32":  # not supported; without a lock between processes there
+        yield
+        return
+    import fcntl
+
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError as e:  # some network file systems
+            logger.warning("Can't lock %s against other processes: %s", folder, e)
+        yield
+    finally:
+        os.close(handle)  # and with it the lock

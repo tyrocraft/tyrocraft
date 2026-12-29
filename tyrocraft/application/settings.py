@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
@@ -280,7 +280,7 @@ def _save(
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
             limits = latest_limits(ctx.settings, ctx.settings_path, ctx.store, ctx.run_store)
-            changed, hidden = _take_over(ctx, ctx.settings_path)
+            changed, hidden = _take_over(ctx, ctx.settings_path, partial)
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
                 raise Invalid("The settings in the store can't be read", e.errors) from e
@@ -293,17 +293,21 @@ def _save(
             if hidden or (changed and not partial and replaces is None):
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
-                    "load the settings again"
+                    + (
+                        "a flag counts instead, or the value can't be used. Saving again replaces it"
+                        if hidden
+                        else "load the settings again"
+                    )
                 )
         if partial:
             document = {**ctx.settings.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces)
 
 
-def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str]]:
+def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str], List[str]]:
     """Put into effect what another process or an editor changed in the settings file since this
-    one last read it, except where a flag counts: the names of the settings that changed, and of
-    those among them that saving would overwrite with a flag's value.
+    one last read it, except where a flag counts or the value can't be used: the names of the
+    settings that changed, and of those among them that saving would overwrite all the same.
 
     Raises:
         SettingsError: The file, or the settings in the store that it points to, can't be read
@@ -316,39 +320,49 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str]]:
     now, found = kept_settings(path, ctx.store, ctx.run_store)
     if now.assets == "store" and (in_store or not found):  # the file only has the server's
         now = replace(seen, **{name: getattr(now, name) for name in SERVER_SETTINGS})
-    try:
-        now.mcp_document()
-    except ValueError as e:  # can't be put into effect
-        raise SettingsError({"mcp": f"not a valid MCP configuration: {e}"}) from e
     moved = (now.assets == "store") != in_store and now.assets != seen.assets
     if moved and "assets" not in ctx.flags:
         raise Conflict(
             f"The settings file says 'assets: {now.assets or 'files'}' now: restart this process "
             "to use the settings from there"
         )
-    ctx.settings_seen_in_file = now
     changed = [name for name, value in now.to_dict().items() if value != getattr(seen, name)]
+    # Started with folders of its own, a process doesn't use the settings in the store. What it
+    # saves replaces them, so a save of some of them keeps the others
+    unused = seen.assets == "store" and not in_store and partial
     taken = {
-        name: getattr(now, name)
-        for name in changed
-        if name not in ctx.flags and getattr(mine, name) == getattr(seen, name)
+        name: value
+        for name, value in now.to_dict().items()
+        if name not in ctx.flags
+        and value != getattr(mine, name)
+        and (getattr(mine, name) == getattr(seen, name) or unused and name not in SERVER_SETTINGS)
     }
+    while bad := _unusable(replace(mine, **taken), ctx.root, taken):
+        logger.warning("Settings of the file that can't be used: %s", ", ".join(bad))
+        taken = {name: value for name, value in taken.items() if name not in bad}
     if taken:
         # Not trusted: nobody confirmed that a new server gets the API key
         ctx.apply(replace(mine, **taken), trusted=False)
         logger.info("Settings changed in the file: %s", ", ".join(taken))
+    ctx.settings_seen_in_file = now
     kept = ctx.settings
-    return changed, [n for n in changed if n not in taken and getattr(kept, n) != getattr(now, n)]
+    return changed, [n for n in changed if getattr(kept, n) != getattr(now, n)]
+
+
+def _unusable(settings: StudioSettings, root: Path, names: Iterable[str]) -> List[str]:
+    """Those of ``names`` whose value can't be used."""
+    try:
+        problems = settings.problems(root)
+    except (OSError, RuntimeError, ValueError):  # a path that is none: which one, nobody says
+        return list(names)
+    return [name for name in names if name in problems]
 
 
 def _readable(path: Optional[Path]) -> bool:
     try:
-        if path is None:
-            return False
-        load_settings(path).mcp_document()
-    except ValueError:  # a SettingsError, too
+        return path is not None and bool(load_settings(path))
+    except SettingsError:
         return False
-    return True
 
 
 def _save_settings(

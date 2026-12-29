@@ -122,21 +122,100 @@ def test_a_flag_doesnt_overwrite_a_change_unasked(path: Path) -> None:
         ctx.close()
 
 
-@pytest.mark.parametrize("broken", ["{", '{"unknown": 1}', '{"mcp": "{"}'])
+@pytest.mark.parametrize("broken", ["{", '{"unknown": 1}'])
 def test_a_broken_file_can_be_replaced(ctx: AppContext, path: Path, broken: str) -> None:
     path.write_text(broken)
     settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), "max_jobs": 3})
     assert load_settings(path) == ctx.settings and ctx.settings.max_jobs == 3
 
 
-def test_a_change_that_cant_be_used_is_named(ctx: AppContext, path: Path) -> None:
-    _edit(path, workflows="missing")
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"mcp": "{"},
+        {"workflows": "missing"},
+        {"base_url": "http://x:abc/v1"},
+        {"model_registry": "~nosuchuser/x"},
+        {"schemas": ["\0"]},
+    ],
+)
+def test_a_value_that_cant_be_used_is_named_and_not_put_into_effect(
+    ctx: AppContext, path: Path, bad: Any
+) -> None:
+    good = {name: getattr(ctx.settings, name) for name in bad}
+    _edit(path, max_token_days=5, **bad)
     before = path.read_text()
-    with pytest.raises(Invalid) as refused:
+    with pytest.raises(Conflict, match=next(iter(bad))):
         settings_uc.import_settings(ctx, {"max_jobs": 3})
-    assert list(refused.value.errors or {}) == ["workflows"] and path.read_text() == before
-    settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), "workflows": "workflows"})
-    assert load_settings(path).workflows == "workflows"
+    assert path.read_text() == before
+    assert {name: getattr(ctx.settings, name) for name in bad} == good
+    settings_uc.import_settings(ctx, {"max_jobs": 3})  # told, and asked again
+    kept = load_settings(path)
+    assert (kept.max_token_days, kept.max_jobs) == (5, 3)
+    assert {name: getattr(kept, name) for name in bad} == good
+
+
+def test_a_missing_store_isnt_given_up_for_a_bad_value(ctx: AppContext, path: Path) -> None:
+    path.write_text(json.dumps({"store": "gone.sqlite", "assets": "store", "mcp": "{"}))
+    before = path.read_text()
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert path.read_text() == before
+
+
+@pytest.fixture
+def in_store(path: Path) -> Path:
+    ctx = AppContext.from_settings(settings_path=path)
+    try:
+        document = {
+            **ctx.settings.to_dict(),
+            **{"assets": "store", "max_jobs": 2, "log_retention_days": 5, "max_token_days": 9},
+            **{"base_url": "http://kept.example/v1", "model": "kept"},
+            "mcp": json.dumps({"mcpServers": {}}),
+        }
+        settings_uc.save_settings(ctx, document)
+    finally:
+        ctx.close()
+    return path
+
+
+@pytest.mark.parametrize("flags", [{"workflows_dir": "workflows"}, {"assets": "files"}])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_command_with_flags_on_a_project_in_the_store(
+    in_store: Path, flags: Any, whole: bool
+) -> None:
+    """Each command is a process of its own: one that is refused once is refused forever."""
+    flags = {k: in_store.parent / v if k == "workflows_dir" else v for k, v in flags.items()}
+    ctx = AppContext.from_settings(
+        settings_path=in_store,
+        base_url="http://flag.example/v1",
+        default_model="flag",
+        **flags,
+    )
+    try:
+        if whole:
+            settings_uc.save_settings(ctx, {"store": "runs.sqlite", "max_jobs": 3})
+        else:
+            settings_uc.import_settings(ctx, {"max_jobs": 3})
+        kept = load_settings(in_store)
+        assert (kept.max_jobs, kept.max_token_days) == (3, 9)
+        assert (kept.log_retention_days, kept.model) == ((None, None) if whole else (5, "flag"))
+    finally:
+        ctx.close()
+
+
+def test_a_process_with_folders_of_its_own_notices_changes_in_the_store(in_store: Path) -> None:
+    own = AppContext.from_settings(
+        settings_path=in_store, workflows_dir=in_store.parent / "workflows"
+    )
+    other = AppContext.from_settings(settings_path=in_store)
+    try:
+        settings_uc.import_settings(other, {"max_jobs": 8})
+        with pytest.raises(Conflict, match="max_jobs"):
+            settings_uc.save_settings(own, own.settings.to_dict())
+    finally:
+        own.close()
+        other.close()
 
 
 def test_a_new_server_from_the_file_doesnt_get_the_api_key(

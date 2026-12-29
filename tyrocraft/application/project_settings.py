@@ -9,10 +9,8 @@ Personal preferences (your name, theme, refresh rate) stay in the browser.
 import contextlib
 import hashlib
 import json
-import logging
 import os
 import re
-import sys
 import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -47,8 +45,7 @@ from ..core.nosql_engine import (
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 from ..core.sqlcipher_engine import ensure_key, key_place, store_key
-
-logger = logging.getLogger(__name__)
+from ..core.user_folder import folder_lock
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -664,26 +661,13 @@ def load_settings(path: Path) -> StudioSettings:
 
 @contextlib.contextmanager
 def settings_lock(path: Path, make_folder: bool = True) -> Iterator[None]:
-    """A block that reads the settings file and replaces it: other processes that do so wait.
-
-    It locks the folder: the file itself is replaced, and a lock file would end up in Git. Take
+    """A block that reads the settings file and replaces it: other processes that do so wait. Take
     it before a transaction of the store, never inside one. ``make_folder`` as in
-    :func:`save_settings`.
-    """
+    :func:`save_settings`."""
     if make_folder:
         path.parent.mkdir(parents=True, exist_ok=True)
-    folder = os.open(path.parent, os.O_RDONLY)
-    try:
-        if sys.platform != "win32":
-            import fcntl
-
-            try:
-                fcntl.flock(folder, fcntl.LOCK_EX)  # ends when the folder is closed
-            except OSError as e:  # some network file systems
-                logger.warning("Can't lock %s against other processes: %s", path.parent, e)
+    with folder_lock(path.parent):
         yield
-    finally:
-        os.close(folder)
 
 
 def kept_settings(

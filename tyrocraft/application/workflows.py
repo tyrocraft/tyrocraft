@@ -14,12 +14,10 @@ import json
 import logging
 import os
 import shutil
-import sys
 import uuid
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, get_args
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, get_args
 
 from ..bpmn_export import to_bpmn
 from ..core import PREBUILT_WORKFLOWS_DIR
@@ -30,6 +28,7 @@ from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
 from ..core.subworkflows import check_pins, load_workflow_file, task_node_paths
+from ..core.user_folder import folder_lock
 from ..core.workflow_exceptions import WorkflowError
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
@@ -693,28 +692,12 @@ def _hash(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()[:16]
 
 
-@contextmanager
-def _directory_lock(directory: Path) -> Iterator[None]:
-    """Lets one thread or process at a time replace files in ``directory``."""
-    if sys.platform == "win32":  # not supported; without a lock between processes there
-        yield
-        return
-    import fcntl
-
-    handle = os.open(directory, os.O_RDONLY)
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(handle)  # and with it the lock
-
-
 def _replace_file(file: str, target: Path, body: bytes, replaces: str) -> None:
     """Overwrite ``target`` if it is still the version ``replaces``."""
     if not target.is_file():
         _check_unchanged(file, replaces, None)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    with _directory_lock(target.parent):
+    with folder_lock(target.parent):
         _check_unchanged(file, replaces, _hash(target.read_bytes()))
         try:
             temporary.write_bytes(body)
