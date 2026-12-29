@@ -34,12 +34,9 @@ class Server:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        password = folder / "password"
-        password.write_text(PASSWORD)
-        password.chmod(0o644)
         self._run(
-            "initdb", "-D", self.data, "-U", "tyro", "-A", "scram-sha-256", "-E", "UTF8",
-            "--locale=C.UTF-8", f"--pwfile={password}", "--no-sync",
+            "initdb", "-D", self.data, "-U", "tyro", "-A", "trust", "-E", "UTF8",
+            "--locale=C.UTF-8", "--no-sync",
         )  # fmt: skip
         key = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=db"]
         files = ["-keyout", self.data / "server.key", "-out", self.data / "server.crt"]
@@ -50,15 +47,25 @@ class Server:
                 f"port = {self.port}\nlisten_addresses = '*'\nssl = on\nfsync = off\n"
                 f"unix_socket_directories = '{folder}'\n"
             )
-        with (self.data / "pg_hba.conf").open("a") as hba:
-            hba.write("host all all all scram-sha-256\n")
-        self.folder = folder
+        (self.data / "pg_hba.conf").write_text(
+            "local all all trust\nhost all all all scram-sha-256\n"
+        )
         self.start()
+        import psycopg
+
+        with psycopg.connect(
+            host=str(folder), port=self.port, user="tyro", dbname="postgres"
+        ) as connection:
+            connection.execute(f"ALTER ROLE tyro PASSWORD '{PASSWORD}'")
 
     def _run(self, program: str, *arguments: Any) -> None:
         command: List[Any] = [self.programs / program, *arguments]
         subprocess.run(
-            command, check=True, stdout=subprocess.DEVNULL, cwd=self.data.parent, **self.as_user
+            command,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            cwd=self.data.parent,
+            **self.as_user,
         )
 
     def start(self) -> None:
