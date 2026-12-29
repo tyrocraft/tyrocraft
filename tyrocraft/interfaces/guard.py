@@ -314,14 +314,14 @@ class LoginGuard:
         if mcp and header.partition(" ")[2].strip().startswith(RUN_TOKEN_PREFIX):
 
             async def as_starter(scope: Scope, receive: Receive, send: Send) -> None:
+                again = partial(self._bearer, request, header, True)
                 try:
-                    person = await run_in_threadpool(self._bearer, request, header, True)
+                    person = replace(await run_in_threadpool(again), again=again)
                     ctx = await run_in_threadpool(self._project, request, person)
                 except (Unauthorized, NotFound, Unavailable) as e:
                     await _refuse(e)(scope, receive, send)
                     return
                 scope[PROJECT] = ctx
-                scope[FIND_CALLER] = partial(self._bearer, request, header, True)
                 with acting_as(person), logged_for(ctx):
                     await self.app(scope, receive, send)
 
@@ -444,7 +444,8 @@ class TokenGuard:
         try:
             if self.ctx is None or not header:
                 raise Unauthorized(f"A bearer token is needed: {tokens}")
-            person = await run_in_threadpool(bearer, self.ctx, header, True)
+            again = partial(bearer, self.ctx, header, True)
+            person = replace(await run_in_threadpool(again), again=again)
         except (Unauthorized, NotFound) as e:
             await _refuse(e)(scope, receive, send)
             return
