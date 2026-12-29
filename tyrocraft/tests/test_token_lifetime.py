@@ -767,7 +767,7 @@ def test_a_new_login_in_another_tab_changes_what_the_form_says(ctx: AppContext) 
             const kept = await button.evaluate((node) => node.isConnected);
 
             const other = await context.newPage();
-            await open({json.dumps(link)}, other); await other.locator("#me summary").waitFor();
+            await open({json.dumps(link)}, other); await other.waitForURL(/#\/$/); // logged in anew, not still by the old cookie
             await page.route("**/api/tokens", async (route) => {{ // the server's longest time, set meanwhile
               const response = await route.fetch();
               await route.fulfill({{ response, json: {{ ...await response.json(), max_days: 60 }} }});
@@ -781,6 +781,44 @@ def test_a_new_login_in_another_tab_changes_what_the_form_says(ctx: AppContext) 
     assert found["offline"] == [1, 4, "30", *field]
     assert found["kept"]
     assert found["after"] == [0, 2, "30", *field]
+
+
+@needs_browser
+@pytest.mark.parametrize("other_tab", [False, True])
+def test_so_does_a_login_after_the_session_ended(ctx: AppContext, other_tab: bool) -> None:
+    """In the dialog that asks for it, or in another tab while the dialog is open."""
+    token = access.create_token(ctx, "phone", "alex", 20).token
+    lasting = access.create_token(ctx, "lasting", "alex", "never").token
+    link = access.login_link(ctx, "alex").path
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        found = in_browser(
+            url,
+            f"""
+            await open("#/settings");
+            await page.getByLabel("Personal token").fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            const section = page.getByRole("region", {{ name: "Your tokens" }});
+            const note = section.getByText("Your login depends on a token");
+            await note.waitFor();
+            await section.getByLabel("What it is for").fill("half typed");
+            await context.clearCookies();
+            await page.evaluate(() => loadSession());
+            const dialog = page.locator("dialog.login-dialog");
+            await dialog.waitFor();
+            if ({json.dumps(other_tab)}) {{
+              const other = await context.newPage();
+              await open({json.dumps(link)}, other); await other.locator("#me summary").waitFor();
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            }} else {{
+              await dialog.getByLabel("Personal token").fill({json.dumps(lasting)});
+              await dialog.getByRole("button", {{ name: "Log in" }}).click();
+            }}
+            await dialog.waitFor({{ state: "detached" }});
+            await note.waitFor({{ state: "detached" }});
+            return section.getByLabel("What it is for").inputValue();
+            """,
+        )
+    assert found == "half typed"
 
 
 @needs_browser

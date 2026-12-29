@@ -113,7 +113,7 @@ async function checkLimits() {
   if (document.hidden || !session.name || !limitsChanged) return;
   await loadSession(); // somebody else gets a page of their own
   const { name, limited } = session;
-  if (!name) return; // the login that it asks for now brings one back here
+  if (!name) return; // askForLogin comes back here once somebody logged in
   try {
     const { tokens, ...limits } = limited ? { tokens: [] } : await fetchJson("api/tokens");
     if (session.name !== name) return;
