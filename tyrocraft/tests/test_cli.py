@@ -401,7 +401,7 @@ WRITES = {
     *("recommendations dismiss", "recommendations apply"),
     *(f"lessons {a}" for a in ("propose", "approve", "reject", "propose-change", "accept")),
     *(f"lessons {a}" for a in ("decline", "change", "pin", "unpin", "delete", "delete-old")),
-    *(f"users {a}" for a in ("add", "set-role", "disable", "enable", "remove")),
+    *(f"users {a}" for a in ("add", "set-role", "disable", "enable", "remove", "link")),
     *("tokens create", "tokens revoke"),
 }
 

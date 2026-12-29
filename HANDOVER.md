@@ -18,12 +18,17 @@ with a pull request to `integration/access`, merged when CI passes.
 | #47 | access/47 | `application/roles.py`: role table `OPERATIONS`, `Caller` (`role_in(group)`, `check(operation, group)`), `caller()` (a context variable; unset = whoever runs the process = super admin), `acting_as(caller)`. `application/access.py`: class `Access` (`ctx.access`, `authenticate(token)`, `person(user_id, only_group, max_role)`, `note()`), use cases, error `Unauthorized` (401). `ctx.group` is `default`. `/api/users...` answers this machine only (`_only_here` in `interfaces/api/access.py`): #52 removes that. Docs: `docs/guide/access.md` (starts with "Not enforced yet") |
 | #48 | access/48 | `core/sqlcipher_engine.py`: `SQLCipherEngine`, `store_key()` (from `TYROCRAFT_STORE_KEY`, the one place for #55 to find a default key), errors `StoreKeyError` < `StoreFormatError`. In `nosql_engine.py`: `SQLCIPHER_SCHEME`, `_scheme()`; `SQLiteEngine.driver` and `backup()`. `tyrocraft store backup [SOURCE] TARGET`. `Access` still always uses `sqlite:///`: #55 changes `application/access.py: location` |
 | #50 | access/50 | Runs have `started_by` (name) and the hidden `_starter` (user ID, `core/events.py: STARTER`), which child runs, escalations and events get too: #62 filters by it. The job's spec has `starter` with the token's limits. `application/run_tokens.py`: `issue`, `revoke`, `run_caller(ctx, token)` (prefix `tyrorun_`). `Caller.run_id` is set for calls of runs; `roles.NOT_FOR_RUNS`. `LocalClient.send` checks `call.operation` against the role table for the current caller, so `/mcp` is covered once #52 sets the caller there (`studio/mcp.py: _caller`; other tokens pass unchecked so far) |
+| #51 | access/51 | `Access.start_session/session/end_session/add_link/use_link/studio_id`, `access.log_in`, `whoami`, `local_user(ctx)` (the super admin of whoever starts the Studio). Routes `/api/session` (on `access.login`, a router without `_only_here`; names in `roles.WITHOUT_LOGIN`). `interfaces/guard.py: LoginGuard` (ASGI): session cookie -> `acting_as`, 401 for an ended one, other websites, headers; #52 adds bearer tokens and makes it required there. `static/login.js`: `session.name`, login page and dialog; it wraps `window.fetch`, so any 401 asks for the login and repeats the request. `cli._show_login` |
 
 ## Lessons
 
+- Run the whole suite before the first push of a PR: tests that list all scripts, header parts, files or routes fail for every new one.
+- Before the PR also run `scripts/check_codeql.sh` (1 minute): variables named `secret` or `password` that reach a cookie, log or file are alerts.
 - `scripts/ci_local.sh` takes 7 minutes: run it in the background with everything committed. Tests alone: `.venv/bin/pytest -q --no-cov -n 4 --dist loadgroup FILES`.
 - A new operation needs: use case, `Operations`, route, `commands.COMMANDS`, `command_help`, the role table, a test in `client_contract.py`, the number of routes in `test_api.py`, `WRITES` in `test_cli.py`; then `generate_docs`. Helpers in a use case module: `HELPERS` in `test_client_local.py`.
 - `store.transaction()` holds the engine's lock: never take another lock inside it that is held around `close()`.
+- POST and PUT routes need a documented JSON body (`test_api.py`); routes that aren't operations need a test in `TestResponsesMatchTheirModels`.
+- The header of the Studio has no room: new things go into the menu `#me`.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.
 
 ## Open ends

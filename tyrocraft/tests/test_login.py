@@ -1,0 +1,307 @@
+"""Logging in with a browser: sessions, one-time links, other websites, and the login page."""
+
+import json
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterator
+from unittest.mock import Mock
+
+import pytest
+
+pytest.importorskip("starlette")
+
+from starlette.testclient import TestClient  # noqa: E402
+
+from tyrocraft import cli  # noqa: E402
+from tyrocraft.application import access as uc  # noqa: E402
+from tyrocraft.application.context import AppContext  # noqa: E402
+from tyrocraft.application.errors import Unauthorized  # noqa: E402
+from tyrocraft.studio import create_app  # noqa: E402
+from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
+from tyrocraft.tests.test_studio_ui import _serving  # noqa: E402
+
+SAME = {"origin": "http://127.0.0.1"}
+
+
+@pytest.fixture
+def http(tmp_path: Path) -> Iterator[TestClient]:
+    client = TestClient(create_app(tmp_path / "s.sqlite"))
+    uc.add_user(_ctx(client), "boss", "super_admin")
+    uc.add_user(_ctx(client), "alex", "runner")
+    yield client
+    _ctx(client).close()
+
+
+def _ctx(http: TestClient) -> AppContext:
+    ctx: AppContext = http.app.state.ctx  # type: ignore[attr-defined]
+    return ctx
+
+
+def _log_in(http: TestClient, name: str = "alex", **limits: Any) -> str:
+    """Log in with a new token; its ID."""
+    token = uc.create_token(_ctx(http), "browser", name, **limits)
+    answer = http.post("/api/session", json={"token": token.token}, headers=SAME)
+    assert answer.status_code == 200, answer.text
+    return token.token_id
+
+
+def _who(http: TestClient) -> Any:
+    return http.get("/api/session").json()["name"]
+
+
+def _still_in(http: TestClient) -> bool:
+    status = http.get("/api/tokens").status_code
+    assert status in (200, 401)
+    return status == 200
+
+
+def test_the_cookie_and_the_headers(http: TestClient) -> None:
+    _log_in(http, max_role="viewer")
+    answer = http.get("/api/session")
+    assert answer.json() == {
+        "name": "alex",
+        "role": "viewer",
+        "super_admin": False,
+        "groups": {"default": "viewer"},
+        "limited": True,
+    }
+    assert answer.headers["cache-control"] == "no-store"
+    page = http.get("/")
+    assert page.headers["x-frame-options"] == "DENY" and "nosniff" in str(page.headers)
+    token = uc.create_token(_ctx(http), "t", "alex").token
+    cookie = http.post("/api/session", json={"token": token}, headers=SAME).headers["set-cookie"]
+    for part in ("HttpOnly", "SameSite=strict", "Path=/", f"tyrocraft-{_studio(http)}="):
+        assert part in cookie
+    assert "Secure" not in cookie
+    https = TestClient(http.app, base_url="https://127.0.0.1")
+    sent = {"origin": "https://127.0.0.1"}
+    cookie = https.post("/api/session", json={"token": token}, headers=sent).headers["set-cookie"]
+    assert cookie.startswith("__Host-tyrocraft-") and "Secure" in cookie
+    assert _who(https) == "alex"
+
+
+def _studio(http: TestClient) -> str:
+    return _ctx(http).access.studio_id()
+
+
+def test_what_ends_a_session(http: TestClient) -> None:
+    ctx = _ctx(http)
+    store = ctx.access.store()
+    assert store is not None
+    _log_in(http)
+    before = dict(http.cookies)
+    _log_in(http)  # another session: the one from before isn't valid any more
+    assert dict(http.cookies) != before and _still_in(http)
+    with pytest.raises(Unauthorized):
+        ctx.access.session(next(iter(before.values())))
+
+    def ago(**time: float) -> str:
+        return (datetime.now(UTC) - timedelta(**time)).isoformat()
+
+    for change in (
+        {"last_used_at": ago(hours=12, minutes=1)},
+        {"created_at": ago(days=30, minutes=1)},
+        {"token_expires": ago(seconds=1)},
+    ):
+        _log_in(http)
+        assert _still_in(http)
+        store.update("sessions", {}, change)
+        answer = http.get("/api/runs")
+        assert answer.status_code == 401 and "log in again" in answer.json()["error"]
+        assert _who(http) is None
+    uc.revoke_token(ctx, _log_in(http))
+    assert not _still_in(http)
+    _log_in(http)
+    uc.disable_user(ctx, "alex")
+    assert not _still_in(http)
+    code = uc.login_link(ctx, "alex").path.rpartition("/")[2]
+    uc.disable_user(ctx, "alex")
+    uc.enable_user(ctx, "alex")
+    assert not _still_in(http)  # nor does an old session or link come back
+    with pytest.raises(Unauthorized):
+        ctx.access.use_link(code)
+    _log_in(http)
+    secret = next(iter(http.cookies.values()))
+    assert http.delete("/api/session", headers=SAME).status_code == 200
+    assert not http.cookies
+    with pytest.raises(Unauthorized):  # ended on the server, not only forgotten by the browser
+        ctx.access.session(secret)
+
+
+def test_a_session_survives_a_restart(http: TestClient, tmp_path: Path) -> None:
+    _log_in(http)
+    _ctx(http).close()
+    again = TestClient(create_app(tmp_path / "s.sqlite"), cookies=http.cookies)
+    assert _who(again) == "alex"
+
+
+def test_a_link_works_once(http: TestClient) -> None:
+    code = uc.login_link(_ctx(http), "alex").path.rpartition("/")[2]
+    assert http.post("/api/session", json={"code": code}, headers=SAME).json()["name"] == "alex"
+    again = http.post("/api/session", json={"code": code}, headers=SAME)
+    assert again.status_code == 401 and "tyrocraft users link" in again.json()["error"]
+    code = uc.login_link(_ctx(http), "alex").path.rpartition("/")[2]
+    store = _ctx(http).access.store()
+    assert store is not None
+    store.update("links", {}, {"expires_at": datetime.now(UTC).isoformat()})
+    assert http.post("/api/session", json={"code": code}, headers=SAME).status_code == 401
+
+
+@pytest.mark.parametrize("body", [{}, {"token": "a", "code": "b"}, {"tokn": "a"}, []])
+def test_malformed_logins(http: TestClient, body: Any) -> None:
+    assert http.post("/api/session", json=body, headers=SAME).status_code == 400
+
+
+def test_other_websites_change_nothing(http: TestClient) -> None:
+    _log_in(http)
+
+    def cancel(**headers: str) -> int:
+        sent = {name.replace("_", "-"): value for name, value in headers.items()}
+        answer = http.post("/api/runs/x/cancel", json={"responder": "alex"}, headers=sent)
+        return answer.status_code
+
+    assert cancel(sec_fetch_site="same-origin") == 404
+    assert cancel(origin="http://127.0.0.1") == 404
+    assert cancel() == 403  # nobody says where it comes from
+    assert cancel(sec_fetch_site="cross-site") == 403
+    assert cancel(sec_fetch_site="same-site", origin="http://127.0.0.1") == 403
+    assert cancel(origin="http://127.0.0.1:9999") == cancel(origin="null") == 403
+    evil = {"origin": "http://evil.example"}  # logging the visitor in as somebody else
+    assert http.post("/api/session", json={"token": "x"}, headers=evil).status_code == 403
+    http.cookies.clear()
+    assert cancel() == 404  # without a session as before
+
+
+def test_who_is_logged_in_starts_the_run(http: TestClient) -> None:
+    _log_in(http)
+    file = "prebuilt:templates/single_task_summary.json"
+    given = http.get(f"/api/workflows/{file}").json()["run"]["input"]
+    body = {"file": file, "input": given, "dry_run": True}
+    run_id = http.post("/api/runs", json=body, headers=SAME).json()["run_id"]
+    assert http.get(f"/api/runs/{run_id}").json()["started_by"] == "alex"
+
+
+def test_starting_the_studio_logs_its_user_in(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    served = Mock()
+    monkeypatch.setattr("uvicorn.run", served)
+    monkeypatch.setattr("getpass.getuser", lambda: "Jo Doe")
+    names = []
+    for _ in range(2):
+        cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
+        app = served.call_args.args[0]
+        [line] = [text for text in capsys.readouterr().out.splitlines() if "#/login/" in text]
+        code = line.rpartition("/")[2]
+        http = TestClient(app)
+        names.append(http.post("/api/session", json={"code": code}, headers=SAME).json())
+        assert http.get("/api/users").status_code == 200
+        app.state.ctx.close()
+    assert [(n["name"], n["super_admin"]) for n in names] == [("jodoe", True)] * 2
+
+
+@contextmanager
+def _two_studios(tmp_path: Path) -> Iterator[Any]:
+    apps = [create_app(tmp_path / name / "s.sqlite") for name in "ab"]
+    links = []
+    for app in apps:
+        uc.add_user(app.state.ctx, "alex", "super_admin")
+        links.append([uc.login_link(app.state.ctx, "alex").path for _ in range(3)])
+    with _serving(apps[0]) as first, _serving(apps[1]) as second:
+        yield apps, (first, second), links
+
+
+@needs_browser
+def test_the_login_in_a_browser(tmp_path: Path) -> None:
+    for name in "ab":
+        (tmp_path / name).mkdir()
+    with _two_studios(tmp_path) as (apps, (url, other), links):
+        ctx = apps[0].state.ctx
+        token = uc.create_token(ctx, "t", "alex").token
+        found = in_browser(
+            url,
+            f"""
+            const other = {json.dumps(other)}, links = {json.dumps(links)}, token = {json.dumps(token)};
+            const me = (tab = page) => tab.locator("#me").innerHTML();
+            const out = {{}};
+            await open(links[0][0]);
+            await until(async () => (await me()).includes("alex"));
+            out.address = page.url();
+            const second = await context.newPage();
+            await second.goto(`${{other}}/${{links[1][0]}}`);
+            await until(async () => (await me(second)).includes("alex"));
+            await page.reload();
+            await until(async () => (await me()).includes("alex")); // the other one didn't log it out
+            const used = await context.newPage();
+            await used.goto(`${{url}}/${{links[0][0]}}`);
+            out.used = await used.locator("main [role=alert]").first().innerText();
+            // another website (another port is another origin) with the cookie
+            out.cross = await second.evaluate((url) => fetch(`${{url}}/api/session`, {{ method: "DELETE", credentials: "include", mode: "no-cors" }}).then((r) => r.type, (e) => "refused"), url);
+            await second.evaluate((url) => {{
+                const form = document.createElement("form");
+                form.method = "post"; form.enctype = "text/plain"; form.action = `${{url}}/api/session`;
+                document.body.append(form); form.submit();
+            }}, url).catch(() => {{}});
+            await second.waitForLoadState();
+            await page.reload();
+            await until(async () => (await me()).includes("alex"));
+            // the session ends while somebody types
+            await open("#/create/json");
+            const text = page.locator("main textarea").first();
+            await text.fill("my text");
+            const cookies = await context.cookies();
+            await context.addCookies(cookies.map((cookie) => ({{ ...cookie, value: "ended" }})));
+            const answer = page.evaluate(() => fetch("api/runs").then((r) => r.status));
+            const dialog = page.getByRole("dialog", {{ name: "Your session has ended" }});
+            await dialog.waitFor();
+            await page.keyboard.press("Escape");
+            await page.keyboard.press("Escape");
+            await page.keyboard.press("Escape");
+            await dialog.waitFor();
+            await dialog.getByLabel("Personal token").focus();
+            await page.keyboard.type("wrong");
+            await page.keyboard.press("Enter");
+            await until(async () => (await dialog.getByRole("alert").innerText()).includes("isn't valid"));
+            await page.keyboard.type(token);
+            await page.keyboard.press("Enter");
+            out.answer = await answer;
+            out.text = await text.inputValue();
+            await page.locator("#me summary").focus();
+            await page.keyboard.press("Enter");
+            await page.getByRole("button", {{ name: "Log out" }}).click();
+            await page.getByRole("heading", {{ name: "Log in" }}).waitFor();
+            // logged in again in another tab
+            await open(links[0][1]);
+            await until(async () => (await me()).includes("alex"));
+            await context.addCookies((await context.cookies()).map((cookie) => ({{ ...cookie, value: "ended" }})));
+            const waits = page.evaluate(() => fetch("api/runs").then((r) => r.status));
+            await dialog.waitFor();
+            await used.goto(`${{url}}/${{links[0][2]}}`);
+            await until(async () => used.url().endsWith("#/"));
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            out.elsewhere = await waits;
+            await page.evaluate(() => fetch("api/session", {{ method: "DELETE" }}));
+            await open("#/login");
+            await page.reload();
+            await page.getByLabel("Personal token").fill(token);
+            await page.keyboard.press("Enter");
+            await until(async () => (await me()).includes("alex"));
+            return out;
+            """,
+        )
+    assert found["address"].endswith("/#/")
+    assert "was used already" in found["used"]
+    assert (found["answer"], found["text"]) == (200, "my text")
+    assert found["elsewhere"] == 200
+
+
+def test_the_studio_starts_without_a_place_for_users(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    served = Mock()
+    monkeypatch.setattr("uvicorn.run", served)
+    (tmp_path / "access.sqlite").mkdir()
+    cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
+    assert served.called and "No login link" in capsys.readouterr().err
+    served.call_args.args[0].state.ctx.close()

@@ -48,6 +48,7 @@ ROUTERS = (
     events.router,
     logs.router,
     access.router,
+    access.login,
 )
 
 

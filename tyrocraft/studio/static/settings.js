@@ -45,6 +45,7 @@ function preferencesSection() {
   const p = prefs();
   const name = el("input", { type: "text", autocomplete: "name", placeholder: "e.g. Ada" });
   name.value = responder();
+  if (session.name) name.disabled = true; // the login says who it is
   name.addEventListener("change", () => {
     localStorage.setItem(RESPONDER_KEY, name.value.trim());
   });

@@ -1349,6 +1349,19 @@ class Operations:
 
     @operation
     @staticmethod
+    def login_link(name: str) -> Call[models.LoginLink]:
+        """``POST /api/login-links``: a link that logs the user in once, for a few
+        minutes. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.login_link(ctx, name),
+            models.LoginLink,
+            "POST",
+            "/api/login-links",
+            body={"name": name},
+        )
+
+    @operation
+    @staticmethod
     def access_changes(limit: int = 100) -> Call[models.AccessChanges]:
         """``GET /api/access-changes``: who changed which user, role or token; newest first."""
         return Call(

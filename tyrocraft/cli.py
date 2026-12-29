@@ -29,13 +29,18 @@ import json
 import os
 import shlex
 import signal
+import socket
+import sqlite3
 import sys
 import textwrap
 import threading
+import time
+from contextlib import suppress
 from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
+from urllib.parse import urlsplit
 
 #: Not from PyPI: tyrocraft there is another project
 NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" in a checkout'
@@ -90,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    studio.add_argument(
+        "--no-browser", action="store_true", help="Print the login link, but open no browser"
+    )
     _add_allowed_host(studio)
     _add_no_worker(studio)
     worker = commands.add_parser(
@@ -271,7 +279,37 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     import uvicorn
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
+    _show_login(app.state.ctx, f"http://{address}:{args.port}", args.no_browser)
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _show_login(ctx: Any, url: str, no_browser: bool) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
+    from .application.access import local_user
+
+    try:
+        if (user := local_user(ctx)) is None:
+            return
+        code, _ = ctx.access.add_link(user["user_id"])
+    except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
+        print(f"No login link: {ctx.access.location} can't be used ({e})", file=sys.stderr)
+        return
+    link = f"{url}/#/login/{code}"
+    print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
+    if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return  # a service, a container, a script
+
+    def open_browser() -> None:
+        import webbrowser
+
+        for _ in range(100):  # once the Studio answers
+            with suppress(OSError):
+                socket.create_connection((urlsplit(url).hostname, urlsplit(url).port), 1).close()
+                webbrowser.open(link)
+                return
+            time.sleep(0.1)
+
+    threading.Thread(target=open_browser, daemon=True).start()
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

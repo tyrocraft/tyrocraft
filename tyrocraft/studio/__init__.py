@@ -181,7 +181,7 @@ from ..core.agent_component import ChatCompletionsClient
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
-from ..interfaces.guard import HostGuard
+from ..interfaces.guard import HostGuard, LoginGuard
 from ..runtime.scheduler import Scheduler, ScheduleStore
 from .mcp import McpEndpoint
 
@@ -304,6 +304,7 @@ def create_app(
 
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))
+    app.add_middleware(LoginGuard, access=ctx.access)
     app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

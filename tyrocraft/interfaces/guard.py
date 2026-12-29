@@ -1,17 +1,24 @@
 """Who may call the servers over HTTP: which ``Host``, which ``Origin``, with which token.
 
 Shared by the Studio (its API, pages and ``/mcp``) and ``tyrocraft mcp --http``.
-There are no logins; these checks keep websites out, and the token strangers.
+These checks keep websites out, and the token strangers.
 """
 
 import hmac
+from contextlib import nullcontext
 from ipaddress import ip_address
 from typing import Collection, Optional, Sequence
+from urllib.parse import urlsplit
 
-from starlette.datastructures import Headers
-from starlette.requests import Request
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from ..application.access import Access
+from ..application.errors import Unauthorized
+from ..application.roles import Caller, acting_as
 
 #: The environment variable with the token that ``mcp --http`` asks for
 MCP_TOKEN_VARIABLE = "TYROCRAFT_MCP_TOKEN"
@@ -90,6 +97,82 @@ class HostGuard:
         if len(self.names) > 1:
             scope = {**scope, _NAMED: True}
         await self.app(scope, receive, send)
+
+
+def cookie_name(request: HTTPConnection, studio: str) -> str:
+    """The name of the session cookie of the Studio with the ID ``studio``: browsers share
+    cookies between the ports of a host. Over HTTPS no other host of the domain can set it."""
+    return f"{'__Host-' if request.url.scheme == 'https' else ''}tyrocraft-{studio}"
+
+
+def session_cookie(request: HTTPConnection, studio: str) -> Optional[str]:
+    """The secret of the browser's session, if it sent one."""
+    return request.cookies.get(cookie_name(request, studio)) if studio else None
+
+
+def from_another_site(request: HTTPConnection) -> bool:
+    """Whether a page of another site makes the browser send this request, or may. Browsers
+    say so in ``Sec-Fetch-Site``, over plain HTTP perhaps only in ``Origin``."""
+    site, origin = request.headers.get("sec-fetch-site"), request.headers.get("origin")
+    if site is not None:
+        return site != "same-origin"
+    return origin is None or urlsplit(origin).netloc != request.headers.get("host")
+
+
+#: Paths that work with an ended session: the login page's own requests
+_LOGIN_PATH = "/api/session"
+
+
+class LoginGuard:
+    """Finds out who calls the API: the user of the browser's session, for whom the use cases
+    then act (:func:`~tyrocraft.application.roles.acting_as`). Without a session, a request goes
+    on as before.
+
+    Refuses requests with a session that has ended (401), and those with one that would change
+    something for another website's page (403). Adds headers that keep the pages out of frames
+    and answers out of caches.
+    """
+
+    def __init__(self, app: ASGIApp, access: Access) -> None:
+        self.app, self.access = app, access
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_safely(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                if scope["path"].startswith("/api/"):
+                    headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        request = HTTPConnection(scope)
+        own = scope["path"] == _LOGIN_PATH
+        person: Optional[Caller] = None
+        changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
+        if scope["path"].startswith("/api/"):
+            studio = await run_in_threadpool(self.access.studio_id)
+            secret = session_cookie(request, studio)
+            sent_by_browser = "origin" in request.headers or "sec-fetch-site" in request.headers
+            if changes and (secret or (own and sent_by_browser)) and from_another_site(request):
+                error = {"error": "Another website can't change anything here"}
+                await JSONResponse(error, 403)(scope, receive, send_safely)
+                return
+            if secret:
+                try:
+                    person = await run_in_threadpool(self.access.session, secret)
+                except Unauthorized as e:
+                    if not own:
+                        await JSONResponse({"error": e.message}, 401)(scope, receive, send_safely)
+                        return
+        with acting_as(person) if person else nullcontext():
+            await self.app(scope, receive, send_safely)
 
 
 class TokenGuard:

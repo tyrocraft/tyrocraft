@@ -1605,3 +1605,34 @@ class CreateTokenRequest(_Strict):
     expires: Union[int, str, None] = Field(default=90, description="Days, or never")
     only_group: Optional[str] = None
     max_role: Optional[str] = None
+
+
+class LoginLink(Model):
+    """A link that logs a user in once."""
+
+    user: str
+    path: str = Field(description="What to add to the Studio's address")
+    expires_at: str
+
+
+class LoginLinkRequest(_Strict):
+    """``POST /api/login-links``."""
+
+    name: str
+
+
+class LoginRequest(_Strict):
+    """``POST /api/session``: a personal token, or the code of a one-time link."""
+
+    token: Optional[str] = None
+    code: Optional[str] = None
+
+
+class Session(Model):
+    """``GET /api/session``: who is logged in; ``name`` is null if nobody is."""
+
+    name: Optional[str]
+    role: Optional[str] = Field(description="In this group, with the limits of the login")
+    super_admin: bool
+    groups: Dict[str, str] = Field(description="The role by group")
+    limited: bool = Field(description="Logged in with a limited token")

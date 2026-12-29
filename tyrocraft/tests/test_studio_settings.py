@@ -261,7 +261,11 @@ def test_cli_without_store_or_settings_uses_the_home_folder(
         saved = client.post("/api/workflows/mine.json", content=body_bytes, headers=headers)
         assert saved.status_code == 201 and saved.json()["revision"] == 1  # in the store
         assert "mine.json" in {w["file"] for w in client.get("/api/workflows").json()["workflows"]}
-    assert sorted(p.name for p in home.iterdir()) == ["studio.json", "workflow_status.sqlite"]
+    assert sorted(p.name for p in home.iterdir()) == [
+        "access.sqlite",
+        "studio.json",
+        "workflow_status.sqlite",
+    ]
 
     with TestClient(serve.call_args.args[0]) as client:  # switch to files
         switched = client.put("/api/settings", json={"store": body["settings"]["store"]})
