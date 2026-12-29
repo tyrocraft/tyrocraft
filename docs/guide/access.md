@@ -39,12 +39,23 @@ They send a token as `Authorization: Bearer TOKEN`, to `/api` and `/mcp` alike.
 ```bash
 export TYROCRAFT_TOKEN=tyro_...
 tyrocraft runs list --server https://studio.example.com
-claude mcp add --transport http tyrocraft https://studio.example.com/mcp --header "Authorization: Bearer $TYROCRAFT_TOKEN"
 ```
 
-On the computer that runs the Studio you need none: `tyrocraft studio` keeps a token for the super admin who started it in `~/.config/tyrocraft/tokens.json` (`$XDG_CONFIG_HOME`), readable by your account only, and renews it daily. `--server` sends it to that Studio only. For an MCP client, better make a limited token (`--max-role viewer`).
+An MCP client gets a [limited token](#tokens) of its own. In single quotes, as here, Claude Code keeps the name of the variable in its configuration, not the token, and reads the variable (`STUDIO_TOKEN` is any name) when it connects:
+
+```bash
+tyrocraft tokens create "MCP client" --user alex --max-role viewer
+claude mcp add --transport http tyrocraft https://studio.example.com/mcp --header 'Authorization: Bearer ${STUDIO_TOKEN}'
+```
 
 Without a login, requests get 401, or 403 if the role is too low.
+
+### On the computer that runs the Studio
+
+Commands need no token there: `tyrocraft studio` keeps one for the super admin who started it in `~/.config/tyrocraft/tokens.json` (`$XDG_CONFIG_HOME`), readable by your account only. `--server` sends it to that Studio only.
+
+- **It may do what an admin may, in every group.** For users, tokens, groups, copies and the settings of super admins, run the command on the project itself, without `--server`, or set `TYROCRAFT_TOKEN` to a token without limits.
+- **It ends with the Studio**, which removes it from the file. The Studio renews it every hour. If it is killed, the last one is valid for up to 24 hours.
 
 ## Without a login
 
@@ -120,4 +131,4 @@ tyrocraft runs list --group sales
 
 ## Where it is kept
 
-In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only; [encrypted](stores.md#encrypted-stores) if the store is. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.
+In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only; [encrypted](stores.md#encrypted-stores) if the store is. It holds only a hash (SHA-256) of each token. `store copy` copies it only [with `--with-groups`](stores.md#a-whole-server). `tyrocraft users changes` lists who changed what.
