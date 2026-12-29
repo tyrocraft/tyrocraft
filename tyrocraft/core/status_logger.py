@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .agent_memory import lesson_text
-from .events import record_event
+from .events import STARTER, record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
 from .workflow_exceptions import RejectedError, is_rejection, root_cause
@@ -221,12 +221,15 @@ class WorkflowStatusLogger:
         run_id: str,
         workflow_definition: Dict[str, Any],
         resumed_from: Optional[str] = None,
+        started_by: Optional[Tuple[str, str]] = None,
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
-        ``resumed_from``: the run it resumes."""
+        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user."""
         record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
+        if started_by is not None:
+            record[STARTER], record["started_by"] = started_by
         with self.store.transaction():
             self.store.insert(self.runs_collection, record)
             record_event(self.store, "run", run_id, QUEUED)
@@ -242,7 +245,7 @@ class WorkflowStatusLogger:
 
         ``parent``: the run and node ID of the workflow node that runs it, kept as
         ``parent_run_id`` and ``parent_node_id``; the run also gets the parent
-        run's tags (how it was started, e.g. ``dry-run``). ``resumed_from``: the run it
+        run's starter and tags (how it was started, e.g. ``dry-run``). ``resumed_from``: the run it
         resumes, if :meth:`workflow_queued` didn't record it (a child run).
         """
         record = self._run_record(run_id, workflow_definition)
@@ -250,8 +253,10 @@ class WorkflowStatusLogger:
             record["resumed_from"] = resumed_from
         if parent is not None:
             record["parent_run_id"], record["parent_node_id"] = parent
-            inherited = self._run(parent[0]).get("tags") or []
+            above = self._run(parent[0])
+            inherited = above.get("tags") or []
             record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
+            record.update({k: above[k] for k in (STARTER, "started_by") if k in above})
         record = _flagged(record)
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):

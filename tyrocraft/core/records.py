@@ -240,6 +240,9 @@ class RunSummary(Record):
         default=None, description="True for a dry run; absent for a real one"
     )
     status: str = Field(description="queued, running, suspended, succeeded, failed, ...")
+    started_by: Optional[str] = Field(
+        default=None, description="The user who started it; absent for a schedule, or without login"
+    )
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     duration_ms: Optional[Number] = None

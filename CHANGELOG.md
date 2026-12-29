@@ -5,6 +5,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 ## Unreleased
 
 - **Users, roles and tokens** (experimental): `tyrocraft users` and `tyrocraft tokens` [manage who may do what](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md).
+- **Runs have the rights of whoever starts them**, once they log in with a token: their calls to the Studio's own MCP server [are limited by that person's role](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#runs).
 - **Encrypted stores** (experimental): [`sqlcipher:///path`](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md#encrypted-stores) keeps a project's data in an encrypted SQLite file. `tyrocraft store backup` copies a SQLite store, encrypted or not, while it is in use.
 - **Changed: a command that only reads refuses a missing `--store`**, such as a mistyped one, with exit code 2. Before, it created an empty store there and said that there was nothing. This also goes for the store that `assets export` and `store copy` read. **Scripts that read a store before anything was written to it now get an error.** Commands that write, the Studio, `worker` and `mcp` still create a new store, and a project's own store may still be missing before its first run.
 - **Fixed:** `assets import --dry-run` created the store if it was missing.

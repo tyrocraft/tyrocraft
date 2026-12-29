@@ -150,7 +150,7 @@ class MCPServerConfig:
     env: Optional[Dict[str, str]] = None
     cwd: Optional[str] = None
     url: Optional[str] = None
-    headers: Dict[str, str] = field(default_factory=dict)
+    headers: Dict[str, str] = field(default_factory=dict, repr=False)  # often secrets
     server: Any = None
     side_effect_tools: FrozenSet[str] = frozenset()
     #: ``side_effects`` as a flag for the whole server; None: not declared

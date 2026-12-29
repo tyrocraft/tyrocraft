@@ -1381,7 +1381,7 @@ async function renderRun(run) {
   const meta = [
     run.version ? `v${run.version}` : null,
     dry ? ((run.tags || []).includes("draft") ? "draft" : null) : lib.trigger(run),
-    el("span", { title: time(run.started_at) }, `started ${lib.ago(run.started_at)}`),
+    el("span", { title: time(run.started_at) }, `started ${lib.ago(run.started_at)}${run.started_by ? ` by ${run.started_by}` : ""}`),
     run.duration_ms ? duration(run.duration_ms) : null,
     shownModels.length ? shownModels.join(", ") : null,
     totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,

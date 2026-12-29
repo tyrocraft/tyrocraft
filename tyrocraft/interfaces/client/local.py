@@ -11,6 +11,7 @@ import anyio.to_thread
 from pydantic import BaseModel
 
 from tyrocraft.application.context import AppContext
+from tyrocraft.application.roles import caller
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
 
 M = TypeVar("M", bound=BaseModel)
@@ -36,7 +37,9 @@ class LocalClient(Client):
         self.ctx.close()
 
     def send(self, call: Call[M]) -> M:
-        """The result of ``call``'s use case on the context."""
+        """The result of ``call``'s use case on the context, if the caller may use it: whoever
+        runs this process may, a request that the Studio's MCP server answers needs the role."""
+        caller().check(call.operation, self.ctx.group)
         return call.local(self.ctx)
 
 

@@ -36,6 +36,14 @@ tyrocraft tokens revoke TOKEN_ID
 
 A limited token (`--max-role`, `--only-group`) may do the lower of its limit and its user's role. It can't manage users or tokens and never counts as super admin.
 
+## Runs
+
+A run shows who started it, and may do no more than they may. When it calls the Studio's own MCP server, for example to save a workflow, that person's role at that moment counts, with the limits of the token they started it with. If the role is too low, the call fails and says why, also after somebody approved it. No run can answer requests.
+
+- The runs of a workflow node belong to whoever started the run at the top, a resumed run to whoever resumed it.
+- Scheduled runs belong to nobody and act as `creator` of their group. So do runs of commands, and those that an earlier version started.
+- For its calls, a run has a token of its own, which ends with it. Other MCP servers never get it, also not one that replaces `tyrocraft` in the project's `mcp.json`.
+
 ## Where it is kept
 
 In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.
