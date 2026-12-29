@@ -148,7 +148,16 @@ def test_wrong_options_stop_the_start(
         cli.main(["studio", "--store", str(tmp_path / "s.sqlite"), *flags])
     assert re.search("--(trusted-proxy|user-header|no-login)", capsys.readouterr().err)
     with pytest.raises(ValueError):
-        create_app(tmp_path / "s.sqlite", trusted_proxies=["0.0.0.0"], user_header="Remote-User")
+        create_app(
+            tmp_path / "s.sqlite",
+            trusted_proxies=["0.0.0.0"],
+            user_header="Remote-User",
+            login=True,
+        )
+    with pytest.raises(ValueError, match="without a login"):
+        create_app(
+            tmp_path / "s.sqlite", login=False, trusted_proxies=[PROXY], user_header="Remote-User"
+        )
 
 
 def test_the_server_keeps_the_address_of_the_connection(tmp_path: Path, monkeypatch: Any) -> None:

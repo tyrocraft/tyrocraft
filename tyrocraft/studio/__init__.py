@@ -318,6 +318,8 @@ def create_app(
     app.router.routes.append(Route("/mcp", mcp))
     app.add_middleware(LoginGuard, ctx=ctx)
     if trusted_proxies or user_header:
+        if not login:
+            raise ValueError("without a login, nobody would look at the user of a proxy")
         ProxyLogin(app, trusted_proxies, user_header)  # says now what is wrong with them
         app.add_middleware(ProxyLogin, proxies=trusted_proxies, header=user_header)
     app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
