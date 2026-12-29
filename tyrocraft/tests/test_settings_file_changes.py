@@ -322,3 +322,20 @@ def test_one_path_that_is_none_doesnt_hide_the_other_changes(ctx: AppContext, pa
         settings_uc.import_settings(ctx, {"max_jobs": 3})
     settings_uc.import_settings(ctx, {"max_jobs": 3})
     assert load_settings(path).analytics_last_runs == 7
+
+
+def test_the_old_server_doesnt_get_the_key_of_a_new_one(
+    ctx: AppContext, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEW_KEY", "sk-new")
+    old = {"base_url": "http://old.example/v1", "model": "old"}
+    settings_uc.import_settings(ctx, {**old})
+    client = ctx.llm_client
+    _edit(path, base_url="new.example/v1", api_key_env="NEW_KEY", model="new", max_jobs=2)
+    with pytest.raises(Conflict, match="base_url, model, api_key_env"):
+        settings_uc.import_settings(ctx, {"log_retention_days": 3})
+    assert ctx.llm_client is client and ctx.settings.api_key_env == "OPENAI_API_KEY"
+    settings_uc.import_settings(ctx, {"log_retention_days": 3})
+    kept = load_settings(path)
+    assert (kept.base_url, kept.model) == (old["base_url"], old["model"])
+    assert (kept.api_key_env, kept.max_jobs) == ("OPENAI_API_KEY", 2)

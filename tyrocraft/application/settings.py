@@ -338,6 +338,8 @@ def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str],
         and (getattr(mine, name) == getattr(seen, name) or unused and name not in SERVER_SETTINGS)
     }
     usable = _usable(mine, taken, ctx.root)
+    if "base_url" in taken and "base_url" not in usable:  # else the old server gets the new key
+        usable = {n: v for n, v in usable.items() if n not in ("api_key_env", "model")}
     if bad := [name for name in taken if name not in usable]:
         logger.warning("Kept settings that can't be used here: %s", ", ".join(bad))
     taken = usable
@@ -365,6 +367,10 @@ def _usable(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[st
     def fits(some: Dict[str, Any]) -> bool:
         return not (problems(replace(mine, **some)) - (known - set(some)))
 
+    if fits(values):
+        return values
+    blamed = problems(replace(mine, **values))
+    values = {name: value for name, value in values.items() if name not in blamed}
     if fits(values):
         return values
     usable: Dict[str, Any] = {}
