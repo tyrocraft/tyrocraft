@@ -92,6 +92,12 @@ function select(options, attrs = {}) {
   return el("select", attrs, options.map(([value, label]) => el("option", { value }, label)));
 }
 
+// A control under its label. Named by the label alone: around a select, that would have its options in it
+function labelled(text, control) {
+  control.setAttribute("aria-label", text);
+  return el("label", {}, text, control);
+}
+
 // Sends a change; the error goes into message. True if it worked
 async function change(message, method, url, body) {
   fill(message);
@@ -146,8 +152,8 @@ function tokensSection() {
     typed = false;
     await reload();
   } },
-  el("label", {}, "What it is for", name), el("label", {}, "Expires after", expires),
-  el("label", {}, "Group", group), el("label", {}, "Role", role),
+  labelled("What it is for", name), labelled("Expires after", expires),
+  labelled("Group", group), labelled("Role", role),
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),
@@ -194,7 +200,7 @@ function renderMembers(data) {
   };
   show(pageHead("Members", `Who works in the group ${data.group}. Super admins aren't listed: they have every group.`),
     el("form", { class: "access-form", "data-unsaved": "", onsubmit: (event) => { event.preventDefault(); set(name.value.trim(), role.value, () => name.focus()); } },
-      el("label", {}, "Name, exactly as they log in", name), el("label", {}, "Role", role),
+      labelled("Name, exactly as they log in", name), labelled("Role", role),
       el("button", { type: "submit", class: "primary" }, icon("plus"), "Add")),
     message,
     data.members.length ? el("table", { class: "runs plain" },
@@ -282,14 +288,14 @@ function renderUsers({ users, groups }) {
       shownToken = await change(message, "POST", `api/users?group=${encodeURIComponent(group.value)}`, { name: name.value, role: role.value });
       done(shownToken);
     } },
-    el("label", {}, "Name", name), el("label", {}, "Role", role), el("label", {}, "Group", group),
+    labelled("Name", name), labelled("Role", role), labelled("Group", group),
     el("button", { type: "submit", class: "primary" }, icon("plus"), "Add user")),
     table(["Name", "Roles", ""], users.map(userRow)),
     el("h2", {}, "Groups"),
     el("form", { class: "access-form", "data-unsaved": "", onsubmit: async (event) => {
       event.preventDefault();
       done(await change(message, "POST", "api/groups", { name: newGroup.value }));
-    } }, el("label", {}, "Name", newGroup), el("button", { type: "submit", class: "primary" }, icon("plus"), "Add group")),
+    } }, labelled("Name", newGroup), el("button", { type: "submit", class: "primary" }, icon("plus"), "Add group")),
     table(["Group", "", ""].map((h, i) => (i === 1 ? "Who" : h)), groups.map(groupRow)));
 }
 

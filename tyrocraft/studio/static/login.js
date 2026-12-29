@@ -38,13 +38,14 @@ function ownGroup() {
 function showSession() {
   const me = document.getElementById("me");
   me.hidden = !session.name;
-  document.querySelector('header [data-section="logs"]').hidden = !mayDo("creator");
+  document.querySelector('header [data-section="logs"]').hidden = Boolean(session.name) && !mayDo("creator");
   showGroups();
-  fill(me);
-  if (!session.name) return;
+  const open = Boolean(me.querySelector("details[open]"));
+  const restore = keepFocus(me);
+  if (!session.name) return void fill(me);
   const ending = ownTokens.filter(endsSoon);
   const item = (href, label) => el("a", { href }, label);
-  fill(me, el("details", { class: "menu" },
+  fill(me, el("details", { class: "menu", ...(open ? { open: "" } : {}) },
     el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}${ending.length ? ", a token expires soon" : ""}`, title: `Logged in as ${session.name}` },
       icon("human"), ending.length ? el("span", { class: "mark-dot" }) : null),
     el("div", { class: "menu-items" },
@@ -54,6 +55,7 @@ function showSession() {
       mayDo("admin") ? item("#/members", "Members of the group") : null,
       mayDo("super_admin") ? item("#/users", "Users and groups") : null,
       session.by_proxy ? null : el("button", { type: "button", onclick: logOut }, "Log out"))));
+  restore();
 }
 
 async function sendSession(method, body) {
@@ -63,7 +65,10 @@ async function sendSession(method, body) {
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   Object.assign(session, answer);
-  if (method === "POST") await loadSession(); // in the page's group
+  if (method === "POST") {
+    if (GROUP) await loadSession(); // in the page's group
+    loadTokens().then(showSession);
+  }
   showSession();
 }
 

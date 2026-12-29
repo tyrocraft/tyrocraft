@@ -133,6 +133,23 @@ def test_what_ends_a_session(http: TestClient) -> None:
         ctx.access.session(secret)
 
 
+def test_logging_out_everywhere(http: TestClient) -> None:
+    _log_in(http)
+    elsewhere = TestClient(http.app)
+    token = uc.create_token(_ctx(http), "t", "alex").token
+    assert elsewhere.post("/api/session", json={"token": token}, headers=SAME).status_code == 200
+    limited = uc.create_token(_ctx(http), "l", "alex", max_role="viewer").token
+    refused = http.delete(
+        "/api/session?everywhere=1", headers={"authorization": f"Bearer {limited}"}
+    )
+    assert refused.status_code == 403 and _still_in(elsewhere)
+    assert http.delete("/api/session?everywhere=1", headers=SAME).status_code == 200
+    assert not _still_in(elsewhere) and not _still_in(http)
+    assert (
+        elsewhere.post("/api/session", json={"token": token}, headers=SAME).status_code == 200
+    )  # it goes on
+
+
 def test_a_session_survives_a_restart(http: TestClient, tmp_path: Path) -> None:
     _log_in(http)
     _ctx(http).close()
@@ -334,7 +351,7 @@ def test_every_page_asks_for_the_login_first(tmp_path: Path) -> None:
             """,
         )
     broken = [hash for hash, text in found.items() if "This page can't be shown" in text]
-    assert broken == ["/logs"] and "needs the role creator" in found["/logs"]
+    assert broken == [] and "needs the role creator" in found["/logs"]
 
 
 @needs_browser

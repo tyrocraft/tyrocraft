@@ -211,7 +211,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
       : await sendJson("POST", "api/schedules", body);
     if (response.ok) location.hash = "#/schedules"; else showProblems(message, answer, view);
   };
-  return el("div", { class: "settings" }, el("section", { class: "settings-card" },
+  return el("div", { class: "settings", "data-unsaved": "" }, el("section", { class: "settings-card" },
     settingRow("Workflow", file),
     settingRow("When", el("div", { class: "schedule-when" }, every, day, at, minute, cron), el("span", {},
       words, " ", hint), "div"),
