@@ -176,7 +176,7 @@ PARAM_HELP: Dict[str, str] = {
     "refresh": "ask the server for its models again",
     "replaces": "overwrite the saved workflow, if this is still its content_version "
     "(workflows get shows it)",
-    "responder": "who answers: your name, for the record",
+    "responder": "who answers: your name, for the record (default: who is logged in)",
     "response": "a file or JSON: the values that the action asks for",
     "role": "viewer, runner, creator, admin or super_admin",
     "run_id": "the run, as runs list shows it",

@@ -49,6 +49,7 @@ from .models import (
     WorkflowList,
     WorkflowSummary,
 )
+from .roles import signed
 from .workflow_export import UnresolvedReferences, inline_references
 
 if TYPE_CHECKING:
@@ -756,7 +757,7 @@ def save_workflow(
                 if replaces is not None:
                     listed = ctx.workflow_files().get(file, {})
                     _check_unchanged(file, replaces, _content_version(listed))
-                saved = assets.save("workflow", file, body.decode("utf-8"), author=author)
+                saved = assets.save("workflow", file, body.decode("utf-8"), author=signed(author))
         except AssetError as e:
             raise BadRequest(str(e)) from e
         logger.info("Workflow %s saved, revision %s", file, saved.revision)

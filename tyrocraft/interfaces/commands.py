@@ -349,6 +349,10 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
             option = "--" + name.replace("_", "-")
             if not required and kind is not bool:
                 kwargs["default"] = param.default
+            if (
+                param.name == "responder"
+            ):  # who is logged in, else it is needed: the use case says so
+                required, kwargs["default"] = False, ""
             parser.add_argument(option, dest=param.name, required=required, **kwargs)
 
 

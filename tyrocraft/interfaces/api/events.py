@@ -19,13 +19,15 @@ from starlette.concurrency import run_in_threadpool
 from ...application import events as events_uc
 from ...application.models import EventPage, RunEventPage
 from ...core.records import Event, dump
-from .base import Ctx, returns
+from .base import Ctx, returns, still_allowed
 
 router = APIRouter(prefix="/api", tags=["events"])
 
 #: How often a stream looks for new events, and how long it stays open
 POLL_SECONDS = 0.5
 STREAM_SECONDS = 30.0
+#: How often an open stream asks whether its reader may still read
+RECHECK_SECONDS = 5.0
 #: How long the browser waits before it reconnects (ms)
 RETRY_MS = 1000
 
@@ -56,8 +58,13 @@ async def _stream(
     included), after its last events. ``finished`` was read before any event."""
     yield f"retry: {RETRY_MS}\n\n"
     deadline = time.monotonic() + STREAM_SECONDS
+    allowed_until = time.monotonic() + RECHECK_SECONDS
     check = False  # the run may have finished: ask before the next read
     while True:
+        if time.monotonic() >= allowed_until:
+            if not await run_in_threadpool(still_allowed, request):
+                return  # the client asks again, and learns why
+            allowed_until = time.monotonic() + RECHECK_SECONDS
         if check and run_id:
             finished = await run_in_threadpool(events_uc.run_finished, ctx, run_id)
             check = False

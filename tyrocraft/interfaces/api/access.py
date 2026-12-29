@@ -2,11 +2,10 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...application import access as access_uc
-from ...application.errors import Forbidden
 from ...application.models import (
     AccessChanges,
     AddUserRequest,
@@ -26,15 +25,8 @@ from ...application.models import (
     UserList,
 )
 from ...application.roles import acting_as
-from ..guard import cookie_name, is_local, session_cookie
+from ..guard import cookie_name, session_cookie
 from .base import Ctx, body, request_model, returns
-
-
-def _only_here(request: Request) -> None:
-    """403 over the network, until the Studio asks for a login."""
-    if not is_local(request):
-        raise Forbidden("Users can only be managed on the machine the Studio runs on")
-
 
 #: The browser's login. For everyone, so not on ``router``
 login = APIRouter(prefix="/api", tags=["access"])
@@ -78,10 +70,12 @@ async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
         httponly=True,
         samesite="strict",
     )
-    return Session(name=None, role=None, super_admin=False, groups={}, limited=False)
+    return Session(
+        login=ctx.login, name=None, role=None, super_admin=False, groups={}, limited=False
+    )
 
 
-router = APIRouter(prefix="/api", tags=["access"], dependencies=[Depends(_only_here)])
+router = APIRouter(prefix="/api", tags=["access"])
 
 
 @router.get("/users", **returns(UserList))

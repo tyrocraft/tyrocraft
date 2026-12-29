@@ -134,6 +134,8 @@ class AppContext:
         self._worker: Optional[Worker] = None
         #: The group whose project this is
         self.group = DEFAULT_GROUP
+        #: Whether the server asks for a login (:class:`~..interfaces.guard.LoginGuard`)
+        self.login = False
         #: The users, their roles and tokens
         self.access = Access(access_location(settings_path, store))
         #: Whether the terminal shows the log from the level stored up (else warnings)

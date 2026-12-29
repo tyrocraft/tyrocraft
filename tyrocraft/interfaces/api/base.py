@@ -19,6 +19,8 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
+from ...application.roles import WITHOUT_LOGIN, Caller
+from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -78,6 +80,35 @@ def invalid_request(errors: Any) -> BadRequest:
 def context(request: Request) -> AppContext:
     """The app's :class:`AppContext` (a FastAPI dependency)."""
     return cast(AppContext, request.app.state.ctx)
+
+
+def authorize(request: Request) -> None:
+    """Refuse the request unless its sender may use the route: a dependency of every router, by
+    the table of roles and the route's name.
+
+    Raises:
+        Unauthorized: The Studio asks for a login, and :class:`~..guard.LoginGuard` found none
+        NotFound, Forbidden: As :meth:`~tyrocraft.application.roles.Caller.check`
+    """
+    ctx, name = context(request), request.scope["route"].name
+    if not ctx.login or name in WITHOUT_LOGIN:
+        return
+    person: Optional[Caller] = request.scope.get(CALLER)
+    if person is None:
+        raise Unauthorized(HOW_TO_LOG_IN)
+    person.check(name, ctx.group)
+
+
+def still_allowed(request: Request) -> bool:
+    """Whether the sender of an open stream may still use it: their session, token or role may
+    have ended meanwhile. Asks the store."""
+    if (find := request.scope.get(FIND_CALLER)) is None:
+        return True
+    try:
+        find().check(request.scope["route"].name, context(request).group)
+    except ApplicationError:
+        return False
+    return True
 
 
 #: A route parameter that gets the app's :class:`AppContext`

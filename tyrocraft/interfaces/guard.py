@@ -5,9 +5,10 @@ These checks keep websites out, and the token strangers.
 """
 
 import hmac
-from contextlib import nullcontext
+from dataclasses import replace
+from functools import partial
 from ipaddress import ip_address
-from typing import Collection, Optional, Sequence
+from typing import Callable, Collection, Optional, Sequence
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -16,9 +17,10 @@ from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..application.access import Access
+from ..application.context import AppContext
 from ..application.errors import Unauthorized
 from ..application.roles import Caller, acting_as
+from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
 
 #: The environment variable with the token that ``mcp --http`` asks for
 MCP_TOKEN_VARIABLE = "TYROCRAFT_MCP_TOKEN"
@@ -119,75 +121,151 @@ def from_another_site(request: HTTPConnection) -> bool:
     return origin is None or urlsplit(origin).netloc != request.headers.get("host")
 
 
-#: Paths that work with an ended session: the login page's own requests
+#: The login page's own requests, which need no login
 _LOGIN_PATH = "/api/session"
+
+#: In a request's scope: who sent it, as :class:`LoginGuard` found out, and how to find out again
+CALLER, FIND_CALLER = "tyrocraft.caller", "tyrocraft.find_caller"
+
+HOW_TO_LOG_IN = (
+    "Log in to the Studio, or send a personal token as Authorization: Bearer TOKEN "
+    "(tyrocraft tokens create makes one; the commands take it from TYROCRAFT_TOKEN)"
+)
 
 
 class LoginGuard:
-    """Finds out who calls the API: the user of the browser's session, for whom the use cases
-    then act (:func:`~tyrocraft.application.roles.acting_as`). Without a session, a request goes
-    on as before.
+    """Finds out who calls the API and the MCP server, for whom the use cases then act
+    (:func:`~tyrocraft.application.roles.acting_as`): by the session of a browser (not for MCP) or
+    a bearer token. What they may do, the API's routes and the MCP server's client check.
 
-    Refuses requests with a session that has ended (401), and those with one that would change
-    something for another website's page (403). Adds headers that keep the pages out of frames
-    and answers out of caches.
+    Refuses requests without a login (401), those that another website's page sends to change
+    something with a session (403), and with ``login`` off everything that doesn't surely come
+    from this machine (403). The pages' files, the login itself and ``/health`` need none.
+    Adds headers that keep the pages out of frames and answers out of caches.
     """
 
-    def __init__(self, app: ASGIApp, access: Access) -> None:
-        self.app, self.access = app, access
+    def __init__(self, app: ASGIApp, ctx: AppContext) -> None:
+        self.app, self.ctx = app, ctx
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
+            if scope["type"] == "lifespan":
+                await self.app(scope, receive, send)
+            return  # there are no websockets
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        send = _safely(send, no_store=path.startswith("/api/"))
+        mcp = path == "/mcp"
+        if not (mcp or path.startswith("/api/") or path == "/openapi.json"):
             await self.app(scope, receive, send)
             return
-
-        async def send_safely(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                headers = MutableHeaders(scope=message)
-                headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
-                headers.setdefault("X-Content-Type-Options", "nosniff")
-                headers.setdefault("Referrer-Policy", "no-referrer")
-                if scope["path"].startswith("/api/"):
-                    headers.setdefault("Cache-Control", "no-store")
-            await send(message)
-
-        request = HTTPConnection(scope)
-        own = scope["path"] == _LOGIN_PATH
-        person: Optional[Caller] = None
-        changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
-        if scope["path"].startswith("/api/"):
-            studio = await run_in_threadpool(self.access.studio_id)
-            secret = session_cookie(request, studio)
-            sent_by_browser = "origin" in request.headers or "sec-fetch-site" in request.headers
-            if changes and (secret or (own and sent_by_browser)) and from_another_site(request):
-                error = {"error": "Another website can't change anything here"}
-                await JSONResponse(error, 403)(scope, receive, send_safely)
+        request = Request(scope)
+        if not self.ctx.login:
+            # nginx passes requests on with HTTP/1.0 unless told otherwise; no browser uses it
+            if not mcp and (not is_local(request) or scope.get("http_version") == "1.0"):
+                error = "This Studio runs without a login (--no-login): only for this machine"
+                await _refuse(error, 403)(scope, receive, send)
                 return
-            if secret:
-                try:
-                    person = await run_in_threadpool(self.access.session, secret)
-                except Unauthorized as e:
-                    if not own:
-                        await JSONResponse({"error": e.message}, 401)(scope, receive, send_safely)
-                        return
-        with acting_as(person) if person else nullcontext():
-            await self.app(scope, receive, send_safely)
+            await self.app(scope, receive, send)
+            return
+        own = path == _LOGIN_PATH
+        try:
+            find = await run_in_threadpool(self._how, request, mcp)
+            changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
+            by_page = "origin" in request.headers or "sec-fetch-site" in request.headers
+            with_cookie = find is not None and "authorization" not in request.headers
+            if changes and (with_cookie or (own and by_page)) and from_another_site(request):
+                error = "Another website can't change anything here"
+                await _refuse(error, 403)(scope, receive, send)
+                return
+            if find is None:
+                raise Unauthorized(HOW_TO_LOG_IN)
+            person = await run_in_threadpool(find)
+        except Unauthorized as e:
+            if own:
+                await self.app(scope, receive, send)
+            else:
+                await _refuse(e.message, 401)(scope, receive, send)
+            return
+        with acting_as(person):
+            await self.app({**scope, CALLER: person, FIND_CALLER: find}, receive, send)
+
+    def _how(self, request: Request, mcp: bool) -> Optional[Callable[[], Caller]]:
+        """How to find out who sent the request; None if it doesn't say."""
+        if "authorization" in request.headers:
+            return partial(bearer, self.ctx, request.headers["authorization"], mcp)
+        if mcp:
+            return None
+        session_id = session_cookie(request, self.ctx.access.studio_id())
+        return partial(self.ctx.access.session, session_id) if session_id else None
+
+
+def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
+    """The caller by the ``Authorization`` header: whose personal token it is, or for the MCP
+    server also whose run's. Raises ``Unauthorized``."""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        raise Unauthorized(HOW_TO_LOG_IN)
+    if mcp and token.strip().startswith(RUN_TOKEN_PREFIX):
+        return replace(run_caller(ctx, token.strip()), mcp=True)
+    return replace(ctx.access.authenticate(token.strip()), mcp=mcp)
+
+
+def _refuse(error: str, status: int) -> JSONResponse:
+    headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+    return JSONResponse({"error": error}, status, headers)
+
+
+def _safely(send: Send, no_store: bool) -> Send:
+    async def send_safely(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            headers = MutableHeaders(scope=message)
+            headers.setdefault("X-Frame-Options", "DENY")
+            headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+            headers.setdefault("X-Content-Type-Options", "nosniff")
+            headers.setdefault("Referrer-Policy", "no-referrer")
+            if no_store:
+                headers.setdefault("Cache-Control", "no-store")
+        await send(message)
+
+    return send_safely
 
 
 class TokenGuard:
-    """Refuses (401) requests without ``Authorization: Bearer <token>``; no ``token``: none needed."""
+    """Refuses (401) requests of MCP clients without ``Authorization: Bearer <token>``: the
+    server's ``token``, with which the caller may do everything, or with ``ctx`` a personal token
+    or a run's. ``open_to_all``: nobody needs one."""
 
-    def __init__(self, app: ASGIApp, token: Optional[str]):
-        self.app, self.token = app, token
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: Optional[str],
+        ctx: Optional[AppContext] = None,
+        open_to_all: bool = False,
+    ) -> None:
+        self.app, self.token, self.ctx, self.open_to_all = app, token, ctx, open_to_all
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and self.token:
-            scheme, _, sent = Headers(scope=scope).get("authorization", "").partition(" ")
-            matches = hmac.compare_digest(sent.strip().encode("latin-1"), self.token.encode())
-            if scheme.lower() != "bearer" or not matches:
-                error = f"A bearer token is needed: the server's {MCP_TOKEN_VARIABLE}"
-                headers = {"WWW-Authenticate": "Bearer"}
-                await JSONResponse({"error": error}, 401, headers)(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
+        if scope["type"] != "http" or self.open_to_all:
+            await self.app(scope, receive, send)
+            return
+        header = Headers(scope=scope).get("authorization", "")
+        scheme, _, sent = header.partition(" ")
+        if (
+            self.token
+            and scheme.lower() == "bearer"
+            and hmac.compare_digest(sent.strip().encode("latin-1"), self.token.encode())
+        ):
+            await self.app(scope, receive, send)
+            return
+        tokens = f"the server's {MCP_TOKEN_VARIABLE}"
+        if self.ctx is not None:
+            tokens = f"a personal one (tyrocraft tokens create) or {tokens}"
+        try:
+            if self.ctx is None or not header:
+                raise Unauthorized(f"A bearer token is needed: {tokens}")
+            person = await run_in_threadpool(bearer, self.ctx, header, True)
+        except Unauthorized as e:
+            await _refuse(e.message, 401)(scope, receive, send)
+            return
+        with acting_as(person):
+            await self.app(scope, receive, send)

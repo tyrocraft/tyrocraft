@@ -37,6 +37,7 @@ from .models import (
     dump,
 )
 from .prompt_uses import PromptUses
+from .roles import signed
 from .workflows import by_id_and_version
 
 #: The days that the estimate of extra checks looks back
@@ -228,12 +229,13 @@ def _unasked(
     return max(0, cases)
 
 
-def responder_name(responder: Any) -> str:
+def responder_name(responder: Any, proposal: bool = False) -> str:
     """``responder``, if it is a non-blank name.
 
     Raises:
         Invalid: Not a non-blank string
     """
+    responder = signed(responder, proposal)
     if not isinstance(responder, str) or not responder.strip():
         raise Invalid("A responder name is required")
     return responder
@@ -378,7 +380,7 @@ def propose_recommendation(
         Conflict: Another recommendation of that kind for the node waits
         Invalid: A request that doesn't fit the kind, or no name of who proposes it
     """
-    proposed_by = responder_name(proposed_by)
+    proposed_by = responder_name(proposed_by, proposal=True)
     with ctx.escalations() as store:
         status = WorkflowStatusLogger(store=store.store)
         replaces = None

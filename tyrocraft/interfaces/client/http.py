@@ -22,6 +22,7 @@ from tyrocraft.application.errors import (
     Unavailable,
 )
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
+from tyrocraft.interfaces.client.tokens import token_for
 
 # Error status -> error class, the inverse of ``interfaces.api.base.ERROR_STATUS``. 409 is both
 # ``Conflict`` and ``Unavailable`` there; it comes back as ``Conflict``.
@@ -83,6 +84,12 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
     return Unavailable(message)
 
 
+def _options(base_url: str, timeout: float, token: Optional[str]) -> Dict[str, Any]:
+    token = token or token_for(base_url)
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    return {"base_url": base_url, "timeout": timeout, "headers": headers}
+
+
 class HttpClient(Client):
     """Every Studio operation, as a request to a running Studio's REST API.
 
@@ -92,6 +99,8 @@ class HttpClient(Client):
             ``base_url`` applies), e.g. Starlette's ``TestClient`` for an
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
+        token: The personal token to send, with ``base_url``; default: that of
+            :func:`~.tokens.token_for`
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -103,10 +112,11 @@ class HttpClient(Client):
         *,
         http: Optional[httpx.Client] = None,
         timeout: float = 30.0,
+        token: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.Client(base_url=base_url or "", timeout=timeout)
+        self.http = http or httpx.Client(**_options(base_url or "", timeout, token))
 
     def __enter__(self) -> "HttpClient":
         return self
@@ -135,6 +145,8 @@ class AsyncHttpClient(AsyncClient):
             ``base_url`` applies), e.g. one on :class:`httpx.ASGITransport` for an
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
+        token: The personal token to send, with ``base_url``; default: that of
+            :func:`~.tokens.token_for`
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -146,10 +158,11 @@ class AsyncHttpClient(AsyncClient):
         *,
         http: Optional[httpx.AsyncClient] = None,
         timeout: float = 30.0,
+        token: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.AsyncClient(base_url=base_url or "", timeout=timeout)
+        self.http = http or httpx.AsyncClient(**_options(base_url or "", timeout, token))
 
     async def __aenter__(self) -> "AsyncHttpClient":
         return self

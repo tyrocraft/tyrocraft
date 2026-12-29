@@ -500,6 +500,28 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
     return models.Deleted(deleted=True)
 
 
+#: The name of the token that the Studio keeps for the commands of whoever started it
+LOCAL_TOKEN = "commands on the server"
+
+
+def renew_local_token(ctx: "AppContext") -> str:
+    """A new token for the commands of whoever runs the server (:func:`local_user`); the one
+    from before ends an hour later, as a command may be using it."""
+    user = local_user(ctx)
+    store = ctx.access.store(create=True)
+    assert user is not None and store is not None
+    with store.transaction():
+        old = {"user_id": user["user_id"], "name": LOCAL_TOKEN}
+        for token in store.find("tokens", old):
+            if token["expires_at"] is None or not _is_past(token["expires_at"]):
+                soon = min(token["expires_at"] or "9", (now() + timedelta(hours=1)).isoformat())
+                store.update_one("tokens", {"token_id": token["token_id"]}, {"expires_at": soon})
+            else:
+                store.delete("tokens", {"token_id": token["token_id"]})
+        expires = now() + timedelta(days=7)
+        return ctx.access.add_token(store, user, LOCAL_TOKEN, expires).token
+
+
 def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
     """A link that logs the user in once, e.g. for somebody new. Raises ``NotFound``."""
     _unlimited()
@@ -566,8 +588,11 @@ def whoami(ctx: "AppContext") -> models.Session:
     """Who is logged in."""
     person = caller()
     if person.user_id is None:
-        return models.Session(name=None, role=None, super_admin=False, groups={}, limited=False)
+        return models.Session(
+            login=ctx.login, name=None, role=None, super_admin=False, groups={}, limited=False
+        )
     return models.Session(
+        login=ctx.login,
         name=person.name,
         role=person.role_in(ctx.group),
         super_admin=person.super_admin and not person.limited,

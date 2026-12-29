@@ -78,7 +78,7 @@ def propose_lesson(
         NotFound: No such run, or no task node of that id ran in it
         Invalid: An empty or too long lesson, or no name of who proposes it
     """
-    proposed_by = responder_name(proposed_by)
+    proposed_by = responder_name(proposed_by, proposal=True)
     with ctx.status() as logger:
         run = logger.get_run(run_id)
     if run is None:
@@ -133,7 +133,7 @@ def propose_lesson_change(
         Conflict: Its status doesn't allow this, or another change waits
         Invalid: A request that doesn't fit the action, or no name of who proposes it
     """
-    proposed_by = responder_name(proposed_by)
+    proposed_by = responder_name(proposed_by, proposal=True)
     with _changing(ctx) as memory:
         lesson = memory.propose_change(
             lesson_id, action, reason, proposed_by, text, duplicates or ()

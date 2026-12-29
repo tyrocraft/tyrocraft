@@ -8,21 +8,16 @@ the bundled ``mcp.json`` uses that address, so that the scheduled improvement ke
 """
 
 import os
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, AsyncIterator, Optional
 
-from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from ..application.context import MCP_URL_VARIABLE, AppContext
-from ..application.errors import Unauthorized
-from ..application.roles import Caller, acting_as
-from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
 from ..interfaces.client import AsyncLocalClient
-from ..interfaces.guard import ALLOWED_ORIGINS
+from ..interfaces.guard import ALLOWED_ORIGINS, CALLER, HOW_TO_LOG_IN
 
 #: Whether the request being answered asked for every tool
 _all_tools: ContextVar[bool] = ContextVar("all_tools", default=False)
@@ -64,27 +59,16 @@ class McpEndpoint:
             finally:
                 self._sessions = None
 
-    def _caller(self, headers: Headers) -> Optional[Caller]:
-        """The person for whom a run calls, by its token; None for other requests."""
-        scheme, _, token = headers.get("authorization", "").partition(" ")
-        if scheme.lower() == "bearer" and token.strip().startswith(RUN_TOKEN_PREFIX):
-            return run_caller(self.ctx, token.strip())
-        return None
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if self._sessions is None or not self.ctx.settings.serves_mcp:
             error = {"error": "The MCP server is switched off (setting mcp_server)"}
             await JSONResponse(error, status_code=404)(scope, receive, send)
             return
-        try:
-            person = await run_in_threadpool(self._caller, Headers(scope=scope))
-        except Unauthorized as e:
-            headers = {"WWW-Authenticate": "Bearer"}
-            await JSONResponse({"error": e.message}, 401, headers)(scope, receive, send)
+        if self.ctx.login and CALLER not in scope:  # LoginGuard lets nobody else through
+            await JSONResponse({"error": HOW_TO_LOG_IN}, 401)(scope, receive, send)
             return
         token = _all_tools.set(b"tools=all" in scope.get("query_string", b"").split(b"&"))
         try:
-            with acting_as(person) if person else nullcontext():
-                await self._sessions.handle_request(scope, receive, send)
+            await self._sessions.handle_request(scope, receive, send)
         finally:
             _all_tools.reset(token)

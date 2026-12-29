@@ -26,7 +26,7 @@ SAME = {"origin": "http://127.0.0.1"}
 
 @pytest.fixture
 def http(tmp_path: Path) -> Iterator[TestClient]:
-    client = TestClient(create_app(tmp_path / "s.sqlite"))
+    client = TestClient(create_app(tmp_path / "s.sqlite", login=True))
     uc.add_user(_ctx(client), "boss", "super_admin")
     uc.add_user(_ctx(client), "alex", "runner")
     yield client
@@ -132,7 +132,7 @@ def test_what_ends_a_session(http: TestClient) -> None:
 def test_a_session_survives_a_restart(http: TestClient, tmp_path: Path) -> None:
     _log_in(http)
     _ctx(http).close()
-    again = TestClient(create_app(tmp_path / "s.sqlite"), cookies=http.cookies)
+    again = TestClient(create_app(tmp_path / "s.sqlite", login=True), cookies=http.cookies)
     assert _who(again) == "alex"
 
 
@@ -203,7 +203,7 @@ def test_starting_the_studio_logs_its_user_in(
 
 @contextmanager
 def _two_studios(tmp_path: Path) -> Iterator[Any]:
-    apps = [create_app(tmp_path / name / "s.sqlite") for name in "ab"]
+    apps = [create_app(tmp_path / name / "s.sqlite", login=True) for name in "ab"]
     links = []
     for app in apps:
         uc.add_user(app.state.ctx, "alex", "super_admin")

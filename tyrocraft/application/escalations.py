@@ -22,6 +22,7 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from .errors import Conflict, Invalid, NotFound
 from .models import Escalation, EscalationDetail, EscalationList, RunSummary, dump
+from .roles import signed
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ def act_on_escalation(
     """
     if verb not in VERBS:
         raise NotFound(f"Unknown action '{verb}'")
+    responder = signed(responder)
     try:
         with ctx.escalations() as store:
             if verb == "claim":
