@@ -446,8 +446,12 @@ def test_a_token_that_cant_be_ended_in_time_is_said(
     monkeypatch.setattr(cli, "_keep_token", lambda *_: go_on.wait(30))
     monkeypatch.setattr(cli, "_serve", lambda app, started, stop, **_: started())
     monkeypatch.setattr(cli, "END_TOKEN_SECONDS", 0.1)
-    cli.main(["studio", "--no-browser", "--store", str(tmp_path / "s.sqlite")])
-    go_on.set()
+    try:
+        cli.main(["studio", "--no-browser", "--store", str(tmp_path / "s.sqlite")])
+    except KeyboardInterrupt:  # it would end the whole test run
+        pytest.fail("the Studio ended without a word")
+    finally:
+        go_on.set()
     assert "may work for another day" in capsys.readouterr().err
 
 
