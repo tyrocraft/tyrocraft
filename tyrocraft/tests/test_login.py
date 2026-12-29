@@ -133,6 +133,44 @@ def test_what_ends_a_session(http: TestClient) -> None:
         ctx.access.session(secret)
 
 
+def test_a_session_cant_confirm_itself(http: TestClient) -> None:
+    """Whoever got hold of a super admin's session makes no token, link or other super admin."""
+    ctx = _ctx(http)
+    _log_in(http, "boss")
+    token = uc.create_token(ctx, "t", "boss").token
+    uc.add_user(ctx, "old", "super_admin")
+    uc.disable_user(ctx, "old")
+    risky: Any = [
+        ("POST", "/api/tokens", {"name": "x"}),
+        ("POST", "/api/tokens", {"name": "x", "user": "boss"}),
+        ("POST", "/api/login-links", {"name": "boss"}),
+        ("POST", "/api/users", {"name": "eve", "role": "super_admin"}),
+        ("PUT", "/api/users/alex/role", {"role": "super_admin"}),
+        ("PUT", "/api/users/old/disabled", {"disabled": False}),
+    ]
+    for method, path, body in risky:
+        answer = http.request(method, path, json=body, headers=SAME)
+        assert (answer.status_code, answer.json().get("confirm")) == (403, True), path
+    assert {u.name for u in uc.list_users(ctx).users if u.super_admin and not u.disabled} == {
+        "boss"
+    }
+    for method, path, body in (
+        ("POST", "/api/tokens", {"name": "x", "max_role": "viewer"}),
+        ("POST", "/api/login-links", {"name": "alex"}),
+        ("POST", "/api/users", {"name": "nina", "role": "creator"}),
+    ):
+        answer = http.request(method, path, json=body, headers=SAME)
+        assert answer.status_code in (200, 201), answer.text
+    made = http.post("/api/tokens", json={"name": "x", "user": "alex"}, headers=SAME).json()
+    alex = TestClient(http.app, headers={"authorization": f"Bearer {made['token']}"})
+    assert alex.get("/api/runs").status_code == 200
+    for method, path, body in risky:
+        answer = http.request(method, path, json=body, headers={**SAME, "X-Confirm-Token": token})
+        assert answer.status_code in (200, 201), answer.text
+    # A token that the session could make for them isn't one of a super admin now
+    assert alex.get("/api/runs").status_code == 401
+
+
 def test_logging_out_everywhere(http: TestClient) -> None:
     _log_in(http)
     elsewhere = TestClient(http.app)

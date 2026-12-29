@@ -39,7 +39,7 @@ The project is in beta. What is **stable** changes only after a deprecation; wha
 | Level | Features |
 |---|---|
 | Stable | Engine, node types, schemas, stores, status log, human-in-the-loop, MCP tools, command line |
-| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API |
+| Experimental | Workflow builder, workflows as steps of the builder, BPMN import and export, agent memory, recommendations, scheduled improvement, MCP server, Studio pages and its API, logins, roles and groups, encrypted and PostgreSQL stores |
 
 ## Installation
 

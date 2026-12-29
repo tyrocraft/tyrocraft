@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
+from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -51,6 +52,7 @@ from .roles import (
     Caller,
     at_least,
     caller,
+    confirm,
 )
 
 if TYPE_CHECKING:
@@ -403,7 +405,8 @@ class Access:
         by = caller()
         name = by.name if by.user_id else f"{by.name} (on the server)"
         store.insert("changes", {"at": now().isoformat(), "by": name, "change": change})
-        logger.info("%s: %s", name, change)
+        # About the server, not the group whose page it was done on: its creators read its log
+        Context().run(logger.info, "%s: %s", name, change)
 
     def add_token(
         self,
@@ -441,6 +444,13 @@ def _unlimited() -> Caller:
     if person.limited:
         raise Forbidden("A limited token can't manage users or tokens")
     return person
+
+
+def _confirm_for(super_admin: bool) -> None:
+    """Ask for a token before somebody else gets the rights of a super admin, or a way to log in as
+    one: else a session that somebody got hold of could confirm its own changes."""
+    if super_admin:
+        confirm()
 
 
 def _role(role: Any) -> str:
@@ -537,6 +547,7 @@ def add_user(
             "or digit"
         )
     role, expires_at = role if role is None else _role(role), _expiry(expires)
+    _confirm_for(role == SUPER_ADMIN)
     if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
         raise Conflict(
             "A project with files is for one person. For several, move it to a served one: see "
@@ -557,7 +568,8 @@ def add_user(
 
 def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
     """Make ``role`` the user's role in the group (``none``: take it away), or make them super admin.
-    A super admin who gets a role in a group is none any more.
+    A super admin who gets a role in a group is none any more. Whoever becomes one has to log in
+    anew, and their earlier tokens without limits end.
 
     Raises:
         BadRequest: Unknown role
@@ -577,8 +589,14 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
         user = access.user(name)  # as it is now
         if (role == SUPER_ADMIN or user["super_admin"]) and not person.super_admin:
             raise Forbidden("Only a super admin can make or change a super admin")
+        _confirm_for(role == SUPER_ADMIN)
         if role == SUPER_ADMIN:
             change: Dict[str, Any] = {"super_admin": True, "groups": {}}
+            if not user["super_admin"]:
+                # A session alone was enough to make them a token, or to be given one
+                unlimited = {"only_group": None, "max_role": None}  # others never count as one
+                store.delete("tokens", {"user_id": user["user_id"], **unlimited})
+                _end_logins(store, user["user_id"])
         else:
             if user["super_admin"]:
                 _keep_a_super_admin(store, user)
@@ -619,6 +637,8 @@ def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
         if disabled:
             _keep_a_super_admin(store, user)
             _end_logins(store, user["user_id"])
+        else:
+            _confirm_for(user["super_admin"])
         store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
         access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
     _release_claims(ctx, user["name"])
@@ -670,6 +690,7 @@ def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
     """A link that logs the user in once, e.g. for somebody new. Raises ``NotFound``."""
     _unlimited()
     user = ctx.access.user(name)
+    _confirm_for(user["super_admin"])
     code, until = ctx.access.add_link(user["user_id"])
     store = ctx.access.store(create=True)
     assert store is not None
@@ -870,6 +891,7 @@ def create_token(
             raise BadRequest(f"Unknown role {max_role!r}: choose {', '.join(GROUP_ROLES)}")
         if max_role is not None and not any(at_least(role, max_role) for role in roles):
             raise BadRequest(f"{owner['name']} isn't {max_role}: choose a lower role")
+        _confirm_for(owner["super_admin"] and group_id is None and max_role is None)
         token = ctx.access.add_token(store, owner, name.strip(), expires_at, group_id, max_role)
         ctx.access.note(store, f"created the token {token.token_id} of {owner['name']}")
     return token.model_copy(update={"only_group": only_group})
