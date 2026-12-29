@@ -291,7 +291,7 @@ class Access:
             raise Unauthorized(
                 "This token has expired. Ask a super admin for a login link, and create another one"
             )
-        self._check_place(found)
+        self._check_place(found.get("only_from"), found["token_id"], found["user_id"])
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         # Read after the user: whoever becomes super admin loses their tokens in the same moment
         if not store.find_one("tokens", {"token_id": found["token_id"]}):
@@ -301,20 +301,23 @@ class Access:
             store.update_one(
                 "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
             )
-        person = replace(person, token_id=found["token_id"])
+        person = replace(person, token_id=found["token_id"], only_from=found.get("only_from"))
         self.uses.of(person)
         return person
 
-    def _check_place(self, token: Dict[str, Any]) -> None:
-        """Raise ``Unauthorized`` unless ``token`` works from where the request comes from, which
-        has to be known if it is limited (``only_from``)."""
+    def _check_place(
+        self, only_from: Optional[List[str]], token_id: Optional[str], user_id: str
+    ) -> None:
+        """Raise ``Unauthorized`` unless the request comes from one of these addresses, which has
+        to be known then. ``token_id``: the token of the login, whose user is warned."""
         here = uses.place()
         address = here.address if here else None
-        if addresses.allows(token.get("only_from"), address):
+        if addresses.allows(only_from, address):
             return
-        self.uses.note(uses.TOKEN, token["token_id"], token["user_id"], 1, uses.ELSEWHERE)
+        if token_id is not None:
+            self.uses.note(uses.TOKEN, token_id, user_id, 1, uses.ELSEWHERE)
         raise Unauthorized(
-            f"This token only works from certain addresses, not from {address or 'an unknown one'}"
+            f"This login only works from certain addresses, not from {address or 'an unknown one'}"
         )
 
     def by_name(self, name: str) -> Caller:
@@ -385,6 +388,7 @@ class Access:
                     "by_link": by_link,
                     "only_group": caller.only_group,
                     "max_role": caller.max_role,
+                    "only_from": caller.only_from,
                     "created_at": moment.isoformat(),
                     "last_used_at": moment.isoformat(),
                 },
@@ -402,11 +406,13 @@ class Access:
         found = store.find_one("sessions", {"hash": digest(session_id)}) if store else None
         if store is None or found is None or _session_over(found):
             raise Unauthorized("Your session has ended: log in again")
+        only_from = found.get("only_from")
         if found["token_id"]:
             token = store.find_one("tokens", {"token_id": found["token_id"]})
             if token is None or _is_past(token["expires_at"]):  # it may end earlier than it did
                 raise Unauthorized("Your session has ended: log in again")
-            self._check_place(token)
+            only_from = addresses.common(only_from, token.get("only_from"))
+        self._check_place(only_from, found["token_id"], found["user_id"])
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         if not store.find_one("sessions", {"hash": found["hash"]}):  # as with tokens
             raise Unauthorized("Your session has ended: log in again")
@@ -418,7 +424,13 @@ class Access:
         by_link = found.get("by_link", not found["token_id"])  # not there: an earlier version's
         fresh = by_link and not _is_past(_after(found["created_at"], LINK_LASTS))
         login_id = session_name(found)
-        person = replace(person, token_id=found["token_id"], login_id=login_id, confirmed=fresh)
+        person = replace(
+            person,
+            token_id=found["token_id"],
+            only_from=only_from,
+            login_id=login_id,
+            confirmed=fresh,
+        )
         self.uses.of(person)
         return person
 
@@ -426,9 +438,14 @@ class Access:
         if store := self.store():
             store.delete("sessions", {"hash": digest(session_id)})
 
-    def add_link(self, user_id: str, made_with: Optional[str] = None) -> Tuple[str, str]:
+    def add_link(
+        self,
+        user_id: str,
+        made_with: Optional[str] = None,
+        only_from: Optional[List[str]] = None,
+    ) -> Tuple[str, str]:
         """A code that logs the user in once, and until when it works. ``made_with``: the ID of
-        their token that made it, with which the login ends."""
+        their token that made it, with which the login ends. ``only_from``: where it works."""
         code, store = secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         until = (now() + LINK_LASTS).isoformat()
@@ -437,23 +454,31 @@ class Access:
                 if _is_past(old["expires_at"]):
                     store.delete("links", {"hash": old["hash"]})
             link = {"hash": digest(code), "user_id": user_id, "expires_at": until}
-            store.insert("links", {**link, "made_with": made_with})
+            store.insert("links", {**link, "made_with": made_with, "only_from": only_from})
         return code, until
 
     def use_link(self, code: str) -> Caller:
-        """The user of a one-time ``code``, which doesn't work again. Raises ``Unauthorized``."""
+        """The user of a one-time ``code``, which doesn't work again, unless it was tried from where
+        it doesn't work. Raises ``Unauthorized``."""
         store = self.store()
         found = None
         if store:
             with store.transaction():
                 found = store.find_one("links", {"hash": digest(code)})
+                if found and not _is_past(found["expires_at"]):
+                    place = found.get("only_from"), found.get("made_with"), found["user_id"]
+                    self._check_place(*place)
                 store.delete("links", {"hash": digest(code)})
         if found is None or _is_past(found["expires_at"]):
             raise Unauthorized(
                 "This link was used already or has expired. For another one, start the Studio "
                 "again, or run: tyrocraft users link NAME"
             )
-        return replace(self.person(found["user_id"]), token_id=found.get("made_with"))
+        return replace(
+            self.person(found["user_id"]),
+            token_id=found.get("made_with"),
+            only_from=found.get("only_from"),
+        )
 
     def person_name(self, user_id: str) -> str:
         """The name of a user, also of one who is disabled."""
@@ -822,7 +847,8 @@ def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
         user = ctx.access.user(name)
         login = _own_login(store, user)
         made_with = login["token_id"] if login else None
-        code, until = ctx.access.add_link(user["user_id"], made_with)
+        only_from = login["only_from"] if login else None
+        code, until = ctx.access.add_link(user["user_id"], made_with, only_from)
         ctx.access.note(store, f"made a login link for {user['name']}", user["user_id"])
     return models.LoginLink(
         user=user["name"], path=f"#/login/{code}", expires_at=until, made_with=made_with
@@ -1007,7 +1033,7 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
         used.append(found)
     if not used:
         return None
-    only_from = None
+    only_from = person.only_from
     for token in used:
         only_from = addresses.common(only_from, token.get("only_from"))
     return {**min(used, key=lambda t: t["expires_at"] or "9"), "only_from": only_from}

@@ -1,6 +1,6 @@
 """The addresses that a token is limited to: IP addresses and networks, as text."""
 
-from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from ipaddress import IPv4Network, IPv6Network, collapse_addresses, ip_address, ip_network
 from typing import Any, List, Optional, Union
 
 from .errors import BadRequest
@@ -27,6 +27,8 @@ def networks(given: Any) -> Optional[List[str]]:
             if not isinstance(one, str):
                 raise ValueError("it is no text")
             network = ip_network(one.strip())
+            if "%" in one:
+                raise ValueError("leave out the part from %")
         except ValueError as e:
             raise BadRequest(
                 f"only_from: {one!r} is no IP address or network, such as 192.0.2.7 or "
@@ -46,7 +48,7 @@ def allows(only_from: Optional[List[str]], address: Optional[str]) -> bool:
     if only_from is None:
         return True
     try:
-        here = ip_address(address or "")
+        here = ip_address((address or "").partition("%")[0])
     except ValueError:
         return False
     return any(here in ip_network(one) for one in only_from)
@@ -66,6 +68,10 @@ def within(only_from: List[str], limit: Optional[List[str]]) -> bool:
     if limit is None:
         return True
     limits = [ip_network(one) for one in limit]
+    limits = [  # two halves are as good as the whole
+        *collapse_addresses(one for one in limits if isinstance(one, IPv4Network)),
+        *collapse_addresses(one for one in limits if isinstance(one, IPv6Network)),
+    ]
     return all(_within(ip_network(one), limits) for one in only_from)
 
 

@@ -110,7 +110,9 @@ tyrocraft tokens create nightly --user alex --only-from 192.0.2.7 --only-from 20
 - It can't be changed later: make another token. If the address of the computer changes, the token stops working.
 - A super admin's token can make users, and tokens for others, which don't have its limit.
 - Runs that were started with the token go on from the server, wherever that is.
-- The address that counts is the one under **Where you are logged in**: the Studio shows yours there. On the server's own computer that is `127.0.0.1` or `::1`. **Behind a proxy** or in a container it may be that of the proxy, for everybody: then set `--trusted-proxy` first, or the limit doesn't tell people apart. If the address isn't known, the token doesn't work.
+- The address that counts is the one under **Where you are logged in**: the Studio shows yours there. On the server's own computer that is `127.0.0.1` or `::1`. If it isn't known, the token doesn't work.
+- **Behind a proxy**, the limit is only as good as the address that the proxy reports: it has to set `X-Forwarded-For` itself, not pass on what the client sent, as in [the example](deployment.md). Without `--trusted-proxy` (which also makes the proxy log people in, so read there what that needs), only a proxy on the same machine is believed, and with any other everybody has the proxy's address. The same goes for `tyrocraft mcp --http`, which has no such option.
+- Whoever has an account on the server's own computer can claim any address.
 - An earlier version of Tyrocraft doesn't know the limit and ignores it, if you go back to one.
 
 ### A limit for the whole server

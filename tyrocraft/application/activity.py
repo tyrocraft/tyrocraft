@@ -170,7 +170,7 @@ def _warnings(
                 found.append(_warning(kind, token, new[0][f"{kind}_at"], text))
         if "ended_at" not in token and (at := token.get("refused_often_at") or "") > until:
             text = f"The token {name} tried {token['refused']} times what it may not do"
-            if refused := [u for u in own if u["refused_at"]]:
+            if refused := [u for u in own if u.get("tried")]:
                 text += f", last from {_where(max(refused, key=lambda u: str(u['refused_at'])))}"
             found.append(_warning("refused", token, at, text))
     return sorted(found, key=lambda warning: warning.at, reverse=True)

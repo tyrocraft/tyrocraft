@@ -4,7 +4,7 @@ import getpass
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 
 from .errors import Forbidden, NotFound
 
@@ -84,6 +84,7 @@ class Caller:
     only_group: Optional[str] = None
     max_role: Optional[str] = None
     token_id: Optional[str] = None
+    only_from: Optional[List[str]] = None  # the addresses that the login is limited to
     login_id: Optional[str] = None  # a browser's session, by the name that people see
     run_id: Optional[str] = None  # a run calls, for the person who started it
     mcp: bool = False  # through the MCP server

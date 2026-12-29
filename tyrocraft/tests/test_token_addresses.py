@@ -60,7 +60,15 @@ def test_not_without_a_known_place(ctx: AppContext) -> None:  # noqa: F811
     "wrong",
     [
         *([], "192.0.2.7", ["nope"], [""], ["192.0.2.7/24"], ["0.0.0.0/0"], ["::/0"], [7]),
-        *(["::ffff:192.0.2.7"], [None], [HOME, "x"], {HOME: 1}, False, [HOME] * 21),
+        *(
+            ["fe80::1%eth0"],
+            ["::ffff:192.0.2.7"],
+            [None],
+            [HOME, "x"],
+            {HOME: 1},
+            False,
+            [HOME] * 21,
+        ),
     ],
     ids=str,
 )
@@ -103,9 +111,49 @@ def test_what_is_made_with_it_has_no_more_addresses(ctx: AppContext) -> None:  #
 def test_a_login_link_made_with_it(ctx: AppContext) -> None:  # noqa: F811
     http = _from(ctx, HOME, _token(ctx, HOME, user="boss").token)
     path = http.post("/api/login-links", json={"name": "boss"}).json()["path"]
-    away = _from(ctx, AWAY)
-    away.post("/api/session", json={"code": path.rpartition("/")[2]})
-    assert away.get("/api/workflows").status_code == 401
+    away, code = _from(ctx, AWAY), {"code": path.rpartition("/")[2]}
+    token = access.create_token(ctx, "b", "boss").token
+    assert away.post("/api/session", json={"token": token}).status_code == 200
+    assert away.post("/api/session", json=code).status_code == 401
+    assert away.get("/api/workflows").status_code == 200  # the login that was there stays
+    home = _from(ctx, HOME)
+    assert home.post("/api/session", json=code).status_code == 200  # and the link works
+    assert home.get("/api/workflows").status_code == 200
+
+
+def test_a_link_made_by_a_session_and_another_token(ctx: AppContext) -> None:  # noqa: F811
+    """The limit holds, though the link belongs to the token that ends first."""
+    free = access.create_token(ctx, "f", "boss", expires=2).token
+    limited = access.create_token(ctx, "l", "boss", expires=5, only_from=["192.0.2.0/24"]).token
+    http = _from(ctx, HOME)
+    http.post("/api/session", json={"token": free})
+    confirm = {"x-confirm-token": limited}
+    link = http.post("/api/login-links", json={"name": "boss"}, headers=confirm).json()["path"]
+    code = {"code": link.rpartition("/")[2]}
+    assert _from(ctx, AWAY).post("/api/session", json=code).status_code == 401
+    assert http.post("/api/session", json=code).status_code == 200
+    stolen = _from(ctx, AWAY)
+    stolen.cookies.update(http.cookies)
+    assert stolen.get("/api/workflows").status_code == 401
+    made = http.post("/api/tokens", json={"name": "n"}).json()
+    assert made["only_from"] == ["192.0.2.0/24"]
+
+
+def test_a_try_from_elsewhere_doesnt_hide_what_it_tries(ctx: AppContext) -> None:  # noqa: F811
+    """Both addresses are in the same network, so in one record."""
+    token = access.create_token(ctx, "t", "alex", max_role="viewer", only_from=["2001:db8::1"])
+    assert _get(ctx, "2001:db8::2", token.token) == 401
+    for _ in range(5):
+        _from(ctx, "2001:db8::1", token.token).get("/api/users")
+    warnings = {w.kind: w.text for w in _seen(ctx).warnings}
+    assert set(warnings) == {"elsewhere", "refused"} and "tried 5 times" in warnings["refused"]
+
+
+def test_within() -> None:
+    halves = ["192.0.2.0/25", "192.0.2.128/25", "2001:db8::/32"]
+    assert addresses.within(["192.0.2.0/24"], halves)
+    assert not addresses.within(["192.0.2.0/23"], halves)
+    assert addresses.allows(["fe80::1"], "fe80::1%eth0")
 
 
 def test_a_session_confirmed_with_another_token(ctx: AppContext) -> None:  # noqa: F811
@@ -190,7 +238,7 @@ def test_by_command(ctx: AppContext, capsys: Any) -> None:  # noqa: F811
     cli.main(["tokens", "create", "n", "--only-from", HOME, "--only-from", "10.0.0.0/8", *args])
     [token] = [t for t in access.list_tokens(ctx, "alex").tokens if t.name == "n"]
     assert token.only_from == [HOME, "10.0.0.0/8"]
-    capsys.readouterr()
+    assert f"only works from {HOME}, 10.0.0.0/8" in capsys.readouterr().out
 
 
 @needs_browser

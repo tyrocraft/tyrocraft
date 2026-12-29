@@ -135,7 +135,8 @@ function newToken(created, whose = "Your new token") {
     el("p", {}, el("strong", {}, `${whose}. Copy it now: it is not shown again.`)),
     el("div", { class: "token-row" }, el("code", { class: "mono" }, created.token), copyButton("Copy", created.token, "Copy the token")),
     el("p", {}, created.expires_at ? ["It works until ", time(created.expires_at), "."] : "It doesn't expire.",
-      created.made_with ? " It ends with the token you made it with, at the latest." : null));
+      created.made_with ? " It ends with the token you made it with, at the latest." : null,
+      created.only_from ? ` It only works from ${created.only_from.join(", ")}.` : null));
 }
 
 const EXPIRY = [["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["never", "Never"]];
