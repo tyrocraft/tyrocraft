@@ -318,6 +318,7 @@ class LoginGuard:
                     await _refuse(e)(scope, receive, send)
                     return
                 scope[PROJECT] = ctx
+                scope[FIND_CALLER] = partial(self._bearer, request, header, True)
                 with acting_as(person), logged_for(ctx):
                     await self.app(scope, receive, send)
 

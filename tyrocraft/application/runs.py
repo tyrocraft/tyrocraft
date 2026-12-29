@@ -304,13 +304,13 @@ def _fail_unfinished(store: NoSQLEngine, job: Record, error: str) -> None:
 
 
 def _record_failed(store: NoSQLEngine, run_id: str, error: str) -> None:
-    """Record a run that no worker executes as failed, if it hasn't ended, and its child runs."""
+    """Record a run that no worker executes as failed, and its child runs, if they haven't ended."""
     status = WorkflowStatusLogger(store=store)
     run = status.get_run(run_id, include_nodes=False)
+    for child in _unfinished_children(store, run_id):  # also of a run whose own end was stored
+        _record_failed(store, child.run_id, error)
     if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED):
         return
-    for child in _unfinished_children(store, run_id):
-        _record_failed(store, child.run_id, error)
     if run.status != QUEUED:
         _forget_lost_attempt(store, run_id)
         EscalationStore(store).drop_resumable(run_id)

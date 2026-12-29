@@ -1291,15 +1291,24 @@ class Operations:
 
     @operation
     @staticmethod
-    def copy_store(target: Any, dry_run: bool = False) -> Call[models.StoreCopied]:
-        """``POST /api/store/copy``: copy everything to an empty or new store.
-        Raises ``BadRequest``, ``Invalid``."""
+    def copy_store(
+        target: Any, dry_run: bool = False, with_groups: bool = False
+    ) -> Call[models.StoreCopied]:
+        """``POST /api/store/copy``: copy everything to an empty or new store; ``with_groups``: the
+        users, tokens and groups too. Raises ``BadRequest``, ``Conflict``, ``Invalid``,
+        ``Unavailable``."""
+        copy = groups_uc.copy_server if with_groups else assets_uc.copy_store
         return Call(
-            lambda ctx: assets_uc.copy_store(ctx, target, dry_run),
+            lambda ctx: copy(ctx, target, dry_run),
             models.StoreCopied,
             "POST",
             "/api/store/copy",
-            body={"target": target, "dry_run": dry_run},
+            # Only if asked for: a Studio of an earlier version doesn't know it
+            body={
+                "target": target,
+                "dry_run": dry_run,
+                **({"with_groups": True} if with_groups else {}),
+            },
         )
 
     # Users, roles and tokens (application/access.py)

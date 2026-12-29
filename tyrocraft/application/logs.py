@@ -105,14 +105,21 @@ class ProjectLogs:
         self.level: Optional[int] = None
         self._handler = QueuedLogHandler(store)
         self._handler.addFilter(self._stores)
-        # uvicorn's loggers don't reach the root logger once uvicorn configured them
-        server = logging.getLogger("uvicorn")
-        self._loggers = [logging.getLogger(), *([] if server.propagate else [server])]
-        for logger in self._loggers:
-            logger.addHandler(self._handler)
+        self._loggers: List[logging.Logger] = []
+        self.attach()
         with _lock:
             _started.append(self)
         self.set_level(level)
+
+    def attach(self) -> None:
+        """Listen to the root logger, and to uvicorn's own one once uvicorn configured it: its
+        records don't reach the root logger then. Again if that happened after the start."""
+        server = logging.getLogger("uvicorn")
+        for logger in [logging.getLogger(), *([] if server.propagate else [server])]:
+            if self._handler not in logger.handlers:
+                logger.addHandler(self._handler)
+            if logger not in self._loggers:
+                self._loggers.append(logger)
 
     def _stores(self, record: logging.LogRecord) -> bool:
         if self.level is None or not _kept(record, self.level):
@@ -143,7 +150,7 @@ class ProjectLogs:
             if self in _started:
                 _started.remove(self)
             _configure()
-        self._handler.close()
+        self._handler.stop()
 
 
 @contextmanager

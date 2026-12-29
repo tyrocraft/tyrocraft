@@ -42,6 +42,8 @@ HELPERS = {
     "now",
     "digest",
     "logged_for",
+    "count_documents",
+    "copy_server",  # copy_store(with_groups=True)
     "project_context",
     "log_in",  # a browser's, over HTTP only
     "log_out_everywhere",

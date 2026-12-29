@@ -10,15 +10,17 @@ the bundled ``mcp.json`` uses that address, so that the scheduled improvement ke
 import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
+import anyio
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from ..application.context import MCP_URL_VARIABLE, AppContext
+from ..application.roles import Caller, acting_as
 from ..interfaces.client import AsyncLocalClient
 from ..interfaces.client.protocol import Call, M
-from ..interfaces.guard import ALLOWED_ORIGINS, CALLER, HOW_TO_LOG_IN, PROJECT
+from ..interfaces.guard import ALLOWED_ORIGINS, CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Whether the request being answered asked for every tool
 _all_tools: ContextVar[bool] = ContextVar("all_tools", default=False)
@@ -28,11 +30,20 @@ _all_tools: ContextVar[bool] = ContextVar("all_tools", default=False)
 _project: ContextVar[Optional[AppContext]] = ContextVar("mcp_project", default=None)
 
 
+#: How to find out again who sent the request being answered; None without a login
+_find: ContextVar[Optional[Callable[[], Caller]]] = ContextVar("mcp_find", default=None)
+
+
 class _GroupClient(AsyncLocalClient):
-    """Every operation on the project of the group that the request names."""
+    """Every operation on the project of the group that the request names, with the rights that
+    whoever sent it has now: a tool may wait for a run while their role is taken."""
 
     async def send(self, call: Call[M]) -> M:
-        return await AsyncLocalClient(_project.get() or self.ctx).send(call)
+        client, find = AsyncLocalClient(_project.get() or self.ctx), _find.get()
+        if find is None:
+            return await client.send(call)
+        with acting_as(await anyio.to_thread.run_sync(find)):
+            return await client.send(call)
 
 
 class McpEndpoint:
@@ -81,9 +92,11 @@ class McpEndpoint:
             await JSONResponse({"error": HOW_TO_LOG_IN}, 401)(scope, receive, send)
             return
         project = _project.set(ctx)
+        find = _find.set(scope.get(FIND_CALLER))
         token = _all_tools.set(b"tools=all" in scope.get("query_string", b"").split(b"&"))
         try:
             await self._sessions.handle_request(scope, receive, send)
         finally:
             _all_tools.reset(token)
             _project.reset(project)
+            _find.reset(find)

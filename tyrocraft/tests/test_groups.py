@@ -33,6 +33,7 @@ from tyrocraft.application.errors import (  # noqa: E402
     BadRequest,
     Conflict,
     Forbidden,
+    Invalid,
     NotFound,
     Unavailable,
 )
@@ -395,6 +396,123 @@ def test_a_delete_that_was_interrupted_goes_on(ctx: AppContext, monkeypatch: Any
     store = ctx.access.store()
     assert not folder.exists() and store is not None
     assert [g["name"] for g in store.find("groups")] == ["support"]
+
+
+def _whole_server(ctx: AppContext) -> Dict[str, Any]:
+    """What has to be the same on the copy."""
+    stores = {name: _in(ctx, name).run_store() for name in ctx.groups.names().values()}
+    users = ctx.access.store()
+    assert users is not None
+    return {
+        "users": users.find("users"),
+        "tokens": [t["hash"] for t in users.find("tokens")],
+        "groups": users.find("groups"),
+        "runs": {n: s.find("workflow_runs") for n, s in stores.items()},
+        "workflows": {n: sorted(_in(ctx, n).workflow_files()) for n in stores},
+    }
+
+
+def _copied(ctx: AppContext, tmp_path: Path, target: str, place: str) -> None:
+    """Copy the server there with the command line, and try it."""
+    token = _headers(ctx, "sam")
+    ctx.app = None  # type: ignore[attr-defined]
+    before = _whole_server(ctx)
+    ctx.close()
+    source = ["--settings", str(tmp_path / "p" / "studio.json")]
+    cli.main(["store", "copy", *source, "--with-groups", "--dry-run", target])
+    cli.main(["store", "copy", *source, "--with-groups", target])
+    new = tmp_path / "new" / "studio.json"
+    new.parent.mkdir(exist_ok=True)
+    new.write_text(json.dumps({"assets": "store", "store": place}))
+    app = create_app(settings_path=new, login=True)
+    there: AppContext = app.state.ctx
+    try:
+        assert _whole_server(there) == before
+        http = TestClient(app, headers=token)  # the token goes on working, with its role
+        assert http.get(f"/api/runs/{ctx.run_id}?group=sales").status_code == 200  # type: ignore[attr-defined]
+        assert http.get("/api/runs?group=support").status_code == 404
+        assert there.access.store().count("sessions") == 0  # type: ignore[union-attr]
+    finally:
+        there.close()
+
+
+def test_a_whole_server_moves_to_another_folder(
+    ctx: AppContext, tmp_path: Path, capsys: Any
+) -> None:
+    ctx.access.start_session(ctx.access.person(ctx.access.user("sam")["user_id"]), None, None)
+    (tmp_path / "new").mkdir()
+    _copied(
+        ctx,
+        tmp_path,
+        f"sqlcipher:///{tmp_path / 'new' / 'studio.sqlite'}",
+        "sqlcipher:///studio.sqlite",
+    )
+    said = capsys.readouterr().out
+    assert "Copied 3 users" in said and "of the group sales" in said
+    assert (tmp_path / "new" / "access.sqlite").stat().st_mode & 0o077 == 0
+    with pytest.raises(SystemExit):  # there is something now
+        source = ["--settings", str(tmp_path / "p" / "studio.json")]
+        target = f"sqlcipher:///{tmp_path / 'new' / 'other.sqlite'}"
+        cli.main(["store", "copy", *source, "--with-groups", target])
+
+
+def test_a_copy_of_the_server_that_fails_leaves_nothing(
+    ctx: AppContext, tmp_path: Path, monkeypatch: Any
+) -> None:
+    (tmp_path / "new").mkdir()
+    target = f"sqlcipher:///{tmp_path / 'new' / 'studio.sqlite'}"
+    monkeypatch.setattr(groups, "_copy_users", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        groups.copy_server(ctx, target)
+    assert [p for p in (tmp_path / "new").rglob("*") if p.is_file()] == []
+    sales = ctx.groups.find("sales")
+    for there in ("studio.sqlite", "access.sqlite", f"groups/{sales}/note.txt"):
+        file = tmp_path / "new" / there
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("")
+        for dry_run in (True, False):
+            with pytest.raises(Invalid, match="already"):
+                groups.copy_server(ctx, target, dry_run)
+        found = [p for p in (tmp_path / "new").rglob("*") if p.is_file()]
+        assert found == [file]  # it stays, and nothing was made
+        file.unlink()
+        if "groups" in there:
+            file.parent.rmdir()
+    with pytest.raises(Invalid, match="is encrypted"):
+        groups.copy_server(ctx, str(tmp_path / "new" / "plain.sqlite"))
+    with monkeypatch.context() as broken:
+        broken.setattr(groups, "save_settings", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            groups.copy_server(ctx, target)
+    assert [p.name for p in (tmp_path / "new").rglob("*")] in ([], ["groups"])
+    beside = f"sqlcipher:///{tmp_path / 'p' / 'other.sqlite'}"
+    with pytest.raises(Conflict, match="stay where they are"):
+        groups.copy_server(ctx, beside)
+    for wrong in ("", None, ":memory:"):
+        with pytest.raises(BadRequest):
+            groups.copy_server(ctx, wrong)
+    with pytest.raises(BadRequest):
+        groups.copy_server(_in(ctx, "sales"), target)
+
+
+def test_a_waiting_tool_stops_when_the_role_is_taken(ctx: AppContext, monkeypatch: Any) -> None:
+    sales = _in(ctx, "sales")
+    seen = len(sales.run_store().find("events"))
+    sam = _headers(ctx, "sam")
+    with serving(ctx.app, monkeypatch) as url:  # type: ignore[attr-defined]
+        arguments = {"run_id": ctx.run_id, "after": seen + 1000, "wait_seconds": 20}  # type: ignore[attr-defined]
+        call = {"name": "get_execution_events", "arguments": arguments}
+        taking = threading.Timer(1.5, lambda: access.set_role(sales, "sam", "none"))
+        taking.start()
+        started = time.monotonic()
+        answer = httpx.post(
+            f"{url}/mcp?tools=all&group=sales",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={**HEADERS, **sam},
+            timeout=40,
+        )
+        taking.join()
+    assert "Not found" in answer.text and time.monotonic() - started < 10
 
 
 def test_losing_the_role_ends_everything_at_once(ctx: AppContext, monkeypatch: Any) -> None:
