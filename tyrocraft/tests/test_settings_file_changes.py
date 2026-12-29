@@ -1,5 +1,6 @@
 """Settings files that another process or an editor changes while a process has them in memory."""
 
+import contextlib
 import json
 import threading
 from dataclasses import replace
@@ -9,10 +10,17 @@ from typing import Any, Iterator
 import pytest
 
 from tyrocraft import cli
+from tyrocraft.application import context
 from tyrocraft.application import settings as settings_uc
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict, Invalid
-from tyrocraft.application.project_settings import load_settings, settings_lock, stored_settings
+from tyrocraft.application.project_settings import (
+    StudioSettings,
+    load_settings,
+    settings_lock,
+    store_settings,
+    stored_settings,
+)
 
 
 @pytest.fixture
@@ -391,3 +399,120 @@ def test_a_path_of_nobody_is_named(ctx: AppContext) -> None:
         with pytest.raises(Invalid) as refused:
             settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: "~nosuchuser/x"})
         assert list(refused.value.errors or {}) == [name]
+
+
+OLD, NEW, FLAG = "http://old.example/v1", "http://new.example/v1", "http://flag.example/v1"
+_EDITS: Any = [
+    {"base_url": NEW},
+    {"base_url": "new.example/v1"},
+    {"base_url": None, "model": None},
+    {"api_key_env": "NEW_KEY"},
+    {"base_url": NEW, "api_key_env": "NEW_KEY", "model": "new"},
+    {"base_url": "http://1.2.3.999/v1", "api_key_env": "NEW_KEY"},
+    {"base_url": OLD, "api_key_env": "OPENAI_API_KEY", "model": "old"},
+]
+
+
+@pytest.fixture
+def clients(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The server and the variable of the key of every client that gets a key."""
+    built = []
+
+    def client(settings: Any, send_key: bool = True) -> Any:
+        if send_key:
+            built.append((settings.base_url, settings.api_key_env))
+        return settings.base_url, settings.api_key_env, send_key
+
+    monkeypatch.setattr(context, "_openai_client", client)
+    return built
+
+
+@pytest.mark.parametrize("mode", ["files", "moved", "own"])
+@pytest.mark.parametrize("flag", [None, FLAG])
+@pytest.mark.parametrize("second", range(len(_EDITS)))
+@pytest.mark.parametrize("first", range(len(_EDITS)))
+def test_no_server_gets_the_key_of_another(
+    path: Path, clients: Any, first: int, second: int, flag: Any, mode: str
+) -> None:
+    """Whatever changes in the file: a client has the server and the key of one state of it."""
+    start = {"base_url": OLD, "model": "old", "assets": "files" if mode == "files" else "store"}
+    with contextlib.closing(AppContext.from_settings(settings_path=path)) as other:
+        settings_uc.save_settings(other, {**other.settings.to_dict(), **start})
+    folders = {"workflows_dir": path.parent / "workflows"} if mode == "own" else {}
+    ctx = AppContext.from_settings(settings_path=path, base_url=flag, **folders)
+    known = {(OLD, "OPENAI_API_KEY"), (flag, "OPENAI_API_KEY"), (None, "OPENAI_API_KEY")}
+    try:
+        if mode == "moved":
+            with contextlib.closing(AppContext.from_settings(settings_path=path)) as other:
+                settings_uc.save_settings(other, {**other.settings.to_dict(), "assets": "files"})
+        for edit in (_EDITS[first], _EDITS[second]):
+            if mode == "own" and json.loads(path.read_text())["assets"] == "store":
+                stored = {**json.loads(stored_settings(ctx.run_store())["settings"]), **edit}  # type: ignore[index]
+                store_settings(ctx.run_store(), StudioSettings.from_dict(stored))
+                known.add((stored["base_url"], stored["api_key_env"]))
+            else:
+                _edit(path, **edit)
+                now = load_settings(path)
+                known.add((now.base_url, now.api_key_env))
+            clients.clear()
+            for _ in range(2):  # refused, and asked again
+                with contextlib.suppress(Conflict, Invalid):
+                    settings_uc.import_settings(ctx, {"max_jobs": 3})
+                settings = ctx.settings
+                assert (settings.base_url, settings.api_key_env) in known
+                if settings.base_url:
+                    assert ctx.llm_client[:2] == (settings.base_url, settings.api_key_env)  # type: ignore[index]
+            assert not [pair for pair in clients if pair[0] == NEW]  # nobody confirmed it
+            assert set(clients) <= known
+    finally:
+        ctx.close()
+
+
+def test_a_corrected_address_is_taken_with_its_key(ctx: AppContext, path: Path) -> None:
+    _edit(path, base_url="new.example/v1", api_key_env="NEW_KEY", model="new")
+    with pytest.raises(Conflict):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    _edit(path, base_url=NEW)
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    kept = load_settings(path)
+    assert (kept.base_url, kept.api_key_env, kept.model) == (NEW, "NEW_KEY", "new")
+
+
+def test_a_save_that_fails_confirms_no_server(
+    ctx: AppContext, path: Path, clients: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full_disk(*_: Any) -> None:
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patch, pytest.raises(OSError):
+        patch.setattr(settings_uc, "keep_settings", full_disk)
+        settings_uc.import_settings(ctx, {"base_url": NEW})
+    clients.clear()
+    _edit(path, base_url=NEW)
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert not clients and ctx.settings.base_url == NEW
+    settings_uc.import_settings(ctx, {"base_url": NEW})  # named by who runs this process
+    assert clients == [(NEW, "OPENAI_API_KEY")]
+
+
+def test_what_another_process_confirms_and_its_key_count(in_store: Path, clients: Any) -> None:
+    ctx, other = (AppContext.from_settings(settings_path=in_store) for _ in range(2))
+    try:
+        settings_uc.import_settings(other, {"api_key_env": "NEW_KEY"})
+        ctx.refresh_settings(at_once=True)
+        assert ctx.llm_client == ("http://kept.example/v1", "NEW_KEY", True)
+        for confirmed in (False, True):
+            store_settings(other.run_store(), replace(other.settings, base_url=NEW), confirmed)
+            ctx.refresh_settings(at_once=True)
+            assert ctx.llm_client == (NEW, "NEW_KEY", confirmed)
+    finally:
+        ctx.close()
+        other.close()
+
+
+@pytest.mark.parametrize("name", ["workflows", "mcp", "model_registry", "base_url"])
+@pytest.mark.parametrize("value", ["~\0u", "~\ud800/x", "http://1.2.3.999/v1"])
+def test_what_no_client_or_path_takes_is_named(ctx: AppContext, name: str, value: str) -> None:
+    with pytest.raises(Invalid) as refused:
+        settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: value})
+    assert list(refused.value.errors or {}) == [name]

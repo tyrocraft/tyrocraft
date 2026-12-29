@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+import httpx
+
 from .. import __version__
 from ..core.analytics import DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
@@ -526,7 +528,7 @@ class StudioSettings:
         """These settings with the content of the MCP configuration instead of its path."""
         try:
             path = self.resolve(root, self.mcp)
-        except RuntimeError as e:
+        except (RuntimeError, ValueError) as e:
             raise SettingsError({"mcp": _NO_PATH}) from e
         inline = (self.mcp or "").lstrip().startswith("{")
         if path is None or inline or not _holds(Path.is_file, path):
@@ -609,7 +611,7 @@ class StudioSettings:
         for name, value, exists, kind in checks:
             try:
                 path = self.resolve(root, value)
-            except RuntimeError:
+            except (RuntimeError, ValueError):
                 errors[name] = _NO_PATH
                 continue
             if path is not None and not _holds(exists, path):
@@ -621,7 +623,7 @@ class StudioSettings:
                     for v in getattr(self, name)
                     if not _holds(Path.is_dir, p := root / Path(v).expanduser())
                 ]
-            except RuntimeError:
+            except (RuntimeError, ValueError):
                 errors[name] = _NO_PATH
                 continue
             if missing:
@@ -654,7 +656,8 @@ class StudioSettings:
             try:
                 url = urlsplit(self.base_url)
                 valid = url.scheme in ("http", "https") and url.hostname and url.port != 0
-            except ValueError:  # e.g. brackets that aren't closed, a port that is no number
+                httpx.URL(self.base_url)  # the client is stricter
+            except (ValueError, httpx.InvalidURL):  # e.g. open brackets, a port that is no number
                 valid = False
             if not valid:
                 errors["base_url"] = "must be an address that starts with http:// or https://"
@@ -671,8 +674,7 @@ def _holds(check: Callable[[Path], bool], path: Path) -> bool:
 
 def usable_changes(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[str, Any]:
     """Those of ``values`` that can be put into ``mine`` without a new problem, also with another
-    setting: a model needs its base URL. Without a new base URL, its API key and model aren't
-    taken either: the old server would get the new key."""
+    setting: a model needs its base URL."""
     known = set(mine.problems(root))
 
     def new_problems(some: Dict[str, Any]) -> Set[str]:
@@ -687,9 +689,19 @@ def usable_changes(mine: StudioSettings, values: Dict[str, Any], root: Path) -> 
             (n for n in rest if n not in usable and not new_problems({**usable, n: rest[n]})), None
         ):
             usable[more] = rest[more]
-    if "base_url" in values and "base_url" not in usable:
-        return {n: v for n, v in usable.items() if n not in ("api_key_env", "model")}
     return usable
+
+
+def with_server(
+    settings: StudioSettings, mine: StudioSettings, kept: StudioSettings, flags: Mapping[str, Any]
+) -> StudioSettings:
+    """``settings``, made of those in effect (``mine``) and those that are ``kept``, with a server
+    and an API key that belong together: both as they are kept, or both as in effect. Else a server
+    would get the key of another one. Where a flag gives the server, the kept model still counts."""
+    if (settings.base_url, settings.api_key_env) == (kept.base_url, kept.api_key_env):
+        return settings
+    model = settings.model if "base_url" in flags else mine.model
+    return replace(settings, base_url=mine.base_url, api_key_env=mine.api_key_env, model=model)
 
 
 def load_settings(path: Path) -> StudioSettings:

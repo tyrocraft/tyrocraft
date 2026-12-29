@@ -62,6 +62,7 @@ from .project_settings import (
     store_settings,
     stored_settings,
     usable_changes,
+    with_server,
     with_stored,
 )
 from .roles import DEFAULT_GROUP
@@ -203,7 +204,7 @@ class AppContext:
         #: What the settings file had when this process last read or wrote it, without the flags
         self.settings_seen_in_file = settings
         #: The servers the API key may go to: what was set on this machine
-        self._key_servers: Set[Tuple[str, str]] = set()
+        self.key_servers: Set[Tuple[str, str]] = set()
         #: The base URL, key variable and whether the key is sent, of ``llm_client``
         self._endpoint: Tuple[Optional[str], str, bool] = (None, StudioSettings().api_key_env, True)
         # The store runs write to: one instance, opened on first use, whose
@@ -341,7 +342,7 @@ class AppContext:
         settings = self.settings
         return (
             bool(settings.base_url and os.environ.get(settings.api_key_env))
-            and _server(settings.base_url) not in self._key_servers
+            and _server(settings.base_url) not in self.key_servers
         )
 
     def apply(
@@ -351,8 +352,8 @@ class AppContext:
         endpoint changed, unless ``keep_client``. Not ``trusted``: a new server of the
         base URL doesn't get the API key until a restart, or a trusted call."""
         if trusted:
-            self._key_servers.add(_server(settings.base_url))
-        send_key = _server(settings.base_url) in self._key_servers
+            self.key_servers.add(_server(settings.base_url))
+        send_key = _server(settings.base_url) in self.key_servers
 
         def path(value: Optional[str]) -> Optional[Path]:
             return settings.resolve(self.root, value)
@@ -398,11 +399,11 @@ class AppContext:
         with self.settings_guard:
             try:
                 if not found.get("in_file"):
-                    settings = with_stored(self.settings, found)
+                    kept = with_stored(self.settings, found)
+                    flags = {k: v for k, v in self.flags.items() if k != "assets"}
+                    settings = with_server(kept.merged(flags), self.settings, kept, flags)
                 elif self.settings_path is not None:
-                    settings = self._moved_to_file(load_settings(self.settings_path))
-                    # Without what can't be used: a save names it then
-                    self.settings_seen_in_file = settings
+                    kept, settings = self._moved_to_file(load_settings(self.settings_path))
                 else:
                     return
             except SettingsError as e:
@@ -415,31 +416,47 @@ class AppContext:
                         ", ".join(e.errors),
                     )
                 return
-            settings = settings.merged({k: v for k, v in self.flags.items() if k != "assets"})
-            first, self._settings_seen = self._settings_seen is None, found
-            if settings != self.settings:
-                keep = self.llm_client is not None and settings.base_url == self.settings.base_url
-                self.apply(settings, keep_client=keep, trusted=found["send_key"])
-                if not first:
+            # Whether somebody confirmed the server elsewhere
+            confirmed = found["send_key"] and settings.base_url == kept.base_url
+            newly = confirmed and _server(settings.base_url) not in self.key_servers
+            if settings != self.settings or newly:
+                mine = self.settings
+                same = settings.base_url == mine.base_url and (
+                    settings.api_key_env == mine.api_key_env or not mine.base_url
+                )
+                keep = self.llm_client is not None and same and not newly
+                self.apply(settings, keep_client=keep, trusted=confirmed)
+                if self._settings_seen is not None:
                     logger.info("Settings changed by another process")
+            # Last: what fails is looked at again
+            self._settings_seen = found
+            if found.get("in_file"):
+                self.settings_seen_in_file = kept
 
-    def _moved_to_file(self, file: StudioSettings) -> StudioSettings:
-        """The settings of the ``file`` that another process moved them to, with those in effect
-        where they can't be used. Raises ``SettingsError`` if the move itself can't be followed."""
-        now = file.to_dict()
-        values = {n: v for n, v in now.items() if v != getattr(self.settings, n)}
-        usable = usable_changes(self.settings, values, self.root)
-        bad = {name: "can't be used" for name in values if name not in usable}
+    def _moved_to_file(self, file: StudioSettings) -> Tuple[StudioSettings, StudioSettings]:
+        """What the ``file`` has that another process moved the settings to, and the settings to
+        put into effect. Where these differ from the file without a flag, as it can't be used, the
+        first ones do too: a save names it then. Raises ``SettingsError`` if the move itself can't
+        be followed."""
+        mine, flags = self.settings, {k: v for k, v in self.flags.items() if k != "assets"}
+        values = {
+            name: value
+            for name, value in file.to_dict().items()
+            if name not in flags and value != getattr(mine, name)
+        }
+        usable = usable_changes(mine, values, self.root)
+        settings = with_server(replace(mine, **usable), mine, file, flags)
+        bad = [name for name in values if getattr(settings, name) != values[name]]
         if "assets" in bad:
-            raise SettingsError(bad)
+            raise SettingsError(dict.fromkeys(bad, "can't be used"))
         if bad:
             logger.warning("Changed settings that can't be used: %s", ", ".join(bad))
-        return replace(self.settings, **usable)
+        return replace(file, **{name: getattr(mine, name) for name in bad}), settings
 
     def key_confirmed(self) -> bool:
         """Whether the API key may go to the server of the base URL, also if there is no key in
         this process: another one that shares the settings may have it."""
-        return _server(self.settings.base_url) in self._key_servers
+        return _server(self.settings.base_url) in self.key_servers
 
     def mcp_config(self, run_token: Optional[str] = None) -> Dict[str, MCPServerConfig]:
         """The MCP servers runs may use: those of the bundled ``mcp.json`` (the framework's own,
