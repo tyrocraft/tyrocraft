@@ -1,11 +1,13 @@
 """What every router shares: the context dependency, the JSON body, the error mapping."""
 
 import json
+from dataclasses import replace
 from typing import Annotated, Any, Dict, List, Optional, Type, TypeVar, cast
 
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from ...application.context import AppContext
@@ -19,7 +21,7 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
-from ...application.roles import WITHOUT_LOGIN, Caller
+from ...application.roles import WITHOUT_LOGIN, Caller, act_as
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
@@ -120,14 +122,27 @@ def sender(request: Request) -> Optional[Caller]:
 Ctx = Annotated[AppContext, Depends(context)]
 
 
+async def _sender_again(request: Request) -> None:
+    person: Optional[Caller] = request.scope.get(CALLER)
+    if person is None or person.again is None:
+        return
+    person = replace(await run_in_threadpool(person.again), again=person.again)
+    if (name := request.scope["route"].name) not in WITHOUT_LOGIN:
+        person.check(name, context(request).group)
+    request.scope[CALLER] = person
+    act_as(person)
+
+
 async def raw_body(request: Request) -> bytes:
     """The JSON request body as sent; handlers read it themselves, so they can
     check other things first (a save target, an editable settings file).
 
     JSON only: a cross-site page can't send it without a CORS preflight, which
-    the studio doesn't answer. At most ``MAX_BODY_BYTES``.
+    the studio doesn't answer. At most ``MAX_BODY_BYTES``. The sender decides when it arrives, so
+    they are looked up again then: what follows acts for them as they are now.
 
     Raises:
+        ApplicationError: Their login has ended, or they may not use the route any more
         BodyError: Not ``application/json`` (415) or too large (413)
         BadRequest: Not valid JSON
     """
@@ -139,6 +154,7 @@ async def raw_body(request: Request) -> bytes:
         body.extend(chunk)
         if len(body) > MAX_BODY_BYTES:
             raise BodyError(f"Larger than {MAX_BODY_BYTES} bytes", 413)
+    await _sender_again(request)
     try:
         json.loads(bytes(body))
     except ValueError as e:

@@ -46,7 +46,7 @@ from .errors import (
     Unauthorized,
     Unavailable,
 )
-from .project_settings import SettingsError, load_settings
+from .project_settings import SettingsError, latest_limits
 from .roles import (
     ADMIN,
     GROUP_ROLES,
@@ -891,13 +891,11 @@ def _max_days(ctx: "AppContext") -> Optional[int]:
     as it is kept now. Raises ``Unavailable`` if it can't be read."""
     project = ctx.groups.default
     try:
-        if project.settings.assets != "store" and project.settings_path is not None:
-            if project.settings_path.is_file():  # another process may have written it
-                return load_settings(project.settings_path).max_token_days
         project.refresh_settings(at_once=True)
+        return latest_limits(project.settings, project.settings_path).max_token_days
     except SettingsError as e:
-        raise Unavailable(f"The server's settings can't be read: {e}") from e
-    return project.settings.max_token_days
+        logger.warning("The limit for tokens can't be read: %s", e)  # with a path, not for all
+        raise Unavailable("The server's settings can't be read: see its log") from e
 
 
 def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:
@@ -989,8 +987,7 @@ def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenLi
     found = store.find("tokens", query) if store else []
     try:
         most = _max_days(ctx)
-    except Unavailable as e:  # they must be able to revoke one all the same
-        logger.warning("%s", e)
+    except Unavailable:  # they must be able to revoke one all the same
         most = None
     return models.TokenList(
         tokens=[_token(t, ctx.groups.names()) for t in found],
@@ -1074,7 +1071,9 @@ def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:
         raise NotFound(f"There is no token {token_id!r}")
     if not person.super_admin and found["user_id"] != person.user_id:
         raise NotFound(f"There is no token {token_id!r}")
-    with _changing(ctx, store, "revoke_token"):
+    with _changing(ctx, store, "revoke_token") as person:
+        if not person.super_admin and found["user_id"] != person.user_id:
+            raise NotFound(f"There is no token {token_id!r}")
         more = _end_tokens(store, found["user_id"], [token_id]) - 1
         also = f", and {more} made with it" if more > 0 else ""
         ctx.access.note(store, f"revoked the token {token_id} of {found['user']}{also}")

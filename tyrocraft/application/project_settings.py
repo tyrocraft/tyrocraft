@@ -653,6 +653,21 @@ def load_settings(path: Path) -> StudioSettings:
     return StudioSettings.from_dict(document)
 
 
+def latest_limits(settings: StudioSettings, path: Optional[Path]) -> StudioSettings:
+    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as another process may have written them to
+    the file at ``path``. Those in the store are up to date (``AppContext.refresh_settings``).
+
+    Raises:
+        SettingsError: The file can't be read
+    """
+    if settings.assets == "store" or path is None or not path.is_file():
+        return settings
+    kept = load_settings(path)
+    if kept.assets == "store":  # they are in there now, which this process learns with a restart
+        return settings
+    return replace(settings, **{name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS})
+
+
 def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:
     """The settings kept in a project's store, with ``send_key``: whether the API key may go to
     the server of ``base_url``. None if there are none, or none any more (:func:`leave_store`)."""

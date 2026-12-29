@@ -196,6 +196,11 @@ def caller() -> Caller:
     return Caller(name, super_admin=True, confirmed=True)
 
 
+def act_as(person: Caller) -> None:
+    """``person`` calls from here on, until the block of :func:`acting_as` around it ends."""
+    _caller.set(person)
+
+
 @contextmanager
 def acting_as(person: Caller) -> Iterator[None]:
     """A block whose use cases ``person`` calls (also in threads that take over the context)."""

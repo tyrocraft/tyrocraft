@@ -2,6 +2,7 @@
 made with, and no longer than the server allows."""
 
 import json
+import re
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ import pytest
 
 pytest.importorskip("starlette")
 
+from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
@@ -21,8 +23,10 @@ from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
     ApplicationError,
     BadRequest,
+    Conflict,
     Forbidden,
     Invalid,
+    NotFound,
     Unauthorized,
     Unavailable,
 )
@@ -259,6 +263,7 @@ HELD: List[Any] = [
     ("POST", "/api/login-links", {"name": "sue"}),
     ("PUT", "/api/users/sue/role", {"role": "admin"}),
     ("PUT", "/api/users/off/disabled", {"disabled": False}),
+    ("PUT", "/api/users/sue/disabled", {"disabled": True}),
 ]
 
 
@@ -316,6 +321,81 @@ def test_a_request_that_was_held_back_changes_nothing(
     changed = {u.name for u in access.list_users(ctx).users if u not in before}
     assert changed <= {"boss"}
     assert "x" not in [t.name for t in access.list_tokens(ctx).tokens]
+
+
+def _slowly(monkeypatch: pytest.MonkeyPatch, meanwhile: Callable[[], Any]) -> None:
+    """As :func:`_held`, but before the server has read any of the body."""
+    stream = Request.stream
+
+    async def later(request: Request) -> Any:
+        Context().run(meanwhile)
+        async for chunk in stream(request):
+            yield chunk
+
+    monkeypatch.setattr(Request, "stream", later)
+
+
+def _routes_with_a_body(ctx: AppContext) -> List[Any]:
+    paths = ctx.app.openapi()["paths"]  # type: ignore[attr-defined]
+    return [
+        (method.upper(), path)
+        for path, methods in paths.items()
+        for method, route in methods.items()
+        if "requestBody" in route and path != "/api/session"  # that one is the login
+    ]
+
+
+def test_no_route_acts_for_a_login_that_ended_before_the_body_came(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routes = _routes_with_a_body(ctx)
+    assert len(routes) > 25 and ("PUT", "/api/settings") in routes
+    answers = {}
+    for method, path in routes:
+        token = access.create_token(ctx, "t", "boss")
+        with monkeypatch.context() as patch:
+            _slowly(patch, lambda token=token: access.revoke_token(ctx, token.token_id))
+            http = _bearer(ctx, token.token)
+            path = path.replace("{verb}", "apply")  # it looks at that one first
+            answer = http.request(method, re.sub(r"{\w+}", "x", path), json={})
+        answers[method, path] = answer.status_code
+    assert {route: code for route, code in answers.items() if code != 401} == {}
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [("/api/settings/import", {"max_token_days": None}), ("/api/groups", {"name": "g"})],
+)
+def test_settings_and_groups_stay_as_they_are_too(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, path: str, body: Any
+) -> None:
+    _limit(ctx, 30)
+    access.add_user(ctx, "sue", "super_admin")
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _slowly(monkeypatch, lambda: access.set_role(ctx, "boss", "admin"))
+    assert http.post(path, json=body).status_code == 403
+    assert ctx.settings.max_token_days == 30 and "g" not in ctx.groups.names().values()
+
+
+def test_an_admin_who_is_none_any_more_gives_no_role(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    access.add_user(ctx, "ada", "admin")
+    http = _bearer(ctx, access.create_token(ctx, "t", "ada").token)
+    _held(monkeypatch, lambda: access.set_role(ctx, "ada", "viewer"))
+    assert http.put("/api/users/alex/role", json={"role": "viewer"}).status_code == 403
+    alex = next(u for u in access.list_users(ctx).users if u.name == "alex")
+    assert alex.groups == {"default": "runner"}
+
+
+def test_who_is_no_super_admin_any_more_revokes_only_their_own(ctx: AppContext) -> None:
+    access.add_user(ctx, "sue", "super_admin")
+    other = access.create_token(ctx, "t", "alex")
+    boss = ctx.access.authenticate(access.create_token(ctx, "t", "boss").token)
+    now = replace(boss, super_admin=False)
+    with acting_as(replace(boss, again=lambda: now)), pytest.raises(NotFound):
+        access.revoke_token(ctx, other.token_id)
+    assert _works(ctx, other.token)
 
 
 @pytest.mark.parametrize("by", ["link", "token"])
@@ -417,9 +497,36 @@ def test_a_project_with_files_reads_it_again(tmp_path: Path) -> None:
         with pytest.raises(BadRequest, match="max_token_days"):
             access.create_token(ctx, "x", "alex", expires="never")
         path.write_text("{")  # nobody knows the limit: no new ones, but the list to revoke from
-        with pytest.raises(Unavailable):
+        with pytest.raises(Unavailable) as refused:
             access.create_token(ctx, "x", "alex")
+        assert str(tmp_path) not in str(refused.value)  # everybody may see that
         assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    finally:
+        ctx.close()
+
+
+def test_no_save_lifts_a_limit_that_another_process_set(tmp_path: Path) -> None:
+    cli.main(["init", str(tmp_path / "f")])
+    path = tmp_path / "f" / "studio.json"
+    ctx = AppContext.from_settings(settings_path=path)
+    try:
+        for days, save in ((7, settings_uc.import_settings), (8, settings_uc.save_settings)):
+            old = settings_uc.get_settings(ctx)
+            path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": days}))
+            with pytest.raises(Conflict):  # what the page shows, with the old limit
+                settings_uc.save_settings(
+                    ctx, old.settings.to_dict(), replaces=old.settings.version()
+                )
+            assert settings_uc.get_settings(ctx).settings.max_token_days == days
+            document = {} if save is settings_uc.import_settings else old.settings.to_dict()
+            document.pop("max_token_days", None)
+            save(ctx, {**document, "max_jobs": days})
+            assert json.loads(path.read_text())["max_token_days"] == days
+        # Another process moved them to the store: this one keeps to what it knows
+        path.write_text(json.dumps({"store": ctx.settings.store, "assets": "store"}))
+        access.add_user(ctx, "alex", "runner", 5)
+        with pytest.raises(BadRequest, match="max_token_days"):
+            access.create_token(ctx, "x", "alex", expires="never")
     finally:
         ctx.close()
 
