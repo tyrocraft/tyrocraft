@@ -250,7 +250,9 @@ def _serve(project: Project, monkeypatch: Any) -> None:
 
     app = create_app(**project.options, schedule_interval_seconds=None)
     real = client_module.HttpClient
-    monkeypatch.setattr(client_module, "HttpClient", lambda url: real(http=TestClient(app)))
+    monkeypatch.setattr(
+        client_module, "HttpClient", lambda url, group=None: real(http=TestClient(app))
+    )
 
 
 @pytest.mark.parametrize("remote", [False, True], ids=["store", "server"])
