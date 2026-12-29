@@ -412,14 +412,12 @@ def test_a_resumed_run_does_not_repeat_its_finished_nodes(
 def test_the_studio_runs_a_worker_unless_told_not_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: List[str], runs_worker: bool
 ) -> None:
-    import uvicorn
-
-    from tyrocraft.cli import main
+    from tyrocraft import cli
 
     served: List[Any] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(app))
+    monkeypatch.setattr(cli, "_serve", lambda app, *_, **kwargs: served.append(app))
     SQLiteEngine(str(tmp_path / "status.db")).close()
-    main(["studio", "--store", str(tmp_path / "status.db"), *flags])
+    cli.main(["studio", "--store", str(tmp_path / "status.db"), *flags])
     assert served[0].state.ctx.run_worker is runs_worker
 
 
