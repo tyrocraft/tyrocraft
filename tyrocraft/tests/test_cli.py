@@ -368,3 +368,96 @@ def test_analytics_help_describes_each_option(capsys: Any) -> None:
     out = capsys.readouterr().out
     for name in ("workflow_id", "node", "last"):
         assert commands.PARAM_HELP[name] in " ".join(out.split())
+
+
+@pytest.fixture
+def folder(tmp_path: Path, monkeypatch: Any) -> Path:
+    """A working directory with a workflow in ``wf``, and no project there or at home."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    path = tmp_path / "folder"
+    (path / "wf").mkdir(parents=True)
+    (path / "wf" / "flow.json").write_text(json.dumps(MODEL_FREE), encoding="utf-8")
+    monkeypatch.chdir(path)
+    return path
+
+
+def _main(capsys: Any, *args: str) -> Tuple[int, str, str]:
+    try:
+        cli.main(list(args))
+        code = 0
+    except SystemExit as e:
+        code = int(e.code or 0)
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+#: Every command that writes; a new one that only reads must be refused a missing store
+WRITES = {
+    *("run", "build", "bpmn build", "show-again", "workflows save", "settings set"),
+    *("runs start", "runs resume", "runs cancel", "improvement review"),
+    *("escalations claim", "escalations release", "escalations resolve"),
+    *("schedules create", "schedules update", "schedules delete"),
+    *(f"recommendations {a}" for a in ("propose", "acknowledge", "mark-applied")),
+    *("recommendations dismiss", "recommendations apply"),
+    *(f"lessons {a}" for a in ("propose", "approve", "reject", "propose-change", "accept")),
+    *(f"lessons {a}" for a in ("decline", "change", "pin", "unpin", "delete", "delete-old")),
+}
+
+
+def test_every_command_is_known_to_read_or_to_write() -> None:
+    assert {c.name for c in commands.COMMANDS if not c.reads} == WRITES
+
+
+@pytest.mark.parametrize("store", ["typo", "typo.db", "typo.json", "sqlite:///typo.sqlite"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["runs", "list"],
+        ["runs", "get", "r"],
+        ["analytics"],
+        ["escalations", "list"],
+        ["extra-checks"],
+        ["workflows", "list"],
+        ["assets", "export", "out"],
+        ["store", "copy", "new.sqlite"],
+        ["store", "copy", "new.sqlite", "--dry-run"],
+    ],
+    ids=" ".join,
+)
+def test_reading_refuses_a_missing_store(
+    folder: Path, capsys: Any, command: List[str], store: str
+) -> None:
+    code, out, err = _main(capsys, *command, "--store", store)
+    assert (code, out) == (2, "")
+    assert f"status store: no file at {store.replace('sqlite:///', '')}" in err
+    assert [p.name for p in folder.iterdir()] == ["wf"]
+
+
+@pytest.mark.parametrize("where", [["typo.db"], ["--store", "typo.db"], []], ids=str)
+def test_a_dry_run_of_an_import_creates_nothing(
+    folder: Path, capsys: Any, where: List[str]
+) -> None:
+    args = ("assets", "import", *where, "--workflows", "wf")
+    code, out, err = _main(capsys, *args, "--dry-run")
+    assert (code, out, err) == (0, "Would import 1 workflows\n", "")
+    assert [p.name for p in folder.iterdir()] == ["wf"]
+    assert not (folder.parent / "home").exists()
+    if where:
+        assert _main(capsys, *args)[:2] == (0, "Imported 1 workflows\n")
+        assert (folder / "typo.db").is_file()
+
+
+def test_writing_creates_a_new_store(folder: Path, capsys: Any) -> None:
+    run = ("run", "wf/flow.json", "--input", "{}", "--dry-run", "--store", "new.db")
+    _main(capsys, *run)
+    assert (folder / "new.db").is_file()
+    code, out, _ = _main(capsys, "runs", "list", "--store", "new.db", "--json")
+    assert code == 0 and len(json.loads(out)["runs"]) == 1
+
+
+def test_reading_works_in_a_new_project(folder: Path, capsys: Any) -> None:
+    assert _main(capsys, "init")[0] == 0
+    assert not list(folder.glob("*.sqlite"))
+    for command in (["runs", "list"], ["escalations", "list"], ["analytics"]):
+        code, _, err = _main(capsys, *command)
+        assert code == 0, err

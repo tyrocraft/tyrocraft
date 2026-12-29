@@ -332,7 +332,8 @@ def _add_studio_options(parser: argparse._ActionsContainer) -> None:
     parser.add_argument(
         "--store",
         help="Status store a WorkflowStatusLogger writes to: a SQLite file (or sqlite:///path), or "
-        "TinyDB if a new one ends in .json; created if missing; default: the settings' store",
+        "TinyDB if a new one ends in .json; created if missing, unless the command only reads; "
+        "default: the settings' store",
     )
     parser.add_argument(
         "--workflows",
@@ -526,15 +527,21 @@ def _from_studio_options(
     args: argparse.Namespace,
     factory: Callable[..., Any],
     reads: bool = False,
+    missing_store: bool = False,
 ) -> Any:
     """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options.
 
     Without a project, one in the home folder is used, and created unless the command only
-    ``reads``: then it works on an empty one that isn't kept."""
+    ``reads``: then it works on an empty one that isn't kept. Such a command refuses a
+    ``--store`` that doesn't exist, unless ``missing_store``: then it mustn't open it."""
     from .core.nosql_engine import store_file, store_problem
 
-    if args.store is not None and (problem := store_problem(args.store, creatable=True)):
-        parser.error(f"status store: {problem}")
+    if args.store is not None:
+        problem = store_problem(args.store, creatable=True)
+        if not problem and reads and not missing_store:
+            problem = store_problem(args.store)
+        if problem:
+            parser.error(f"status store: {problem}")
     if args.workflows is not None and not args.workflows.is_dir():
         parser.error(f"no workflows directory at {args.workflows}")
     for option, directories in (("--schemas", args.schemas), ("--prompts", args.prompts)):
@@ -702,7 +709,11 @@ def _store_client(
     _add_studio_options(defaults)
     options = defaults.parse_args([])
     options.store, options.settings = args.store, args.settings
-    return LocalClient(_from_studio_options(parser, options, AppContext.from_settings))
+    importing = args.action == "import"
+    reads = not importing or args.dry_run  # what is copied from isn't written to
+    return LocalClient(
+        _from_studio_options(parser, options, AppContext.from_settings, reads, importing)
+    )
 
 
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
