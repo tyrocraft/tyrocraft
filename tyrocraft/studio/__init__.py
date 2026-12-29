@@ -165,6 +165,7 @@ show up; the UI polls to refresh them.
 import logging
 from contextlib import asynccontextmanager
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional, Sequence, Union
 
@@ -315,6 +316,9 @@ def create_app(
             return scheduler
 
         ctx.run_worker, app.state.stopping = run_worker, False  # the app may have stopped before
+        # The MCP SDK, before a worker starts: its modules import each other in a circle, which
+        # fails if a run imports it while mcp.running() imports one of its submodules
+        await run_in_threadpool(import_module, "mcp")
         # Opening the store and stopping threads block: keep them off the event loop
         scheduler = app.state.scheduler = await run_in_threadpool(start, ctx)
         await run_in_threadpool(ctx.groups.start, lambda project: start(project).stop)

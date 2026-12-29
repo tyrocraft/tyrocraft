@@ -2,6 +2,8 @@
 
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -101,6 +103,45 @@ def test_a_run_calls_the_studio_it_runs_in(tmp_path: Path, monkeypatch: Any) -> 
         (OWN_MCP_SERVER, "get_lessons", "succeeded")
     ]
     assert "Be brief." in llm.tool_results(1)[0]
+
+
+#: A Studio whose worker imports the MCP SDK at once, as with a queued run that calls a tool, and
+#: that goes on while the worker is in the middle of it
+STARTS_BESIDE_A_WORKER = """
+import sys, threading, time
+from fastapi.testclient import TestClient
+from tyrocraft.application.context import AppContext
+from tyrocraft.core import mcp_tools
+from tyrocraft.studio import create_app
+
+assert "mcp" not in sys.modules, "imported too early for this test"
+failed, threads = [], []
+
+def use_a_tool():
+    try:
+        mcp_tools._mcp().Client
+    except BaseException as e:
+        failed.append(repr(e))
+
+def worker(ctx):
+    threads.append(threading.Thread(target=use_a_tool))
+    threads[-1].start()
+    while "mcp" not in sys.modules and threads[-1].is_alive():
+        time.sleep(0.0005)
+
+AppContext.worker = worker
+with TestClient(create_app(sys.argv[1], schedule_interval_seconds=None)):
+    for thread in threads:
+        thread.join()
+assert threads and not failed, failed
+"""
+
+
+def test_the_studio_starts_while_its_worker_imports_the_sdk(tmp_path: Path) -> None:
+    """In a process of its own: here, the SDK is imported already."""
+    command = [sys.executable, "-c", STARTS_BESIDE_A_WORKER, str(tmp_path / "s.sqlite")]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
 
 
 def test_websites_are_refused_and_the_setting_switches_it_off(
