@@ -105,6 +105,20 @@ class TestEngine:
         [asked] = people.asked
         assert asked.checked_field == "request.receipt" and not asked.control
 
+    def test_the_random_draw_is_the_same_for_a_retry(
+        self, people: People, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seeds: List[str] = []
+        monkeypatch.setattr(
+            "tyrocraft.core.nodes.human.in_control_group",
+            lambda seed, share: bool(seeds.append(seed)),  # type: ignore[func-returns-value]
+        )
+        people.run(_rejecting())
+        [run] = people.status.query(workflow_id="expenses")
+        shown = people.status.get_run(run.run_id)
+        assert shown is not None
+        assert seeds == [node.node_run_id for node in shown.nodes if node.node_type == "human"]
+
     def test_the_share_of_checks(self, people: People) -> None:
         for _ in range(60):
             people.run(_rejecting({**ENTRY, "check_share": 0.5}))

@@ -369,7 +369,7 @@ def test_cli_tells_runs_where_its_mcp_server_is(
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--store", "missing.txt"], "no status store at missing.txt"),
+        (["--store", "."], "status store: not a file: ."),
         (["--store", "missing_dir/s.json"], "status store: no directory at missing_dir"),
         (["--workflows", "missing_dir"], "no workflows directory at missing_dir"),
     ],

@@ -10,8 +10,8 @@ for different NoSQL databases (TinyDB, MongoDB, etc.) without changing
 the client code.
 
 Example:
-    >>> from tyrocraft.core.nosql_engine import TinyDBEngine
-    >>> engine = TinyDBEngine(db_path="./data/agent.db")
+    >>> from tyrocraft.core.nosql_engine import open_store
+    >>> engine = open_store("./data/agent.sqlite")
     >>>
     >>> # Store a model in the registry
     >>> model_id = engine.insert("model_registry", {
@@ -35,7 +35,9 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -332,12 +334,15 @@ class NoSQLEngine(ABC):
         pass
 
 
+_new_tinydb_lock = threading.Lock()
+
+
 class TinyDBEngine(NoSQLEngine):
     """
     TinyDB implementation of the NoSQL engine.
 
     This engine uses TinyDB for lightweight, file-based JSON storage.
-    It's suitable for development, testing, and small-scale deployments.
+    Only one process may use a file: a second one that writes can destroy it.
 
     Features:
         - File-based storage (no server required)
@@ -350,7 +355,7 @@ class TinyDBEngine(NoSQLEngine):
         auto_create_dir: Automatically create parent directories if needed
 
     Example:
-        >>> engine = TinyDBEngine(db_path="./data/agent.db")
+        >>> engine = TinyDBEngine(db_path="./data/agent.json")
         >>> doc_id = engine.insert("workflows", {"name": "data-pipeline"})
         >>> workflows = engine.find("workflows", {"name": "data-pipeline"})
     """
@@ -378,7 +383,12 @@ class TinyDBEngine(NoSQLEngine):
         if db_path == ":memory:":
             self._db = TinyDB(storage=MemoryStorage)
         else:
-            self._db = TinyDB(db_path)
+            with _new_tinydb_lock:  # or another instance could write before the size is known
+                self._db = TinyDB(db_path)
+                path = Path(db_path)
+                if path.suffix.lower() != ".json" and not path.stat().st_size:
+                    # Or is_sqlite_store() takes it for a new SQLite store before its first write
+                    self._db.storage.write({})
 
     def _get_table(self, collection: str) -> Any:
         """Get or create a table for a collection."""
@@ -1041,7 +1051,6 @@ def _setter(update: Dict[str, Any]) -> Tuple[str, List[Any]]:
 
 
 SQLITE_SCHEME = "sqlite:///"
-SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
 # The SQLite engines open in this process. Closing any descriptor of a file drops
@@ -1236,36 +1245,47 @@ def is_sqlite_store(location: Union[str, Path]) -> bool:
 
     ``sqlite:///path`` always does. Otherwise an existing, non-empty file is
     SQLite if it starts with SQLite's header; a new or empty file is SQLite
-    if its name ends in .sqlite or .sqlite3. Everything else is TinyDB.
+    unless its name ends in .json. Everything else is TinyDB.
     """
     if str(location).startswith(SQLITE_SCHEME):
         return True
+    if str(location) == ":memory:":
+        return False
     path = Path(location)
-    if str(location) != ":memory:" and path.is_file():
+    if path.is_file():
         with _open_sqlite_lock:
             if any(_is_same_file(path, engine._db_path) for engine in _open_sqlite):
                 return True
             if path.stat().st_size:
                 with path.open("rb") as file:
                     return file.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
-    return path.suffix.lower() in SQLITE_SUFFIXES
+    return path.suffix.lower() != ".json"
 
 
 def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     """Why the store at ``location`` can't be opened, or None.
 
-    With ``creatable``, a missing SQLite store (``sqlite:///path``, *.sqlite,
-    *.sqlite3) or TinyDB store (*.json) is fine if its directory exists:
-    opening it creates it.
+    With ``creatable``, a missing store is fine if its directory exists: opening
+    it creates it (:func:`is_sqlite_store`).
     """
     path = Path(store_file(location))
+    if str(path) == ":memory:":
+        return None
     try:
-        if str(path) == ":memory:" or path.is_file():
-            return None
-        path.parent.is_dir()
+        # Not is_file(): some versions of Python hide that a path can't be used
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        pass
     except (OSError, ValueError):  # a name too long, a null byte
         return "not a path that can be used"
-    if creatable and (is_sqlite_store(location) or path.suffix == ".json"):
+    else:
+        if stat.S_ISREG(mode):
+            return None
+        if creatable:
+            return f"not a file: {path}"
+    if creatable and path.name.startswith("sqlite:"):
+        return f"write {SQLITE_SCHEME}path, with three slashes"
+    if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"
 
@@ -1283,9 +1303,9 @@ def open_store(
     """Open the store at ``location`` with the engine that location calls for.
 
     Every part of the framework that opens a store by location goes through
-    here, so a new engine only needs to be added in this function. See
-    :func:`is_sqlite_store` for which locations open SQLite; the rest open
-    TinyDB.
+    here, so a new engine only needs to be added in this function. A new store
+    is SQLite, unless its name ends in .json: that asks for TinyDB. See
+    :func:`is_sqlite_store`.
 
     Args:
         location: A file path, ``sqlite:///path`` (``sqlite:///:memory:`` for

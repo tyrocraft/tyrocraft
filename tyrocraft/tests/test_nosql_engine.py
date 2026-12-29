@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -19,7 +20,9 @@ from tyrocraft.core.nosql_engine import (
     TinyDBEngine,
     copy_store,
     is_sqlite_store,
+    open_engine,
     open_store,
+    store_problem,
 )
 from tyrocraft.tests.records import plain
 
@@ -783,6 +786,78 @@ class TestSQLiteStore:
         assert is_sqlite_store(tmp_path / "u.json")  # by content from now on
         with open_store(lite) as engine:
             assert isinstance(engine, SQLiteEngine) and engine.count("c") == 1
+
+    @pytest.mark.parametrize("name", ["new.db", "new", "new.txt", "new.sqlite", "json"])
+    def test_a_new_store_is_sqlite(self, tmp_path, name):
+        path = tmp_path / name
+        assert store_problem(str(path), creatable=True) is None
+        assert store_problem(str(path)) == f"no file at {path}"
+        with open_store(path) as engine:
+            assert isinstance(engine, SQLiteEngine)
+        (tmp_path / f"empty_{name}").touch()
+        assert is_sqlite_store(tmp_path / f"empty_{name}")
+
+    @pytest.mark.parametrize("name", ["new.json", "NEW.JSON"])
+    def test_a_name_asks_for_tinydb(self, tmp_path, name):
+        path = tmp_path / name
+        assert store_problem(str(path), creatable=True) is None
+        with open_store(path) as engine:
+            assert isinstance(engine, TinyDBEngine)
+
+    def test_an_existing_tinydb_file_stays_one(self, tmp_path):
+        for name in ("old.db", "old.sqlite"):
+            with TinyDBEngine(str(tmp_path / name)) as engine:
+                engine.insert("c", {"x": 1})
+            with open_store(tmp_path / name) as engine:
+                assert isinstance(engine, TinyDBEngine) and engine.count("c") == 1
+
+    def test_a_tinydb_file_without_documents_stays_one(self, tmp_path):
+        # Opened by its path before the first write: SQLite would destroy it
+        path = tmp_path / "status.db"
+        with TinyDBEngine(str(path)) as first, open_store(path) as second:
+            assert isinstance(second, TinyDBEngine)
+            first.insert("c", {"x": 1})
+            assert second.count("c") == 1
+
+    def test_opening_a_new_tinydb_store_writes_nothing(self, tmp_path):
+        # Another instance may have written its first documents by then (Studio pages and runs)
+        path = tmp_path / "new.json"
+        for _ in range(2):
+            open_engine(path).close()
+            assert path.read_bytes() == b""
+
+    def test_a_first_write_survives_another_instance(self, tmp_path):
+        class Late(threading.Thread):
+            def __init__(self, path):
+                super().__init__()
+                self.path = path
+                self.start()
+
+            def run(self):
+                TinyDBEngine(self.path).insert("c", {"x": 1})
+
+        stat, late = Path.stat, []
+
+        def stat_then_write(path, **kwargs):
+            found = stat(path, **kwargs)
+            if path.name == "status.db" and not late:
+                late.append(Late(str(path)))
+                late[0].join(0.3)  # it waits until this instance is ready
+            return found
+
+        path = tmp_path / "status.db"
+        with patch.object(Path, "stat", stat_then_write), TinyDBEngine(str(path)) as engine:
+            late[0].join()
+            engine.refresh()
+            assert engine.count("c") == 1
+
+    @pytest.mark.parametrize("location", ["a\0b", "a\0b.json", "x" * 5000, "sqlite:new.db"])
+    def test_a_location_that_cannot_be_meant(self, location):
+        assert store_problem(location, creatable=True)
+
+    def test_a_directory_is_no_store(self, tmp_path):
+        for location in (str(tmp_path), f"sqlite:///{tmp_path}"):
+            assert store_problem(location, creatable=True) == f"not a file: {tmp_path}"
 
     def test_plain_path_shared_with_another_process(self, tmp_path):
         # Reading the header of an open store dropped its locks: the other process

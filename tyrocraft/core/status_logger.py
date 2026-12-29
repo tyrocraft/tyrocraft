@@ -32,8 +32,8 @@ payloads stay until :meth:`WorkflowStatusLogger.purge_payloads` removes them.
 
 Example:
     >>> from tyrocraft.core import WorkflowEngine, WorkflowStatusLogger
-    >>> from tyrocraft.core.nosql_engine import TinyDBEngine
-    >>> status = WorkflowStatusLogger(store=TinyDBEngine("./data/status.json"))
+    >>> from tyrocraft.core.nosql_engine import open_store
+    >>> status = WorkflowStatusLogger(store=open_store("./data/status.sqlite"))
     >>> engine = WorkflowEngine(llm_client=client, status_logger=status)
     >>> result = engine.execute(workflow, workflow_input)
     >>> run = status.get_run(result.metadata["run_id"])

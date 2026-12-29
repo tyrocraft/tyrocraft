@@ -58,7 +58,7 @@ def reviewer(escalations: EscalationStore, status: WorkflowStatusLogger) -> None
 
 def main() -> None:
     workflow = json.loads(WORKFLOW.read_text(encoding="utf-8"))
-    store = TinyDBEngine(":memory:")  # use a file to share it with other processes
+    store = TinyDBEngine(":memory:")  # open_store("approvals.sqlite") shares it with others
     escalations = EscalationStore(store, poll_seconds=0.1)
     status = WorkflowStatusLogger(store=store)
     engine = WorkflowEngine(

@@ -8,7 +8,7 @@ It also shows the workflow definitions in a directory: each one's validation
 result, graph and execution plan; and the JSON schemas workflows use.
 Needs the ``studio`` extra (``pip install -e ".[studio]"`` in a checkout)::
 
-    tyrocraft studio --store ./data/status.json --workflows ./workflows
+    tyrocraft studio --store ./data/status.sqlite --workflows ./workflows
 
 or, in Python, ``create_app(store_path, workflows_dir)`` for any ASGI server.
 
@@ -219,8 +219,8 @@ def create_app(
 
     Args:
         store_path: The store a ``WorkflowStatusLogger`` writes to, a location
-            :func:`~tyrocraft.core.nosql_engine.open_store` opens (TinyDB
-            file, SQLite file or ``sqlite:///path``); without it, the settings'
+            :func:`~tyrocraft.core.nosql_engine.open_store` opens (SQLite
+            file, ``sqlite:///path`` or TinyDB file); without it, the settings'
             ``store``. Read once: a store saved on the Settings page applies
             after a restart
         workflows_dir: Directory with workflow definition files, to show them

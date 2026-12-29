@@ -101,9 +101,9 @@ With `global_config.preserve_intermediate_outputs` (default `true`), `result.met
 Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, one for each rule of the output schema that an output broke (even when a retry fixed it), for example ``` `answer` must be one of: "yes", "no". ``` On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
 
 ```python
-from tyrocraft.core import NodeMemory, TinyDBEngine, WorkflowEngine
+from tyrocraft.core import NodeMemory, WorkflowEngine, open_store
 
-memory = NodeMemory(store=TinyDBEngine("./data/agent_memory.json"))
+memory = NodeMemory(store=open_store("./data/agent_memory.sqlite"))
 engine = WorkflowEngine(llm_client=llm_client, memory=memory)
 
 memory.recall("feedback_pipeline", "summarize")            # a node's top lessons
@@ -130,5 +130,5 @@ memory.clear("feedback_pipeline", node_id="summarize")     # forget them
 - **Improved.** The Studio's [scheduled improvement](improvement.md) reviews lessons and proposes changes, unless `improve` is `false`.
 - **Traceable.** Each lesson keeps `count` (runs with the mistake), `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`. With a status logger, each node execution also keeps the lessons its prompt got (`used`, as they were then, with the `attempt` that first got each) and those it learned, in the `workflow_node_memory` collection (`status.get_node_memory(run_id, node_run_id)`), and its record has the counts (`"memory": {"used": 1, "learned": 0, "group": "lessons"}`; `group` is `control` for the control group and absent if there were no lessons to give; no `memory` when memory was off for the node).
 - **Opt out** per node with `"agent_component": {"memory": false}`, or for the workflow with `"enabled": false`.
-- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is safe between threads and, with SQLite, between processes. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](stores.md)).
+- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is safe between threads and, with SQLite, between processes. For a file, use a SQLite store (see [Choosing a store](stores.md)).
 - **Never breaks a workflow.** A failing memory store is logged as a warning; the node still runs.

@@ -23,10 +23,8 @@ Resolution is idempotent: repeating it with the same ``idempotency_key``
 returns the stored resolution, and any other second resolution is refused.
 
 Check-and-write steps (claim, resolve, cancel) are atomic within one process
-(under the store's lock). Processes sharing a TinyDB file each check under
-their own lock, so two processes resolving the same escalation at the same
-instant could both pass the check; use one process to resolve per store, or
-a database with atomic updates, if that matters.
+(under the store's lock), and across processes on a SQLite store. A TinyDB
+file may only be used by one process.
 
 A run lives only in the process that executes it. While it waits, the engine
 refreshes the run's ``heartbeat_at``; :meth:`EscalationStore.mark_abandoned`

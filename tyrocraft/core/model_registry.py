@@ -45,11 +45,11 @@ class ModelRegistry:
     """
     Registry for storing and querying model metadata.
 
-    The registry uses TinyDB for persistence and provides intelligent
+    The registry keeps the models in a store (:func:`open_store`) and provides intelligent
     model matching based on capabilities and requirements.
 
     Args:
-        db_path: Path to the TinyDB database file
+        db_path: Location of the store
         collection_name: Name of the collection to store models (default: "models")
         auto_create_dir: Automatically create parent directories if needed
 
