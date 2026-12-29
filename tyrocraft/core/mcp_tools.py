@@ -73,6 +73,8 @@ DEFAULT_MAX_TOOL_CALLS = 10
 DEFAULT_TOOL_TIMEOUT_SECONDS = 60.0
 #: Timeout for starting or connecting to a server and listing its tools
 CONNECT_TIMEOUT_SECONDS = 60.0
+#: How long a connection may take to close before it is cancelled
+CLOSE_TIMEOUT_SECONDS = 10.0
 #: Longer tool results are truncated before they are returned to the model
 MAX_TOOL_RESULT_CHARS = 20_000
 
@@ -541,9 +543,13 @@ class _Connection:
         if self._ready.cancel():  # it is still starting, and nobody waits for that any more
             self._task.cancel()
         # Not wait_for: it raises CancelledError if the task was cancelled before its first step
-        _, pending = await asyncio.wait([self._task], timeout=10)
+        _, pending = await asyncio.wait([self._task], timeout=CLOSE_TIMEOUT_SECONDS)
         if pending:
             self._task.cancel()
+            await asyncio.wait([self._task], timeout=5)  # the loop may stop after this
+
+
+_CLOSED = "The run's MCP connections are already closed"
 
 
 def _not_in_time(references: List[Dict[str, Any]]) -> ToolConnectionError:
@@ -604,7 +610,7 @@ class MCPToolManager:
         with self._start_lock:
             if self._closed:
                 coroutine.close()
-                raise ToolConnectionError("The run's MCP connections are already closed")
+                raise ToolConnectionError(_CLOSED)
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
                 self._thread = threading.Thread(
@@ -640,6 +646,8 @@ class MCPToolManager:
             )
         lock = self._connect_locks.setdefault(server, asyncio.Lock())
         async with lock:
+            if self._closed:  # while this waited for the lock: nobody would close a new one
+                raise ToolConnectionError(_CLOSED)
             connection = self._connections.get(server)
             if connection is None:
                 connection = _Connection(self.servers[server])
@@ -653,6 +661,8 @@ class MCPToolManager:
                 if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
                     raise  # who waits for the server was cancelled: that isn't its failure
                 self._drop(server, connection)  # not awaited: the error needn't wait for its end
+                if self._closed and isinstance(e, asyncio.CancelledError):
+                    raise ToolConnectionError(_CLOSED) from e
                 if (wrong := _config_error(e)) is not None:
                     raise wrong from e
                 raise ToolConnectionError(

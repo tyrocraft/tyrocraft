@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
@@ -1023,10 +1024,33 @@ class TestGivenUp:
             with pytest.raises(ToolConnectionError):
                 manager.list_tools("slow")
             deadline = time.monotonic() + 10
-            while any(map(_alive, started())) and time.monotonic() < deadline:
+            while (not started() or any(map(_alive, started()))) and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert len(started()) == 1
             assert not list(filter(_alive, started()))
+
+    def test_closing_the_manager_while_two_wait_starts_no_other(
+        self, slow: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("tyrocraft.core.mcp_tools.CONNECT_TIMEOUT_SECONDS", 30.0)
+        servers, started = slow
+        servers = {"slow": replace(servers["slow"], args=["-c", HANGS, servers["slow"].args[-1]])}
+
+        async def close_while_waiting() -> Any:
+            manager = MCPToolManager(servers, loop=asyncio.get_running_loop())
+            references = [{"server": "slow", "tool": "add"}]
+            waiting = [asyncio.create_task(manager.resolve_async(references)) for _ in range(2)]
+            while not started():  # noqa: ASYNC110 - another process writes it
+                await asyncio.sleep(0.05)
+            await manager.aclose()
+            errors = await asyncio.gather(*waiting, return_exceptions=True)
+            return errors, dict(manager._connections)
+
+        errors, connections = asyncio.run(close_while_waiting())
+        assert [type(e) for e in errors] == [ToolConnectionError] * 2
+        assert all("already closed" in str(e) for e in errors)
+        assert not connections and len(started()) == 1
+        assert not list(filter(_alive, started()))
 
     def test_by_the_tool_search(self, slow: Any) -> None:
         servers, started = slow
@@ -1067,6 +1091,14 @@ class TestGivenUp:
         assert not left
 
 
+#: A server that writes its process id to the file it is given, and never answers
+HANGS = (
+    "import os, sys, time\n"
+    "with open(sys.argv[1], 'a') as f: print(os.getpid(), file=f)\n"
+    "time.sleep(600)\n"
+)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -1083,3 +1115,22 @@ def test_closing_a_connection_that_was_just_created() -> None:
         assert connection._task.done()
 
     asyncio.run(close())
+
+
+def test_a_connection_that_closes_slowly_may_clean_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tyrocraft.core.mcp_tools.CLOSE_TIMEOUT_SECONDS", 0.2)
+    steps: List[str] = []
+
+    async def run(self: Any) -> None:
+        self._ready.set_result(None)
+        await self._stop.wait()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.2)
+            steps.append("cleaned")
+
+    monkeypatch.setattr(_Connection, "_run", run)
+    with MCPToolManager(load_mcp_config({"calc": build_server([])})) as manager:
+        assert manager.list_tools("calc") == []
+    assert steps == ["cleaned"]
