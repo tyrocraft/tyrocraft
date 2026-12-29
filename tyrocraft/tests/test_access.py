@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, List
@@ -206,6 +208,28 @@ def test_a_store_that_was_deleted_meanwhile_is_not_used_any_more(
         file.unlink()
     _refused(Unauthorized, ctx.access.authenticate, token)
     uc.add_user(ctx, "alex", "runner")
+
+
+def test_a_store_replaced_during_a_change_blocks_nobody(ctx: AppContext, tmp_path: Path) -> None:
+    uc.add_user(ctx, "alex", "runner")
+    store = ctx.access.store()
+    assert store is not None
+    with store.transaction():
+        for file in tmp_path.glob("access.sqlite*"):
+            file.unlink()
+        other = threading.Thread(target=ctx.access.users, daemon=True)
+        other.start()
+        time.sleep(0.2)  # it closes the old store, which waits for this transaction
+        assert ctx.access._guard.acquire(timeout=5)
+        ctx.access._guard.release()
+    other.join(5)
+    assert not other.is_alive()
+
+
+def test_token_names(ctx: AppContext) -> None:
+    uc.add_user(ctx, "alex")
+    for name in ("", " ", "\ud800", "a\nb", "a" * 101, None, 5):
+        _refused(BadRequest, uc.create_token, ctx, name, "alex")
 
 
 def test_the_command_line(tmp_path: Path) -> None:
