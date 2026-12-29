@@ -136,22 +136,6 @@ class Groups:
         if group_id != DEFAULT_GROUP and group_id not in self.names():
             raise NotFound("This group was deleted meanwhile")
 
-    @contextlib.contextmanager
-    def acting_in(self, group_id: str) -> Iterator[None]:
-        """A block that acts in the group: if it is deleted before or meanwhile, what breaks
-        because its data is gone raises ``NotFound``."""
-        self.check(group_id)
-        try:
-            yield
-        except ApplicationError:
-            raise
-        except Exception as e:
-            try:
-                self.check(group_id)
-            except NotFound as gone:
-                raise gone from e
-            raise
-
     def folder(self) -> Path:
         """Where the groups are. Raises ``Unavailable`` without a place for them."""
         location = self.default.access.location
@@ -435,6 +419,27 @@ class Groups:
             logger.error("The files of a deleted group can't be removed: %s", folder)
             return
         store.delete("groups", {"group_id": group_id})
+
+
+@contextlib.contextmanager
+def acting_in(ctx: "AppContext") -> Iterator[None]:
+    """A block that acts in the project's group: if it is deleted before or meanwhile, what breaks
+    because its data is gone raises ``NotFound``. Of ``default``, which stays, only the name is
+    asked: the store-only commands have a context without groups."""
+    if ctx.group == DEFAULT_GROUP:
+        yield
+        return
+    ctx.groups.check(ctx.group)
+    try:
+        yield
+    except ApplicationError:
+        raise
+    except Exception as e:
+        try:
+            ctx.groups.check(ctx.group)
+        except NotFound as gone:
+            raise gone from e
+        raise
 
 
 def _stop_runs(ctx: "AppContext") -> None:

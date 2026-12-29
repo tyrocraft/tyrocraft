@@ -472,7 +472,7 @@ def test_an_error_in_a_group_that_is_there_stays_one(
     monkeypatch.setattr(access, "list_users", broken)
     with pytest.raises(KeyError):
         http.get("/api/users?group=sales")
-    with pytest.raises(KeyError), ctx.groups.acting_in(ctx.groups.find("sales")):
+    with pytest.raises(KeyError), groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
         broken()
 
 
@@ -496,7 +496,7 @@ def test_the_mcp_server_says_that_the_group_was_deleted(
 
 def test_what_breaks_as_the_group_goes_is_not_found(ctx: AppContext) -> None:
     with pytest.raises(NotFound, match="deleted meanwhile"):
-        with ctx.groups.acting_in(ctx.groups.find("sales")):
+        with groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
             groups.delete_group(ctx, "sales", "sales")
             raise KeyError("its data is gone")
 
