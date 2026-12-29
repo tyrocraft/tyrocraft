@@ -9,8 +9,8 @@ from typing import Iterator, List
 import pytest
 
 from tyrocraft.application import (
-    access,
     AppContext,
+    access,
     analytics,
     assets,
     bpmn,
