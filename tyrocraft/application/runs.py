@@ -41,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import record_event
+from ..core.events import CLAIM, record_event
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -182,12 +182,12 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-#: Whether the run being started claims its requests for its starter (:func:`_claiming`)
+#: Whether the run being started claims its requests for its starter (:func:`claiming`)
 _claims: ContextVar[bool] = ContextVar("claims", default=False)
 
 
 @contextmanager
-def _claiming(ctx: "AppContext", asked: Optional[bool]) -> Iterator[None]:
+def claiming(ctx: "AppContext", asked: Optional[bool]) -> Iterator[None]:
     """A block in which a request starts a run: whether its requests are claimed for whoever
     asks (None: their preference).
 
@@ -849,7 +849,7 @@ def start_requested(ctx: "AppContext", asked: StartRunRequest) -> RunAccepted:
             started = start_draft_run(ctx, asked.definition or {}, asked.input, tags, run_id)
         return RunAccepted(run_id=started)
 
-    with _claiming(ctx, asked.claim):
+    with claiming(ctx, asked.claim):
         return once(ctx, asked.idempotency_key, _request("run", asked), start)
 
 
@@ -868,7 +868,7 @@ def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
     metadata = request["task"].get("metadata")
     if isinstance(metadata, dict):
         metadata.pop("clarification_timestamp", None)
-    with _claiming(ctx, asked.claim):
+    with claiming(ctx, asked.claim):
         return once(ctx, asked.idempotency_key, request, start)
 
 
@@ -876,10 +876,10 @@ def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> Ru
     """:func:`resume_run` as the request says; :func:`once` with its ``idempotency_key``."""
 
     def start(new_run_id: str) -> RunAccepted:
-        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id)
+        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id, asked.claim)
 
     request = {"resume": run_id, **_request("resume", asked)}
-    with _claiming(ctx, asked.claim):
+    with claiming(ctx, asked.claim):
         accepted = once(ctx, asked.idempotency_key, request, start)
     if isinstance(accepted, RunResumed):
         return accepted
@@ -1174,7 +1174,7 @@ def _with_children(store: NoSQLEngine, run_id: str) -> List[str]:
     return [run_id, *(each for c in children for each in _with_children(store, c.run_id))]
 
 
-def _continue(ctx: "AppContext", run_id: str) -> bool:
+def _continue(ctx: "AppContext", run_id: str, claim: Optional[bool] = None) -> bool:
     """Let this process's worker go on with an unfinished run that no worker executes;
     False: the run has ended (or there is none).
 
@@ -1211,6 +1211,10 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
     check_model(run_engine, spec["definition"])
     if errors := run_engine.preflight(spec["definition"], spec["workflow_input"]):
         raise Invalid("The run can't go on here", errors)
+    if claim is not None:  # the run stays its starter's, its requests are for who goes on with it
+        for each in _with_children(store, run_id):
+            update = {CLAIM: run_tokens.starter(caller()) if claim else None}
+            store.update(status.runs_collection, {"run_id": each}, update)
     _work_on(ctx, run_id)
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while ctx.run_worker and time.monotonic() < deadline:
@@ -1230,11 +1234,13 @@ def resume_run(
     file: Optional[str] = None,
     from_node: Optional[str] = None,
     new_run_id: Optional[str] = None,
+    claim: Optional[bool] = None,
 ) -> RunResumed:
     """Go on with a run whose process has ended, if everything it asked is answered; else
     queue a new run that resumes a failed, cancelled or abandoned one with the same
     input: the definition it ran, or the listed workflow ``file`` (a changed version of
-    the same workflow). What had finished is restored from its checkpoints unless it
+    the same workflow). ``claim``: as asked for a run that goes on under its ID; a new one
+    follows :func:`claiming`. What had finished is restored from its checkpoints unless it
     changed (:mod:`~tyrocraft.core.resume`) or is ``from_node`` (one of the plan's
     ``from_nodes``) or after it; the timeout and token budget are
     fresh. The original run stays as it is.
@@ -1245,7 +1251,7 @@ def resume_run(
         Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
-    if file is None and from_node is None and _continue(ctx, run_id):
+    if file is None and from_node is None and _continue(ctx, run_id, claim):
         return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = new_run_id or uuid.uuid4().hex

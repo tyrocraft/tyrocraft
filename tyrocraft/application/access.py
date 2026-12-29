@@ -637,6 +637,8 @@ def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> mode
     person, store = caller(), ctx.access.store()
     if person.user_id is None or store is None:
         raise Unauthorized("Log in first: this is kept with your user")
+    if person.limited:
+        raise Forbidden("A limited token can't change what is kept with your user")
     store.update_one("users", {"user_id": person.user_id}, {"claim_requests": asked.claim_requests})
     return whoami(ctx)
 

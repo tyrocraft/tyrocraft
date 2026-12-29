@@ -198,7 +198,8 @@ def build_bpmn(
     task = runs.given_task(name[:_MAX_NAME], description[:_MAX_DESCRIPTION], [])
     given = {"execution_plan": plan, "gaps": process.gaps}
     if not clarify:
-        return runs.start_build(ctx, task, dry_run, given, without_model)
+        with runs.claiming(ctx, None):
+            return runs.start_build(ctx, task, dry_run, given, without_model)
     if process.gaps:
         task["readiness_assessment"].update(
             is_complete=False, completeness_score=50, confidence="medium"
@@ -211,7 +212,8 @@ def build_bpmn(
     workflow_input: Dict[str, Any] = {"process": {"task": task, "outline": outline, **given}}
     if without_model:
         workflow_input["without_model"] = True
-    return runs.start_run(ctx, _CLARIFY_AND_BUILD, workflow_input, dry_run)
+    with runs.claiming(ctx, None):
+        return runs.start_run(ctx, _CLARIFY_AND_BUILD, workflow_input, dry_run)
 
 
 def _outline(name: str, process: bpmn.BpmnProcess, content: BpmnContent) -> str:

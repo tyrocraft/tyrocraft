@@ -336,6 +336,8 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
         if param.name in JSON_PARAMS:
             meta = "JSON" if param.name not in command.text else "FILE"
             kwargs: Dict[str, Any] = {"metavar": meta}
+        elif kind is bool and param.default is None:  # unsaid is something else than no
+            kwargs = {"action": argparse.BooleanOptionalAction}
         elif kind is bool:
             kwargs = {"action": "store_true"}
         elif kind is list:

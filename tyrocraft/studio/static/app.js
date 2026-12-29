@@ -1725,6 +1725,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
 // with task nodes needs a model: the panel says so and links to Settings); the input as a form generated from the input schema
 // or as JSON (the same value, kept across redraws); filled from an example, a past run's
 // captured input (?from_run=<run_id>: Re-run on a run page) or a file
+const claimChoices = new Map(); // workflow file -> whether the next run's requests are claimed
 const runModes = new Map(); // workflow file -> "real" | "dry"
 const inputViews = new Map(); // workflow file -> "form" | "json"
 
@@ -1840,7 +1841,8 @@ function runPanel(detail, params) {
     }
     cta.disabled = false;
   };
-  const claim = el("input", { type: "checkbox", ...(session.claim_requests ? { checked: "" } : {}) });
+  const claim = el("input", { type: "checkbox", ...((claimChoices.get(key) ?? session.claim_requests) ? { checked: "" } : {}),
+    onchange: () => claimChoices.set(key, claim.checked) });
   const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
     ...(real && !run.available ? { disabled: "" } : {}) },
   icon(real ? "play" : "flask"),

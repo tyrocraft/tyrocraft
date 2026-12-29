@@ -212,6 +212,45 @@ def test_a_resumed_run_asks_again_for_whoever_resumes_it(ctx: AppContext) -> Non
         assert _asked(ctx, 2)[1].claimed_by == "ann"
 
 
+def test_a_run_that_goes_on_is_claimed_as_asked_now(ctx: AppContext, tmp_path: Path) -> None:
+    ctx.run_worker = False
+    for asked, expected in ((False, None), (True, "bo"), (None, "alex")):
+        with _as(ctx, "alex"):
+            run_id = _start(ctx)
+        with _as(ctx, "bo"):
+            again = runs.resume_requested(ctx, run_id, ResumeRequest(claim=asked))
+        assert again.run_id == run_id  # nobody had started it yet
+        run = ctx.run_store().find_one("workflow_runs", {"run_id": run_id})
+        assert run is not None and run["started_by"] == "alex"
+        assert (run["_claim"] and run["_claim"]["name"]) == expected
+
+
+def test_a_build_from_bpmn_follows_the_preference(ctx: AppContext, monkeypatch: Any) -> None:
+    from tyrocraft.application import bpmn
+    from tyrocraft.tests.test_bpmn import INVOICE
+
+    ctx.run_worker = False
+    with _as(ctx, "ann"):
+        access.set_preferences(ctx, PreferencesRequest(claim_requests=True))
+        run_id = bpmn.build_bpmn(ctx, INVOICE, leave_out=True, clarify=True, dry_run=True)
+    run = ctx.run_store().find_one("workflow_runs", {"run_id": run_id})
+    assert run is not None and run["_claim"]["name"] == "ann"
+
+
+def test_a_limited_token_changes_no_preference(ctx: AppContext) -> None:
+    token = access.create_token(ctx, "t", "ann", max_role="viewer").token
+    with acting_as(ctx.access.authenticate(token)), pytest.raises(Forbidden, match="limited"):
+        access.set_preferences(ctx, PreferencesRequest(claim_requests=True))
+
+
+def test_the_command_line_can_say_no() -> None:
+    from tyrocraft.cli import build_parser
+
+    for flags, claim in (([], None), (["--claim"], True), (["--no-claim"], False)):
+        args = build_parser().parse_args(["runs", "start", "f.json", *flags])
+        assert args.claim is claim
+
+
 def test_misspelled_fields_are_refused(ctx: AppContext) -> None:
     token = access.create_token(ctx, "t", "ann").token
     http = TestClient(
