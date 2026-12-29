@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
@@ -294,7 +294,7 @@ def _save(
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
                     + (
-                        "a flag counts instead, or the value can't be used. Saving again replaces it"
+                        "this process has another value, or it can't be used. Saving again replaces it"
                         if hidden
                         else "load the settings again"
                     )
@@ -328,7 +328,7 @@ def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str],
         )
     changed = [name for name, value in now.to_dict().items() if value != getattr(seen, name)]
     # Started with folders of its own, a process doesn't use the settings in the store. What it
-    # saves replaces them, so a save of some of them keeps the others
+    # saves replaces them, so a save of some of them keeps the others that can be used here
     unused = seen.assets == "store" and not in_store and partial
     taken = {
         name: value
@@ -337,9 +337,10 @@ def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str],
         and value != getattr(mine, name)
         and (getattr(mine, name) == getattr(seen, name) or unused and name not in SERVER_SETTINGS)
     }
-    while bad := _unusable(replace(mine, **taken), ctx.root, taken):
-        logger.warning("Settings of the file that can't be used: %s", ", ".join(bad))
-        taken = {name: value for name, value in taken.items() if name not in bad}
+    usable = _usable(mine, taken, ctx.root)
+    if bad := [name for name in taken if name not in usable]:
+        logger.warning("Kept settings that can't be used here: %s", ", ".join(bad))
+    taken = usable
     if taken:
         # Not trusted: nobody confirmed that a new server gets the API key
         ctx.apply(replace(mine, **taken), trusted=False)
@@ -349,13 +350,29 @@ def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str],
     return changed, [n for n in changed if getattr(kept, n) != getattr(now, n)]
 
 
-def _unusable(settings: StudioSettings, root: Path, names: Iterable[str]) -> List[str]:
-    """Those of ``names`` whose value can't be used."""
-    try:
-        problems = settings.problems(root)
-    except (OSError, RuntimeError, ValueError):  # a path that is none: which one, nobody says
-        return list(names)
-    return [name for name in names if name in problems]
+def _usable(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[str, Any]:
+    """Those of ``values`` that can be put into ``mine`` without a new problem, also with another
+    setting: a model needs its base URL."""
+
+    def problems(settings: StudioSettings) -> Set[str]:
+        try:
+            return set(settings.problems(root))
+        except (OSError, RuntimeError, ValueError):  # a path that is none
+            return {"?"}
+
+    known = problems(mine)
+
+    def fits(some: Dict[str, Any]) -> bool:
+        return not (problems(replace(mine, **some)) - (known - set(some)))
+
+    if fits(values):
+        return values
+    usable: Dict[str, Any] = {}
+    while more := next(
+        (n for n in values if n not in usable and fits({**usable, n: values[n]})), None
+    ):  # one by one, as one may need another
+        usable[more] = values[more]
+    return usable
 
 
 def _readable(path: Optional[Path]) -> bool:

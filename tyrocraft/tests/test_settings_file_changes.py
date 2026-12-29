@@ -265,3 +265,60 @@ def test_the_lock_makes_no_folder_of_a_deleted_group(tmp_path: Path) -> None:
     ):
         pass
     assert not (tmp_path / "gone").exists()
+
+
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize("store", ["sqlite:///:memory:", "new.sqlite"])
+def test_a_command_with_flags_and_another_store(
+    in_store: Path, monkeypatch: pytest.MonkeyPatch, store: str, whole: bool
+) -> None:
+    monkeypatch.chdir(in_store.parent)
+    ctx = AppContext.from_settings(
+        store,
+        settings_path=in_store,
+        workflows_dir=Path("workflows"),
+        base_url="http://flag.example/v1",
+        default_model="flag",
+    )
+    try:
+        assert not Path("new.sqlite").exists()  # opening the project makes no store
+        if whole:
+            settings_uc.save_settings(ctx, {"store": "runs.sqlite", "max_jobs": 3})
+        else:
+            settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert load_settings(in_store).max_jobs == 3
+    finally:
+        ctx.close()
+
+
+def test_a_change_that_breaks_another_setting_takes_no_effect(ctx: AppContext, path: Path) -> None:
+    given = {"base_url": "http://a.example/v1", "model": "m", "builder_workflows": ["a", "b"]}
+    settings_uc.import_settings(ctx, {**given})
+    client = ctx.llm_client
+    _edit(path, base_url=None, max_builder_workflows=1, analytics_last_runs=7)
+    with pytest.raises(Conflict, match="base_url"):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert ctx.llm_client is client and ctx.settings.base_url == given["base_url"]
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    kept = load_settings(path)
+    assert (kept.base_url, kept.max_builder_workflows) == (given["base_url"], None)
+    assert (kept.analytics_last_runs, kept.max_jobs) == (7, 3)
+
+
+def test_changes_that_need_each_other_are_taken(ctx: AppContext, path: Path) -> None:
+    _edit(path, base_url="http://a.example/v1", model="m", schemas=["missing"])
+    with pytest.raises(Conflict, match=r"\(schemas\)"):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert (ctx.settings.base_url, ctx.settings.model) == ("http://a.example/v1", "m")
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    _edit(path, base_url=None, model=None)
+    settings_uc.import_settings(ctx, {"max_jobs": 4})
+    assert (ctx.settings.base_url, ctx.settings.model) == (None, None)
+
+
+def test_one_path_that_is_none_doesnt_hide_the_other_changes(ctx: AppContext, path: Path) -> None:
+    _edit(path, model_registry="~nosuchuser/x", analytics_last_runs=7)
+    with pytest.raises(Conflict, match=r"\(model_registry\)"):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert load_settings(path).analytics_last_runs == 7

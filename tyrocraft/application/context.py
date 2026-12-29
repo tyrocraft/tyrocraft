@@ -315,7 +315,11 @@ class AppContext:
         ctx = cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
         ctx.settings_seen_in_file = file
         ctx.flags = {k: v for k, v in overrides.items() if v not in (None, []) and k != "store"}
-        if settings_path and file.assets == "store" != initial.assets and store_exists(store):
+        if (
+            settings_path
+            and file.assets == "store" != initial.assets
+            and (store_exists(store) or not _names(file, root, store))  # opening would create it
+        ):
             # It doesn't use the settings in the store, but a save has to know if they change
             with suppress(SettingsError):  # the save says so
                 ctx.settings_seen_in_file = kept_settings(settings_path, store, ctx.run_store)[0]
