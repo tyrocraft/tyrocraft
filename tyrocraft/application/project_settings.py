@@ -673,29 +673,26 @@ def latest_limits(
     if path is None or not path.is_file():
         return settings
     kept = load_settings(path)
+    found = None
     if kept.assets == "store":
-        named = kept.resolve_store(path.resolve().parent, kept.store)
-        if named is None or same_store(named, location):
-            found = stored_settings(store())
-        else:
-            found = _settings_at(named)
-        if found is None:
-            return settings
-        kept = with_stored(settings, found)
-    return replace(settings, **{name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS})
-
-
-def _settings_at(location: str) -> Optional[Dict[str, Any]]:
-    """The :func:`stored_settings` of a store that isn't the one of this process; None without one."""
-    try:
-        if not store_exists(location):
-            return None
-        with open_engine(location, auto_create_dir=False) as store:  # only read: no upgrade
-            return stored_settings(store)
-    except Exception as e:  # each kind of store has errors of its own
-        # Not which one: not everybody may see its path
-        why = "the one that the settings file names can't be read"
-        raise SettingsError({"store": why}) from e
+        try:
+            named = kept.resolve_store(path.resolve().parent, kept.store)
+            if named is None or same_store(named, location):
+                found = stored_settings(store())
+            elif store_exists(named):
+                with open_engine(named, auto_create_dir=False) as other:  # only read: no upgrade
+                    found = stored_settings(other)
+            kept = with_stored(kept, found) if found else kept
+        except SettingsError:
+            raise
+        except Exception as e:  # each kind of store, and of location, has errors of its own
+            # Not which one: not everybody may see its path
+            why = "the one that the settings file names can't be read: put it right, or the file"
+            raise SettingsError({"store": why}) from e
+    limits = {name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS}
+    if kept.assets == "store" and not found:
+        limits = {name: limit for name, limit in limits.items() if limit is not None}
+    return replace(settings, **limits)
 
 
 def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:

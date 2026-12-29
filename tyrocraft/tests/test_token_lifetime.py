@@ -32,7 +32,7 @@ from tyrocraft.application.errors import (  # noqa: E402
     Unavailable,
 )
 from tyrocraft.application.roles import acting_as  # noqa: E402
-from tyrocraft.core.nosql_engine import same_store  # noqa: E402
+from tyrocraft.core.nosql_engine import open_store, same_store  # noqa: E402
 from tyrocraft.interfaces.api import base  # noqa: E402
 from tyrocraft.interfaces.client.protocol import Operations  # noqa: E402
 from tyrocraft.interfaces.commands import RENDER  # noqa: E402
@@ -646,6 +646,32 @@ def test_a_named_store_that_is_gone_or_cant_be_read(ctx: AppContext) -> None:
         settings_uc.import_settings(ctx, {"max_jobs": 3})
     assert str(path.parent) not in str(unsaved.value.errors)
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "store",
+    ["postgresql://h/db?schema=a&x=1", "a\0b", "~no-such-user/x", "sqlcipher:///bad.sqlite"],
+)
+def test_a_named_store_with_a_bad_location_or_content(ctx: AppContext, store: str) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    with open_store(f"sqlcipher:///{path.parent / 'bad.sqlite'}") as bad:
+        bad.insert("project_settings", {"settings": "{bad", "send_key": False, "in_file": False})
+    path.write_text(json.dumps({"store": store, "assets": "store"}))
+    with pytest.raises(Unavailable):
+        access.create_token(ctx, "x", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+
+
+def test_a_limit_in_the_file_counts_until_it_is_in_the_store(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    document = {"store": "sqlcipher:///named.sqlite", "assets": "store", "max_token_days": 5}
+    path.write_text(json.dumps(document))
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(ctx, "x", "alex", expires="never")
 
 
 def test_no_save_gives_up_settings_in_the_store_that_cant_be_read(ctx: AppContext) -> None:
