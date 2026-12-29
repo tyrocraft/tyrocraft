@@ -3,12 +3,13 @@ made with, and no longer than the server allows."""
 
 import json
 import re
+import shutil
 from contextlib import contextmanager
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -18,7 +19,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application import access, context, groups  # noqa: E402
+from tyrocraft.application import access, context, groups, workflows  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
@@ -373,6 +374,7 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     assert http.post("/api/session", json={"token": new.token}).status_code == 200
 
 
+@pytest.mark.parametrize("login", [True, False])
 @pytest.mark.parametrize(
     "method, path, body",
     [
@@ -382,12 +384,276 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     ],
 )
 def test_nothing_changes_in_a_group_that_was_deleted_meanwhile(
-    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any
+    ctx: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: Any,
+    login: bool,
+) -> None:
+    ctx, http = _server(ctx, request, login)
+    before = access.list_users(ctx).users
+    _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
+    answer = http.request(method, f"{path}?group=sales", json=body)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert access.list_users(ctx).users == before
+
+
+def _server(
+    ctx: AppContext, request: pytest.FixtureRequest, login: bool
+) -> Tuple[AppContext, TestClient]:
+    """The server and a client of the super admin, or of nobody without a login."""
+    if login:
+        return ctx, _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    app = create_app(settings_path=ctx.settings_path, login=False)
+    request.addfinalizer(app.state.ctx.close)
+    return app.state.ctx, TestClient(app)
+
+
+@pytest.mark.parametrize("login", [True, False])
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("POST", "/api/users", {"name": "eve", "role": "viewer"}),
+        ("PUT", "/api/users/alex/role", {"role": "viewer"}),
+        ("PUT", "/api/settings", {}),
+    ],
+)
+def test_nor_in_one_that_is_deleted_while_the_request_is_carried_out(
+    ctx: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: Any,
+    login: bool,
+) -> None:
+    """After the last look at the group, before the use case."""
+    ctx, http = _server(ctx, request, login)
+    before = access.list_users(ctx).users
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    _held(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
+    answer = http.request(method, f"{path}?group=sales", json=body)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    store = ctx.access.store()
+    assert store is not None and not any(
+        u["groups"].keys() - {"default"} for u in store.find("users")
+    )
+    assert access.list_users(ctx).users == before and not folder.exists()
+
+
+def _deleted_once_opened(monkeypatch: pytest.MonkeyPatch, ctx: AppContext) -> None:
+    """The group sales is deleted right after the server found it for a request."""
+    find = ctx.groups.open
+
+    def open_and_delete(group_id: str) -> AppContext:
+        project = find(group_id)
+        monkeypatch.setattr(ctx.groups, "open", find)
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        return project
+
+    monkeypatch.setattr(ctx.groups, "open", open_and_delete)
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_a_request_without_a_body_gets_a_404_too(
+    ctx: AppContext, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    ctx, http = _server(ctx, request, login)
+    _deleted_once_opened(monkeypatch, ctx)
+    answer = http.get("/api/runs?group=sales")
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_an_error_in_a_group_that_is_there_stays_one(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any) -> None:
+        raise KeyError("a bug")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    monkeypatch.setattr(access, "list_users", broken)
+    with pytest.raises(KeyError):
+        http.get("/api/users?group=sales")
+    with pytest.raises(KeyError), groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
+        broken()
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_the_mcp_server_says_that_the_group_was_deleted(
+    ctx: AppContext, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    pytest.importorskip("mcp")
+    ctx, http = _server(ctx, request, login)
+    call = {"name": "get_workflows", "arguments": {}}
+    with TestClient(http.app, headers=http.headers) as served:
+        _deleted_once_opened(monkeypatch, ctx)
+        answer = served.post(
+            "/mcp?tools=all&group=sales",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"accept": "application/json, text/event-stream"},
+        )
+    # With a login, their role is looked up first: who has none there doesn't learn of a group
+    assert ("Not found" if login else "deleted meanwhile") in answer.text, answer.text
+
+
+def test_what_breaks_as_the_group_goes_is_not_found(ctx: AppContext) -> None:
+    with pytest.raises(NotFound, match="deleted meanwhile"):
+        with groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
+            groups.delete_group(ctx, "sales", "sales")
+            raise KeyError("its data is gone")
+
+
+def _deleted_before(
+    monkeypatch: pytest.MonkeyPatch, ctx: AppContext, where: Any, name: str
+) -> None:
+    """The group sales is deleted right before the first call of ``where.name``."""
+    known = getattr(where, name)
+
+    def later(*args: Any, **options: Any) -> Any:
+        monkeypatch.setattr(where, name, known)
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        return known(*args, **options)
+
+    monkeypatch.setattr(where, name, later)
+
+
+@pytest.mark.parametrize("assets", ["store", "files"])
+@pytest.mark.parametrize("last", ["_save", "keep_settings"])
+def test_saved_settings_do_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, assets: str, last: str
 ) -> None:
     http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
-    _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
-    assert http.request(method, f"{path}?group=sales", json=body).status_code == 404
-    assert "eve" not in [u.name for u in access.list_users(ctx).users]
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    if assets == "files":
+        for name in ("workflows", "schemas", "prompts"):
+            (folder / name).mkdir(exist_ok=True)
+        saved = http.put("/api/settings?group=sales", json={"assets": "files"})
+        assert saved.status_code == 200, saved.text
+    if (assets, last) == ("store", "keep_settings"):
+        # In this process, deleting waits for the transaction; in another one, files can go
+        keep = settings_uc.keep_settings
+
+        def without_folder(*args: Any) -> None:
+            shutil.rmtree(folder)
+            keep(*args)
+
+        monkeypatch.setattr(settings_uc, "keep_settings", without_folder)
+        with pytest.raises(OSError):
+            http.put("/api/settings?group=sales", json={"assets": assets})
+    else:
+        _deleted_before(monkeypatch, ctx, settings_uc, last)
+        answer = http.put("/api/settings?group=sales", json={"assets": assets})
+        assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    if assets == "files":  # loading schemas and prompts makes their folders
+        ctx.groups.sync()
+    assert not folder.exists()
+
+
+def test_a_copy_to_a_group_that_is_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, workflows, "save_workflow")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_a_copy_does_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a group with files, also if another process deleted it."""
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    for name in ("workflows", "schemas", "prompts"):
+        (folder / name).mkdir()
+    assert http.put("/api/settings?group=sales", json={"assets": "files"}).status_code == 200
+    _deleted_before(monkeypatch, ctx, workflows, "_save_path")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not list(folder.glob("workflows/*"))
+
+
+def test_a_folder_that_is_put_back_later_stays(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    groups.delete_group(ctx, "sales", "sales")
+    folder.mkdir()
+    ctx.groups.sync()
+    assert not folder.exists()
+    monkeypatch.setattr(groups, "LATE_SECONDS", 0.0)
+    folder.mkdir()
+    ctx.groups.sync()
+    assert folder.exists()
+
+
+def test_a_conflict_is_one_as_long_as_the_group_is_there(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        raise Conflict("not now")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    project = ctx.groups.open(ctx.groups.find("sales"))
+    monkeypatch.setattr(access, "list_users", refuse)
+    assert http.get("/api/users?group=sales").status_code == 409
+    with pytest.raises(Conflict), groups.acting_in(project):
+        refuse()
+    with pytest.raises(NotFound, match="deleted meanwhile"), groups.acting_in(project):
+        groups.delete_group(ctx, "sales", "sales")
+        refuse()
+
+
+def test_a_conflict_in_a_group_that_was_deleted_is_a_404(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        raise Conflict("its data is gone")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    monkeypatch.setattr(access, "list_users", refuse)
+    answer = http.get("/api/users?group=sales")
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_a_deleted_group_gets_no_new_name(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, ctx.groups, "_check_name")
+    answer = http.put("/api/groups/sales", json={"name": "s2"})
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not any("renamed" in c.change for c in access.access_changes(ctx).changes)
+
+
+def test_no_session_for_a_token_that_ends_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = access.create_token(ctx, "t", "boss", only_group="sales").token
+    _deleted_before(monkeypatch, ctx, ctx.access, "start_session")
+    http = TestClient(ctx.app, headers=SAME)  # type: ignore[attr-defined]
+    assert http.post("/api/session", json={"token": token}).status_code == 401
+    store = ctx.access.store()
+    assert store is not None and store.find("sessions") == []
+
+
+def test_no_token_for_a_group_that_is_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changing = access._changing
+
+    def later(*args: Any) -> Any:
+        groups.delete_group(ctx, "sales", "sales")
+        return changing(*args)
+
+    monkeypatch.setattr(access, "_changing", later)
+    with pytest.raises(BadRequest, match="no group 'sales'"):
+        access.create_token(ctx, "t", "boss", only_group="sales")
+    monkeypatch.undo()
+    assert [t.name for t in access.list_tokens(ctx, "boss").tokens] == ["first token"]
 
 
 @pytest.mark.parametrize(

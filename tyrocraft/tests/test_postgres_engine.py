@@ -489,6 +489,18 @@ def _given(ctx: AppContext, file: str) -> Any:
     return workflows.get_workflow(ctx, file).model_dump()["run"]["input"]
 
 
+def test_reading_does_not_bring_a_deleted_group_back(project: AppContext) -> None:
+    group = groups.create_group(project, "sales").group_id
+    sales = project.groups.open(group)
+    assert runs.list_runs(sales).runs == [] and store_exists(sales.store)
+    groups.delete_group(project, "sales", "sales")
+    with pytest.raises(NotFound, match="deleted meanwhile"), groups.acting_in(sales):
+        runs.list_runs(sales)
+    with pytest.raises(StoreFormatError):  # also past the look at the group
+        runs.list_runs(sales)
+    assert not store_exists(sales.store)
+
+
 def test_groups_on_two_machines(project: AppContext, tmp_path: Path) -> None:
     group = groups.create_group(project, "sales").group_id
     sales = project.groups.open(group)

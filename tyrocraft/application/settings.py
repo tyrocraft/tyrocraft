@@ -355,8 +355,9 @@ def _confirmed() -> bool:
 def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     """Write the settings where the project keeps them."""
     assert ctx.settings_path is not None
+    make_folder = ctx.group == DEFAULT_GROUP
     if settings.assets != "store":
-        project_settings.save_settings(ctx.settings_path, settings)
+        project_settings.save_settings(ctx.settings_path, settings, make_folder)
         leave_store(ctx.run_store())
         return
     location = settings.resolve_store(ctx.root, settings.store)
@@ -365,7 +366,7 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
         with open_store(location, auto_create_dir=False) as new:
             store_settings(new, settings, ctx.key_confirmed())
     store_settings(ctx.run_store(), settings, ctx.key_confirmed())
-    project_settings.save_server_settings(ctx.settings_path, settings)
+    project_settings.save_server_settings(ctx.settings_path, settings, make_folder)
 
 
 def sees_all() -> bool:

@@ -420,7 +420,7 @@ class PostgresEngine(NoSQLEngine):
         StoreFormatError: Without the driver, or if the store can't be opened
     """
 
-    def __init__(self, db_path: str, auto_create_dir: bool = True) -> None:
+    def __init__(self, db_path: str, auto_create_dir: bool = True, create: bool = True) -> None:
         self.driver = _driver()
         self._place = place(db_path)
         self._table = f'"{self._place.schema}".documents'
@@ -441,7 +441,7 @@ class PostgresEngine(NoSQLEngine):
                 raise StoreFormatError(
                     f"PostgreSQL {version} is too old: {OLDEST_VERSION} or newer is needed"
                 )
-            self._prepare()
+            self._prepare(create)
         except self.driver.Error as e:
             self.close()
             raise StoreFormatError(f"The PostgreSQL store can't be opened: {_reason(e)}") from e
@@ -449,10 +449,13 @@ class PostgresEngine(NoSQLEngine):
             self.close()
             raise
 
-    def _prepare(self) -> None:
-        """Create the schema and its table if they are missing."""
+    def _prepare(self, create: bool) -> None:
+        """Create the schema and its table if they are missing, or without ``create`` raise
+        ``StoreFormatError``."""
         found = self._conn.execute("SELECT to_regclass(%s)", [self._table]).fetchone()
         if found[0] is None:
+            if not create:
+                raise StoreFormatError("There is no such store in the database (any more)")
             with self.transaction():
                 self._conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self._place.schema}"')
                 self._conn.execute(
