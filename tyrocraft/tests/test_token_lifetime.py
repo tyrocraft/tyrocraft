@@ -573,6 +573,27 @@ def test_a_process_with_folders_of_its_own_keeps_to_the_limit(ctx: AppContext) -
         own.close()
 
 
+def test_no_save_gives_up_settings_in_the_store_that_cant_be_read(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    (folder := path.parent / "own").mkdir()
+    _limit(ctx, 5)
+    kept = json.dumps({**ctx.settings.to_dict(), "of_a_newer_version": 1})
+    ctx.run_store().update("project_settings", {}, {"settings": kept})
+    before = path.read_text()
+    own = AppContext.from_settings(settings_path=path, workflows_dir=folder)
+    try:
+        with pytest.raises(Invalid):
+            settings_uc.import_settings(own, {"max_jobs": 3})
+        assert path.read_text() == before
+    finally:
+        own.close()
+
+
+def _full_disk(*_: Any) -> None:
+    raise OSError("No space left on device")
+
+
 def test_taking_over_a_limit_confirms_no_server_for_the_api_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -595,6 +616,10 @@ def test_taking_over_a_limit_confirms_no_server_for_the_api_key(
             assert save(**new).api_key_withheld
             path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": 7}))
             assert settings_uc.import_settings(ctx, {"max_jobs": 3}).api_key_withheld
+            with monkeypatch.context() as patch, pytest.raises(OSError):
+                patch.setattr(settings_uc, "keep_settings", _full_disk)
+                save(max_jobs=4)
+            assert settings_uc.get_settings(ctx).api_key_withheld
             save(base_url="http://other.example/v1")
             assert save(**new).api_key_withheld and ctx.llm_client is False
             assert not save(send_key=True).api_key_withheld and ctx.llm_client is True

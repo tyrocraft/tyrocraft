@@ -83,7 +83,7 @@ Everybody makes and revokes their own tokens, whatever their role; for others, a
 - **For a new start**, log in without a token: with a login link (`tyrocraft users link alex`, run by a super admin) or through the proxy. What you create in the first 15 minutes after the link, or through the proxy without being super admin, depends on no other token, unless the link itself was made with one. A script can't renew its own access for ever.
 - **What a super admin makes for others** doesn't depend on their token. If the token of a super admin leaks, also look at `tyrocraft users changes`.
 
-**A limit for the whole server.** With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
+**A limit for the whole server.** With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash
 tyrocraft settings import '{"max_token_days": 90}'

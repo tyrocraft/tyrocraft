@@ -897,7 +897,9 @@ def _max_days(ctx: "AppContext") -> Optional[int]:
         ).max_token_days
     except SettingsError as e:
         # Not why: that names a path, which not everybody may see, nor in the log
-        raise Unavailable("The server's settings can't be read: is its settings file valid?") from e
+        raise Unavailable(
+            "The server's settings can't be read: are its file and those in the store valid?"
+        ) from e
 
 
 def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:
