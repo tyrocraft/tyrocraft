@@ -667,27 +667,24 @@ def test_a_named_store_with_a_bad_location_or_content(ctx: AppContext, store: st
         settings_uc.import_settings(ctx, {"max_jobs": 3})
 
 
-def test_a_project_whose_store_was_moved_by_hand_goes_on_after_a_save(ctx: AppContext) -> None:
-    path = ctx.settings_path
-    assert path is not None
-    _limit(ctx, 5)
-    path.write_text(json.dumps({"store": "sqlcipher:///gone.sqlite", "assets": "store"}))
-    settings_uc.import_settings(ctx, {"max_jobs": 3})  # names the store in use again
-    with pytest.raises(BadRequest, match="at most 5 days"):
-        access.create_token(ctx, "x", "alex", expires="never")
-
-
 def test_no_save_gives_up_a_limit_in_a_store_that_is_missing(ctx: AppContext) -> None:
     path = ctx.settings_path
     assert path is not None
+    named = path.read_text()
     path.write_text(json.dumps({"store": "sqlcipher:///gone.sqlite", "assets": "store"}))
     before = path.read_text()
-    with pytest.raises(Invalid) as refused:
-        settings_uc.import_settings(ctx, {"max_jobs": 3})
-    assert list(refused.value.errors or {}) == ["max_token_days"]
-    assert path.read_text() == before
-    settings_uc.import_settings(ctx, {"max_jobs": 3, "max_token_days": None})  # says so
-    assert access.create_token(ctx, "x", "alex", expires="never")
+    shown = settings_uc.get_settings(ctx).settings.to_dict()  # with the limit null
+    for save, document in (
+        (settings_uc.import_settings, {"max_jobs": 3}),
+        (settings_uc.import_settings, {"max_token_days": None}),
+        (settings_uc.save_settings, {**shown, "max_jobs": 3}),
+    ):
+        with pytest.raises(Invalid) as refused:
+            save(ctx, document)
+        assert "put the file right" in str(refused.value.errors)
+        assert path.read_text() == before
+    path.write_text(named)
+    assert settings_uc.import_settings(ctx, {"max_jobs": 3}).settings.max_jobs == 3
 
 
 def test_another_store_doesnt_take_the_settings_out_of_the_file(tmp_path: Path) -> None:

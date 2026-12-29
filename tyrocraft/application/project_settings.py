@@ -119,10 +119,6 @@ class SettingsError(ValueError):
         self.errors = errors
 
 
-class StoreMissing(SettingsError):
-    """There is no store where the settings file says."""
-
-
 #: The framework's own MCP server in the bundled ``mcp.json``
 OWN_MCP_SERVER = "tyrocraft"
 
@@ -673,8 +669,8 @@ def latest_limits(
     moved. Where none are kept, those of ``settings`` count.
 
     Raises:
-        StoreMissing: There is no store where the file says, so nobody knows them
-        SettingsError: The file, or the store that it names, can't be read
+        SettingsError: The file, or the store that it names, can't be read or is missing: nobody
+            knows them
     """
     if path is None or not path.is_file():
         return settings
@@ -691,7 +687,8 @@ def latest_limits(
             elif store_file(named) != ":memory:" and all(
                 getattr(kept, name) is None for name in SERVER_WIDE_SETTINGS
             ):  # a volume that isn't mounted, or the store was moved by hand
-                raise StoreMissing({"store": "there is none where the settings file says"})
+                why = "there is none where the settings file says: bring it back, or put the file right"
+                raise SettingsError({"store": why})
             kept = with_stored(kept, found) if found else kept
         except SettingsError:
             raise
