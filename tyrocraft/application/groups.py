@@ -131,6 +131,27 @@ class Groups:
                     return group_id
         raise NotFound("Not found")
 
+    def check(self, group_id: str) -> None:
+        """Raise ``NotFound`` if the group was deleted, by any process, since it was opened."""
+        if group_id != DEFAULT_GROUP and group_id not in self.names():
+            raise NotFound("This group was deleted meanwhile")
+
+    @contextlib.contextmanager
+    def acting_in(self, group_id: str) -> Iterator[None]:
+        """A block that acts in the group: if it is deleted before or meanwhile, what breaks
+        because its data is gone raises ``NotFound``."""
+        self.check(group_id)
+        try:
+            yield
+        except ApplicationError:
+            raise
+        except Exception as e:
+            try:
+                self.check(group_id)
+            except NotFound as gone:
+                raise gone from e
+            raise
+
     def folder(self) -> Path:
         """Where the groups are. Raises ``Unavailable`` without a place for them."""
         location = self.default.access.location

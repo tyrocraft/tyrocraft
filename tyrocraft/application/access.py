@@ -654,6 +654,7 @@ def add_user(
     Raises:
         BadRequest: The name, role or expiry isn't valid
         Conflict: The name is taken
+        NotFound: The group was deleted meanwhile
         Forbidden: The caller isn't super admin, or has to confirm it: who gets the token could
             be whoever got hold of their session
     """
@@ -674,6 +675,7 @@ def add_user(
     store = access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "add_user"):
+        ctx.groups.check(ctx.group)  # a role would outlive it
         confirm()
         if store.find_one("users", {"name": name}):
             raise Conflict(f"There is a user {name} already")
@@ -691,7 +693,7 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
 
     Raises:
         BadRequest: Unknown role
-        NotFound: No such user
+        NotFound: No such user; or the group was deleted meanwhile
         Forbidden: The caller isn't the group's admin; or only a super admin may do this
         Conflict: They are the last super admin
     """
@@ -704,6 +706,7 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
     store = access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "set_role") as person:
+        ctx.groups.check(ctx.group)  # a role would outlive it
         user = access.user(name)  # as it is now
         if (role == SUPER_ADMIN or user["super_admin"]) and not person.super_admin:
             raise Forbidden("Only a super admin can make or change a super admin")
@@ -1180,6 +1183,8 @@ def create_token(
     store = ctx.access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "create_token"):
+        if group_id is not None and group_id not in ctx.groups.names():  # deleted meanwhile
+            raise BadRequest(f"There is no group {only_group!r}")
         owner = _own_or_any(ctx, user)
         own = Caller(owner["name"], super_admin=owner["super_admin"], groups=owner["groups"])
         roles = [own.role_in(g) for g in ([group_id] if group_id else ctx.groups.names())]

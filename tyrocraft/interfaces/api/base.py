@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from typing import Annotated, Any, Dict, List, Optional, Type, TypeVar, cast
+from typing import Annotated, Any, AsyncIterator, Dict, List, Optional, Type, TypeVar, cast
 
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,7 +21,7 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
-from ...application.roles import DEFAULT_GROUP, WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
+from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
 from ...application.uses import refused
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
@@ -106,6 +106,22 @@ def authorize(request: Request) -> None:
     person.check(name, ctx.group)
 
 
+async def in_group(request: Request) -> AsyncIterator[None]:
+    """Answer 404 instead of 500 if a request fails because its group was deleted while it was
+    carried out: a dependency of every router, the first, as :func:`authorize` reads there too."""
+    try:
+        yield
+    except ApplicationError:
+        raise
+    except Exception as e:
+        ctx = context(request)
+        try:
+            await run_in_threadpool(ctx.groups.check, ctx.group)
+        except NotFound as gone:
+            raise gone from e
+        raise
+
+
 def sender(request: Request) -> Optional[Caller]:
     """Who reads an open stream, as they are now, if they still may: their session, token or role
     may have ended meanwhile. Asks the store.
@@ -137,8 +153,7 @@ async def _still_there(request: Request) -> None:
             person.check(name, ctx.group)
         request.scope[CALLER] = person
         act_as(person)
-    if ctx.group != DEFAULT_GROUP and ctx.group not in await run_in_threadpool(ctx.groups.names):
-        raise NotFound("This group was deleted meanwhile")
+    await run_in_threadpool(ctx.groups.check, ctx.group)
 
 
 async def raw_body(request: Request) -> bytes:
