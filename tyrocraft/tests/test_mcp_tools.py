@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -16,6 +18,7 @@ import httpx
 import pytest
 from openai import OpenAI
 
+from tyrocraft.application.settings import list_mcp_servers
 from tyrocraft.core import (
     AgentComponent,
     MCPConfigError,
@@ -28,6 +31,7 @@ from tyrocraft.core import (
     load_mcp_config,
 )
 from tyrocraft.core.agent_component import TOOL_BUDGET_EXHAUSTED
+from tyrocraft.core.availability import available_tools
 from tyrocraft.core.escalations import EscalationStore
 from tyrocraft.core.mcp_tools import (
     MAX_TOOL_RESULT_CHARS,
@@ -40,6 +44,7 @@ from tyrocraft.core.mcp_tools import (
     resolve_approval_handler,
 )
 from tyrocraft.core.nosql_engine import TinyDBEngine
+from tyrocraft.core.workflow_exceptions import WorkflowError
 from tyrocraft.tests.mcp_test_server import build_server
 from tyrocraft.tests.records import plain
 
@@ -972,3 +977,109 @@ def test_waiting_too_long_for_a_server_is_a_connection_error(
         else:
             with manager:
                 manager.resolve(references)
+
+
+class TestGivenUp:
+    """A server that isn't ready in time is given up, and its process ends."""
+
+    @pytest.fixture(params=["never", "late"])
+    def slow(
+        self, request: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[Tuple[Dict[str, MCPServerConfig], Callable[[], List[int]]]]:
+        """A server that answers never or after the limit, and the processes started for it."""
+        monkeypatch.setattr("tyrocraft.core.mcp_tools.CONNECT_TIMEOUT_SECONDS", 1.0)
+        pids = tmp_path / "pids"
+        script = (
+            "import os, runpy, sys, time\n"
+            "with open(sys.argv.pop(), 'a') as f: print(os.getpid(), file=f)\n"
+            f"time.sleep({600 if request.param == 'never' else 1.5})\n"
+            "runpy.run_module('tyrocraft.tests.mcp_test_server', run_name='__main__')\n"
+        )
+        entry = {
+            "command": sys.executable,
+            "args": ["-c", script, str(pids)],
+            "cwd": str(REPO_ROOT),
+        }
+
+        def started() -> List[int]:
+            return [int(pid) for pid in pids.read_text().split()] if pids.exists() else []
+
+        yield load_mcp_config({"slow": entry}), started
+        for pid in filter(_alive, started()):
+            os.kill(pid, signal.SIGKILL)
+
+    def test_by_a_manager_of_its_own(self, slow: Any) -> None:
+        servers, started = slow
+        with MCPToolManager(servers) as manager:
+            for _ in range(2):
+                with pytest.raises(ToolConnectionError, match="'slow': TimeoutError"):
+                    manager.list_tools("slow")
+        assert len(started()) == 2
+        assert not list(filter(_alive, started()))
+
+    def test_while_the_manager_stays_open(self, slow: Any) -> None:
+        servers, started = slow
+        with MCPToolManager(servers) as manager:
+            with pytest.raises(ToolConnectionError):
+                manager.list_tools("slow")
+            deadline = time.monotonic() + 10
+            while any(map(_alive, started())) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert len(started()) == 1
+            assert not list(filter(_alive, started()))
+
+    def test_by_the_tool_search(self, slow: Any) -> None:
+        servers, started = slow
+        with pytest.raises(WorkflowError, match="'slow': TimeoutError"):
+            available_tools(servers)
+        assert len(started()) == 1
+        assert not list(filter(_alive, started()))
+
+    def test_by_the_settings_page(self, slow: Any) -> None:
+        servers, started = slow
+        ctx: Any = SimpleNamespace(mcp_config=lambda: servers, mcp_servers=None)
+        (listed,) = list_mcp_servers(ctx).servers
+        assert listed.error == "Cannot connect to MCP server 'slow': TimeoutError: "
+        assert len(started()) == 1
+        assert not list(filter(_alive, started()))
+
+    def test_by_a_run_and_its_retries(self, slow: Any) -> None:
+        servers, started = slow
+        node = {
+            "node_id": "call",
+            "node_type": "tool",
+            "dependencies": [],
+            "tool_config": {"server": "slow", "tool": "add"},
+            "input_mapping": {},
+            "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+            "error_handling": {"strategy": "retry", "max_retries": 1},
+        }
+
+        async def run() -> Any:
+            result = await WorkflowEngine(mcp_servers=servers).execute_async(_workflow(node), {})
+            # Checked on the run's loop: its end would cancel, and so close, what is left
+            return result, list(filter(_alive, started()))
+
+        result, left = asyncio.run(run())
+        assert not result.success
+        assert "'slow': TimeoutError" in result.error
+        assert len(started()) == 2
+        assert not left
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_closing_a_connection_that_was_just_created() -> None:
+    async def close() -> None:
+        (config,) = load_mcp_config({"calc": build_server([])}).values()
+        connection = _Connection(config)
+        await connection.close()
+        assert connection._task.done()
+
+    asyncio.run(close())
