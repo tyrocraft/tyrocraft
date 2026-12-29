@@ -309,10 +309,11 @@ def create_app(
             if schedule_interval_seconds is not None:
                 schedules_uc.ship_schedules(project)
                 scheduler.start()
-            if run_worker:  # also picks up runs queued while no worker ran
+            if project.run_worker:  # also picks up runs queued while no worker ran
                 project.worker()
             return scheduler
 
+        ctx.run_worker, app.state.stopping = run_worker, False  # the app may have stopped before
         # Opening the store and stopping threads block: keep them off the event loop
         scheduler = app.state.scheduler = await run_in_threadpool(start, ctx)
         await run_in_threadpool(ctx.groups.start, lambda project: start(project).stop)

@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Iterator, List
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.testclient import TestClient
 
 from tyrocraft import cli
 from tyrocraft.application import escalations as escalations_uc
@@ -24,6 +25,7 @@ from tyrocraft.application.errors import Conflict
 from tyrocraft.interfaces import commands
 from tyrocraft.interfaces.client import LocalClient
 from tyrocraft.runtime.worker import JOBS_COLLECTION
+from tyrocraft.studio import create_app
 from tyrocraft.tests.test_example_workflows import EXAMPLES_DIR
 
 FLOW = "expense_approval.json"
@@ -212,54 +214,91 @@ def test_a_worker_hands_its_runs_back_on_sigterm(
 
 
 OPEN_PAGE = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-UNFINISHED = (
-    "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-    "Content-Type: application/json\r\nContent-Length: 9\r\n\r\n"
+UNFINISHED = (  # the Studio asks for the body, which never comes
+    "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+    "Content-Length: 9\r\nExpect: 100-continue\r\n\r\n"
 )
 
 
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
 @pytest.mark.parametrize(
-    "request_, cut_off", [(OPEN_PAGE, False), (UNFINISHED, True)], ids=["page", "unfinished"]
+    "request_, answer, cut_off",
+    [(OPEN_PAGE, b"200 OK", False), (UNFINISHED, b"100 Continue", True)],
+    ids=["page", "unfinished"],
 )
 def test_a_studio_hands_its_runs_back_while_connections_are_open(
-    project: Path, contexts: Callable[[], AppContext], request_: str, cut_off: bool, name: str
+    project: Path,
+    contexts: Callable[[], AppContext],
+    request_: str,
+    answer: bytes,
+    cut_off: bool,
+    name: str,
 ) -> None:
     """Docker kills it 10 seconds after SIGTERM."""
     ctx = contexts()
     ctx.run_worker = False
     run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+    log = project / "log"
 
     def works() -> bool:
-        assert process.poll() is None, process.communicate()[1]
+        assert process.poll() is None, log.read_text()
         return runs_uc.get_run(ctx, run_id).status == "suspended"
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     options = ["--no-browser", "--no-login", "--store", str(project / "s.sqlite")]
-    process = subprocess.Popen(
-        [sys.executable, "-c", MAIN, "studio", *options, "--port", str(port)],
-        cwd=project,
-        stderr=subprocess.PIPE,
-        text=True,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
-    )
+    with log.open("w") as stderr:
+        process = subprocess.Popen(
+            [sys.executable, "-c", MAIN, "studio", *options, "--port", str(port)],
+            cwd=project,
+            stderr=stderr,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
+        )
     try:
         _wait_for(works, 90)  # a Studio starts slowly on a busy machine
         with _wait_for(lambda: _connection(port)) as connection:
             connection.sendall(request_.encode())
-            if not cut_off:
-                assert b"200 OK" in connection.recv(100)
-            time.sleep(0.5)  # the Studio has read it
+            assert answer in connection.recv(100)
             process.send_signal(getattr(signal, name))
-            _, log = process.communicate(timeout=20)  # less than a page stays open
+            process.wait(20)  # less than a page stays open
     finally:
         process.kill()
+        process.wait()
     store = ctx.run_store()
     store.refresh()
     assert (store.find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"] == "queued"
-    assert ("Traceback" in log) is cut_off  # an open page is nothing unusual
+    assert ("Traceback" in log.read_text()) is cut_off  # an open page is nothing unusual
+
+
+def test_no_worker_takes_what_a_stopping_studio_handed_back(
+    contexts: Callable[[], AppContext],
+) -> None:
+    ctx = contexts()
+    ids = [_suspended(ctx)]
+    ctx.hand_back()
+    began = time.monotonic()
+    ids.append(str(runs_uc.start_run(ctx, FLOW, _input())))  # by a request that is still open
+    assert time.monotonic() - began < 5  # it doesn't wait for a worker
+    time.sleep(0.5)
+    jobs = ctx.run_store().find(JOBS_COLLECTION)
+    assert {job["run_id"]: job["status"] for job in jobs} == dict.fromkeys(ids, "queued")
+
+
+@pytest.mark.parametrize("run_worker", [True, False])
+def test_an_app_that_starts_again_works_again(project: Path, run_worker: bool) -> None:
+    app = create_app(
+        project / "s.sqlite", workflows_dir=project / "workflows", run_worker=run_worker
+    )
+    ctx: AppContext = app.state.ctx
+    with TestClient(app):
+        ctx.hand_back()
+        app.state.stopping = True
+    with TestClient(app):
+        assert (ctx.run_worker, app.state.stopping) == (run_worker, False)
+        run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+        status = "suspended" if run_worker else "queued"
+        _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == status)
 
 
 def _connection(port: int) -> Any:

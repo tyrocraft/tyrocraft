@@ -2,6 +2,8 @@
 
 import json
 import re
+import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -28,7 +30,7 @@ from tyrocraft.application import (  # noqa: E402
     runs,
     schedules,
 )
-from tyrocraft.application.context import AppContext  # noqa: E402
+from tyrocraft.application.context import MCP_URL_VARIABLE, AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
     BadRequest,
     Conflict,
@@ -272,6 +274,62 @@ def test_the_mcp_server_of_each_group(ctx: AppContext, monkeypatch: Any) -> None
         assert "sales_only" in ask(run, "group=sales", "tools/call", listed).text
         for group in ("group=support", "", "group=nosuch"):
             assert ask(run, group).status_code in (401, 404), group
+
+
+def test_a_stopping_studio_fails_no_run_that_calls_it(ctx: AppContext, monkeypatch: Any) -> None:
+    """The run waits at the Studio's own MCP server, which cuts its call off."""
+    from tyrocraft.application.workflows import save_workflow
+
+    arguments = {"after": 100_000, "wait_seconds": 25}
+    follow = {
+        "node_id": "follow",
+        "node_type": "tool",
+        "dependencies": [],
+        "tool_config": {"server": OWN_MCP_SERVER, "tool": "get_execution_events"},
+        "input_mapping": {
+            "run_id": {"from": "workflow_input.run_id"},
+            **{name: {"value": value} for name, value in arguments.items()},
+        },
+    }
+    sales, asks = _in(ctx, "sales"), ctx.run_id  # type: ignore[attr-defined]
+    calls = json.dumps({**_workflow(follow), "workflow_id": "calls"})
+    save_workflow(sales, "calls.json", calls.encode(), None, "sam")
+    store, started = sales.store, []
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setenv(MCP_URL_VARIABLE, f"http://127.0.0.1:{port}/mcp")
+    # It remembers a signal for the whole process, and ends the streams of later tests
+    monkeypatch.setattr("sse_starlette.sse.AppStatus.should_exit", False)
+
+    def start_and_stop() -> None:
+        try:
+            project = _in(ctx, "sales")
+            with _as(ctx, "sam"):
+                started.append(runs.start_run(project, "calls.json", {"run_id": asks}))
+            deadline = time.monotonic() + 30
+            while not [n for n in runs.get_run(project, started[0]).nodes if n.status == "running"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            time.sleep(1)  # the call has arrived
+        finally:
+            signal.raise_signal(signal.SIGINT)
+
+    stopping = threading.Thread(target=start_and_stop)
+    app, close = ctx.app, ctx.close  # type: ignore[attr-defined]
+    monkeypatch.setattr(ctx, "close", lambda: (time.sleep(2), close()))  # as with many groups
+    # uvicorn sends the signal on: an earlier test may have left a handler that ends the process
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        cli._serve(app, stopping.start, lambda: None, host="127.0.0.1", port=port)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    stopping.join()
+    with open_store(store) as left:
+        jobs = {job["run_id"]: job["status"] for job in left.find("jobs")}
+        [run] = left.find("workflow_runs", {"run_id": started[0]})
+    assert (run["status"], run.get("error")) == ("running", None)  # goes on later
+    assert jobs == {asks: "queued", started[0]: "queued"}
 
 
 def test_whoever_isnt_logged_in_learns_no_names(ctx: AppContext) -> None:

@@ -305,7 +305,11 @@ class Groups:
         """Whether the runs of all groups leave no room for another (:attr:`max_jobs`)."""
         if self.max_jobs is None:
             return False
-        return sum(c.active_jobs() for c in [self.default, *self._open.values()]) >= self.max_jobs
+        return sum(c.active_jobs() for c in self.opened()) >= self.max_jobs
+
+    def opened(self) -> List["AppContext"]:
+        """The projects that are open now, with ``default``."""
+        return [self.default, *list(self._open.values())]
 
     # ------------------------------------------------------------------ changing them
 
