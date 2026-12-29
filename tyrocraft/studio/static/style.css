@@ -424,7 +424,7 @@ details.menu { position: relative; }
 #groups .menu-items { left: 0; right: auto; max-height: 70vh; overflow-y: auto; }
 #groups .group-name { max-width: var(--w-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #me summary { position: relative; }
-.mark-dot { position: absolute; top: 2px; right: 2px; width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--bad-line); }
+.mark-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--bad-line); }
 /* What the role doesn't allow: it can be reached, and says why */
 .denied, .denied:hover { opacity: .55; cursor: not-allowed; }
 #notice > .notice { margin: var(--space-4) auto 0; max-width: var(--page-w); }
@@ -1407,7 +1407,7 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   .brand { font-size: var(--text-m); }
   header { flex-wrap: nowrap; }
   header .live { font-size: 0; gap: 0; }
-  #groups .group-name { max-width: 90px; }
+  #groups .group-name { max-width: var(--w-2xs); }
   header:has(#groups:not([hidden])) .brand { font-size: 0; gap: 0; } /* the group's name instead */
   header nav {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; justify-content: space-around; gap: 0;

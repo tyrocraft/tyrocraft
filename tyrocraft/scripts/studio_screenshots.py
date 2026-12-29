@@ -15,6 +15,7 @@ and Playwright with a Chromium.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import socket
@@ -27,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "tyrocraft" / "studio" / "static" / "guide"
@@ -49,6 +50,8 @@ class Shot:
     clip: str = ""  # CSS selector of the part to show (default: the window)
     click: str = ""  # name of a button to click first
     choose: Tuple[Tuple[str, str], ...] = ()  # (name, value) of selects to choose from
+    menu: str = ""  # CSS selector of a menu to open first
+    team: bool = False  # of the Studio with a login and several groups
 
 
 SHOTS: Dict[str, Shot] = {
@@ -68,6 +71,10 @@ SHOTS: Dict[str, Shot] = {
     "editor": Shot("/workflows/reply_approval.json", click="Edit"),
     "failed-run": Shot("/runs/{rejected_run}"),
     "analytics": Shot("/analytics/reply_approval"),
+    "groups": Shot("/", menu="#groups summary", team=True),
+    "tokens": Shot("/settings", clip='section[aria-label="Your tokens"]', team=True),
+    "members": Shot("/members", team=True),
+    "users": Shot("/users", team=True),
 }
 
 
@@ -126,9 +133,79 @@ def _seed(client: Any) -> Dict[str, str]:
 
 
 @contextmanager
+def _served(app: Any) -> Iterator[str]:
+    """The app, already started, on a free local port: its URL."""
+    import uvicorn
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    # Idle connections stay open: Playwright may reuse one just as the server closes it
+    config = uvicorn.Config(app, log_level="warning", lifespan="off", timeout_keep_alive=300)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        _wait_for(lambda: server.started)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+@contextmanager
+def _team_studio(folder: Path) -> Iterator[Tuple[str, Callable[[], str]]]:
+    """A Studio with a login and three groups: its URL, and what makes one-time login links."""
+    from fastapi.testclient import TestClient
+
+    from tyrocraft.application import access, groups, runs
+    from tyrocraft.application.project_settings import create_served_project
+    from tyrocraft.studio import create_app
+
+    settings = folder / "team" / "studio.json"
+    settings.parent.mkdir()
+    with _config_folder(folder / "config"):  # a key of its own, not the account's
+        create_served_project(settings)
+        app = create_app(settings_path=settings, login=True)
+        ctx = app.state.ctx
+        with TestClient(app):
+            access.add_user(ctx, "alex", "super_admin")
+            people = {"sales": ("dana", "sam", "kim"), "support": ("lee", "noor")}
+            for group, names in people.items():
+                groups.create_group(ctx, group)
+                project = ctx.groups.open(ctx.groups.find(group))
+                for name, role in zip(names, ("admin", "creator", "runner"), strict=False):
+                    access.add_user(project, name, role)
+            access.set_role(project, "sam", "viewer")
+            access.create_token(ctx, "laptop", "alex")
+            access.create_token(ctx, "assistant", "alex", 365, "sales", "runner")
+            asks = "prebuilt:templates/expense_approval.json"
+            example = json.loads(
+                (WORKFLOW.parent / "expense_approval.json").read_text(encoding="utf-8")
+            )["workflow_input"]["examples"][0]
+            run_id = runs.start_run(project, asks, example)
+            store = project.run_store()
+            _wait_for(lambda: store.count("workflow_escalations", {"run_id": run_id}))
+            with _served(app) as url:
+                yield url, lambda: access.login_link(ctx, "alex").path
+
+
+@contextmanager
+def _config_folder(folder: Path) -> Iterator[None]:
+    """A block in which this account's configuration is in ``folder``."""
+    before = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = str(folder)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["XDG_CONFIG_HOME"]
+        else:
+            os.environ["XDG_CONFIG_HOME"] = before
+
+
+@contextmanager
 def _demo_studio(folder: Path) -> Iterator[tuple[str, Dict[str, str]]]:
     """A Studio with demo runs on a free local port: its URL and the demo's IDs."""
-    import uvicorn
     from fastapi.testclient import TestClient
 
     from tyrocraft.studio import create_app
@@ -146,19 +223,10 @@ def _demo_studio(folder: Path) -> Iterator[tuple[str, Dict[str, str]]]:
     # As from this machine: the Studio refuses other names
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 0)) as client:
         ids = _seed(client)
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        # Idle connections stay open: Playwright may reuse one just as the server closes it
-        config = uvicorn.Config(app, log_level="warning", lifespan="off", timeout_keep_alive=300)
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
         try:
-            _wait_for(lambda: server.started)
-            yield f"http://127.0.0.1:{sock.getsockname()[1]}", ids
+            with _served(app) as url:
+                yield url, ids
         finally:
-            server.should_exit = True
-            thread.join(10)
             cancel = f"/api/runs/{ids['waiting_run']}/cancel"  # or it outlives its store
             client.post(cancel, json={"responder": "Sam Lee"})
             _wait_for(
@@ -172,13 +240,22 @@ def take(images: Path) -> List[str]:
     """Take every screenshot into ``images``; the names of those that look different now."""
     images.mkdir(parents=True, exist_ok=True)
     seeded_at = time.time()
-    with tempfile.TemporaryDirectory() as folder, _demo_studio(Path(folder)) as (url, ids):
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        _demo_studio(Path(folder)) as (url, ids),
+        _team_studio(Path(folder)) as (team_url, link),
+    ):
         shots = {
-            name: {**asdict(shot), "page": shot.page.format(**ids)} for name, shot in SHOTS.items()
+            name: {
+                **asdict(shot),
+                "url": f"{team_url}/?group=sales" if shot.team else f"{url}/",
+                "login": f"{team_url}{link()}" if shot.team else None,
+                "page": shot.page.format(**ids),
+            }
+            for name, shot in SHOTS.items()
         }
         runs = [run_id for name, run_id in ids.items() if name.endswith("_run")]
         job = {
-            "url": url,
             "images": str(images),
             "shots": shots,
             "runs": runs,

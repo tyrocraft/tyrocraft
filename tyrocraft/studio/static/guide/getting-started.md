@@ -21,7 +21,7 @@ A new Studio lists the **First steps** on its Runs page: your name, a model, and
 
 ## Set your name
 
-If you log in, the Studio knows your name: skip this. Your name and **Log out** are behind the icon at the top right.
+If you log in, the Studio knows your name: skip this. Your name and **Log out** are behind the icon at the top right. What you may do depends on [your role](roles-and-groups.md).
 
 Without a login, do this first: without a name you can't answer requests or cancel runs.
 

@@ -190,13 +190,13 @@ const roleSelect = (roles, value, label, onchange) => {
 
 function renderMembers(data) {
   const message = el("div", { role: "alert" });
-  const url = (name) => `api/users/${encodeURIComponent(name)}/role`;
+  const roleOf = (name) => `api/users/${encodeURIComponent(name)}/role`;
   const name = el("input", { type: "text", required: "", autocomplete: "off", spellcheck: "false" });
   const role = select(ROLES.slice(0, 4).map((r) => [r, `${r}: ${ROLE_WORDS[r]}`]));
   role.value = "runner";
   const set = async (who, value, from) => {
     if (who === session.name && !session.super_admin && !confirm(`Change your own role to ${value}? You may not be able to take it back.`)) { from(); return; }
-    if (await change(message, "PUT", url(who), { role: value })) { typed = false; if (who === session.name) await loadSession(); route(); } else from();
+    if (await change(message, "PUT", roleOf(who), { role: value })) { typed = false; if (who === session.name) await loadSession(); route(); } else from();
   };
   show(pageHead("Members", `Who works in the group ${data.group}. Super admins aren't listed: they have every group.`),
     el("form", { class: "access-form", "data-unsaved": "", onsubmit: (event) => { event.preventDefault(); set(name.value.trim(), role.value, () => name.focus()); } },

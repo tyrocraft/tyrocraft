@@ -97,6 +97,8 @@ By default, everyone in a group sees its runs, and every runner can cancel them 
 
 ## Groups
 
+In the Studio, the menu behind the person icon has pages for all of this: your tokens, the members of a group, and users and groups. The [user guide](../../tyrocraft/studio/static/guide/roles-and-groups.md) explains them.
+
 A group is **a project of its own**, with its own encrypted store, settings, MCP servers, schedules, worker and log. Whoever has no role in a group learns nothing of it: every request gets the same 404, whether there is something or not. Groups need a [served project](stores.md#encrypted-stores); what is there already is the group `default`.
 
 ```bash
