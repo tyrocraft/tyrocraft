@@ -230,11 +230,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backing_up.add_argument("target", type=Path, help="The new file")
     _add_project_choice(backing_up)
+    showing = store_actions.add_parser(
+        "key", help="Say where the key of this account's encrypted stores is"
+    )
+    showing.add_argument("--show", action="store_true", help="Print the key itself")
     init = commands.add_parser(
         "init", help="Start a project: a folder with a workflow, an example input and settings"
     )
     init.add_argument(
         "directory", nargs="?", type=Path, default=Path(), help="Where (default: this folder)"
+    )
+    init.add_argument(
+        "--served",
+        action="store_true",
+        help="A project for several people instead: everything in an encrypted store, no files",
     )
     init.add_argument("--base-url", metavar="URL", help="The model server, for the settings")
     init.add_argument("--model", help="The model, for the settings (needs --base-url)")
@@ -280,7 +289,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _assets(parser, args)
         return
     if args.command == "store":
-        {"copy": _copy_store, "backup": _back_up_store}[args.action](parser, args)
+        {"copy": _copy_store, "backup": _back_up_store, "key": _show_key}[args.action](parser, args)
         return
 
     if args.command == "mcp":
@@ -385,6 +394,13 @@ def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     from .core import PREBUILT_WORKFLOWS_DIR
 
     root: Path = args.directory
+    if args.served:
+        if args.base_url or args.model:
+            parser.error("--served: set the model server later, on the Settings page")
+        if not _create_served(parser, root / SETTINGS_FILE):
+            parser.error(f"there is a project in {root}")
+        print(f"Open it in the browser:\n  tyrocraft studio --settings {root / SETTINGS_FILE}")
+        return
     workflow = PREBUILT_WORKFLOWS_DIR / "templates" / "single_task_summary.json"
     text = workflow.read_text(encoding="utf-8")
     example = json.dumps(json.loads(text)["workflow_input"]["examples"][0], indent=2)
@@ -501,8 +517,8 @@ def _add_studio_options(parser: argparse._ActionsContainer) -> None:
         type=Path,
         metavar="FILE",
         help="Settings file the Settings page edits (default: studio.json beside --store, "
-        "else in the current directory, else ~/.tyrocraft/studio.json, created with "
-        "a SQLite store that keeps the assets too); "
+        "else in the current directory, else ~/.tyrocraft/studio.json; the Studio creates a missing "
+        "one, with an encrypted store that keeps the assets too); "
         "the flags above override it until the next save there",
     )
 
@@ -681,17 +697,20 @@ def _from_studio_options(
     settings_path: Optional[Path]
     if args.settings:
         settings_path = args.settings
+        if args.store is None and args.command in ("studio", "worker"):
+            _create_served(parser, args.settings)
     elif args.store:
         settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE
     elif Path(SETTINGS_FILE).is_file():
         settings_path = Path(SETTINGS_FILE)
-    elif home_settings(create=False).is_file():
+    elif home_settings().is_file():
         settings_path = home_settings()
     elif reads:
         settings_path, store = None, "sqlite:///:memory:"
         assets = assets or ("files" if args.workflows or args.schemas or args.prompts else "store")
     else:
         settings_path = home_settings()
+        _create_served(parser, settings_path, "workflow_status.sqlite")
         if args.command != "studio":
             print(f"Using the project in {settings_path.parent}", file=sys.stderr)
     try:
@@ -711,6 +730,22 @@ def _from_studio_options(
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")
+
+
+def _create_served(
+    parser: argparse.ArgumentParser, path: Path, store: str = "studio.sqlite"
+) -> bool:
+    """Create the served project of the settings file ``path``, unless there is one."""
+    from .application.project_settings import SettingsError, create_served_project
+    from .core.nosql_engine import StoreFormatError
+
+    try:
+        said = create_served_project(path, store)
+    except (OSError, StoreFormatError, SettingsError) as e:
+        parser.error(f"can't create the project in {path.parent}: {e}")
+    if said:
+        print(said, file=sys.stderr)
+    return said is not None
 
 
 def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -885,6 +920,18 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
     verb = "Would copy" if args.dry_run else "Copied"
     print(f"{verb} {total} documents to {args.target}" + (f": {detail}" if detail else ""))
+
+
+def _show_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``store key``: where the key is, or the key."""
+    from .core.nosql_engine import StoreKeyError
+    from .core.sqlcipher_engine import key_place, store_key
+
+    try:
+        key = store_key()
+    except StoreKeyError as e:
+        parser.error(str(e))
+    print(key if args.show else f"The key of your encrypted stores is in {key_place()}")
 
 
 def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

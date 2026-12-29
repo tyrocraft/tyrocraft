@@ -248,7 +248,7 @@ Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.va
 ## Project settings
 
 The **Project** part of the Settings page is kept in `studio.json` beside `--store`
-(without `--store`, in the current directory if there is one there, else in `~/.tyrocraft/`, created on first use with `{"store": "sqlite:///workflow_status.sqlite", "assets": "store"}`, so the one database keeps your runs and your [assets](project-assets.md);
+(without `--store`, in the current directory if there is one there, else in `~/.tyrocraft/`, created on first use with `{"store": "sqlcipher:///workflow_status.sqlite", "assets": "store"}`, so the one database keeps your runs and your [assets](project-assets.md);
 or the file given with `--settings FILE`).
 Relative paths are relative to the file, so you can commit it with your workflows.
 **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path).

@@ -1,0 +1,282 @@
+"""Served projects: encrypted by default, with a key outside the project."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+from unittest.mock import Mock
+
+import pytest
+
+pytest.importorskip("sqlcipher3")
+pytest.importorskip("starlette")
+
+from starlette.testclient import TestClient  # noqa: E402
+
+from tyrocraft import cli  # noqa: E402
+from tyrocraft.application import access  # noqa: E402
+from tyrocraft.application.context import AppContext  # noqa: E402
+from tyrocraft.application.errors import Conflict  # noqa: E402
+from tyrocraft.application.project_settings import load_settings  # noqa: E402
+from tyrocraft.core.nosql_engine import open_store  # noqa: E402
+from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, key_file  # noqa: E402
+
+SECRET = "ACME pays 4711 euros"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: Any) -> Iterator[Path]:
+    """A new computer: nothing in the home folder; the working directory is elsewhere."""
+    folder = tmp_path / "home"
+    folder.mkdir()
+    (tmp_path / "cwd").mkdir()
+    monkeypatch.chdir(tmp_path / "cwd")
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr(cli, "_keep_token", Mock())
+    yield folder
+
+
+def _studio(monkeypatch: Any, *flags: str) -> TestClient:
+    monkeypatch.setattr("uvicorn.run", served := Mock())
+    cli.main(["studio", *flags])
+    return TestClient(served.call_args.args[0])
+
+
+def _ctx(http: TestClient) -> AppContext:
+    ctx: AppContext = http.app.state.ctx  # type: ignore[attr-defined]
+    return ctx
+
+
+def test_a_new_computer_gets_an_encrypted_project(
+    home: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    http = _studio(monkeypatch)
+    said = capsys.readouterr().err
+    key = key_file()
+    assert key == home / ".config" / "tyrocraft" / "store.key"
+    assert str(key) in said and "nobody can read" in said
+    assert key.read_text().strip() not in said
+    assert key.stat().st_mode & 0o077 == 0
+    ctx = _ctx(http)
+    ctx.run_store().insert("runs", {"input": SECRET})
+    access.add_user(ctx, "somebody-known", "runner")
+    ctx.close()
+    project = home / ".tyrocraft"
+    names = {f.name for f in project.iterdir()}
+    assert {"studio.json", "workflow_status.sqlite", "access.sqlite"} <= names
+    for file in project.iterdir():  # a copy of the folder gives nothing away
+        content = file.read_bytes()
+        for text in (SECRET, key.read_text().strip(), "somebody-known"):
+            assert text.encode() not in content, file
+    http = _studio(monkeypatch)  # the next start opens it, and says nothing about a key
+    assert "key" not in capsys.readouterr().err
+    assert _ctx(http).run_store().find("runs")[0]["input"] == SECRET
+    _ctx(http).close()
+
+
+def test_a_missing_key_is_named_and_never_replaced(
+    home: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    kept = key_file().read_text()
+    key_file().unlink()
+    capsys.readouterr()
+    for command in (["studio"], ["runs", "list"], ["users", "list"], ["store", "key"]):
+        with pytest.raises(SystemExit):
+            cli.main(command)
+        said = capsys.readouterr().err
+        assert str(key_file()) in said, command
+        if command != ["store", "key"]:
+            assert "workflow_status.sqlite" in said, command
+        assert not key_file().exists(), command
+    key_file().write_text("ab" * 32)
+    with pytest.raises(SystemExit):
+        cli.main(["runs", "list"])
+    assert "isn't that of" in capsys.readouterr().err
+    key_file().write_text(kept)
+    cli.main(["runs", "list"])
+
+
+def test_the_variable_wins_and_store_key_shows_it(
+    home: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    capsys.readouterr()
+    cli.main(["store", "key"])
+    assert str(key_file()) in capsys.readouterr().out
+    cli.main(["store", "key", "--show"])
+    assert capsys.readouterr().out == key_file().read_text()
+    monkeypatch.setenv(KEY_VARIABLE, "cd" * 32)
+    cli.main(["store", "key"])
+    assert KEY_VARIABLE in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["runs", "list"])
+
+
+def test_a_key_that_others_can_read_is_put_right(home: Path, monkeypatch: Any, caplog: Any) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key_file().chmod(0o644)
+    cli.main(["runs", "list"])
+    assert key_file().stat().st_mode & 0o077 == 0 and "Others could read" in caplog.text
+
+
+def test_a_second_project_uses_the_same_key(home: Path, monkeypatch: Any, capsys: Any) -> None:
+    cli.main(["init", "--served", "a"])
+    key = key_file().read_text()
+    cli.main(["init", "--served", "b"])
+    assert key_file().read_text() == key
+    assert load_settings(Path("a/studio.json")).store == "sqlcipher:///studio.sqlite"
+    with pytest.raises(SystemExit):
+        cli.main(["init", "--served", "a"])
+    http = _studio(monkeypatch, "--settings", "b/studio.json")
+    assert Path("b/studio.sqlite").is_file()
+    _ctx(http).close()
+
+
+def test_projects_of_earlier_versions_open_unchanged(home: Path, monkeypatch: Any) -> None:
+    folder = home / ".tyrocraft"
+    folder.mkdir()
+    earlier = {"store": "sqlite:///workflow_status.sqlite", "assets": "store"}
+    (folder / "studio.json").write_text(json.dumps(earlier))
+    http = _studio(monkeypatch)
+    _ctx(http).run_store().insert("runs", {"n": 1})
+    _ctx(http).close()
+    with open_store(folder / "workflow_status.sqlite") as plain:
+        assert plain.count("runs") == 1
+    assert (folder / "access.sqlite").read_bytes().startswith(b"SQLite format 3")
+    assert not key_file().exists()
+
+
+@pytest.mark.parametrize("with_settings", [False, True])
+def test_the_volume_of_an_earlier_container(
+    home: Path, monkeypatch: Any, with_settings: bool
+) -> None:
+    data = Path("data").resolve()
+    data.mkdir()
+    with open_store(data / "studio.sqlite") as plain:
+        plain.insert("runs", {"n": 1})
+    if with_settings:  # saved on the Settings page there
+        saved = {"store": f"sqlite:///{data}/studio.sqlite", "assets": "store", "max_jobs": 2}
+        (data / "studio.json").write_text(json.dumps(saved))
+    monkeypatch.setenv(KEY_VARIABLE, "file:/run/secrets/tyrocraft_store_key")  # of the image
+    http = _studio(monkeypatch, "--settings", str(data / "studio.json"))
+    ctx = _ctx(http)
+    assert ctx.run_store().count("runs") == 1 and ctx.settings.assets == "store"
+    assert ctx.settings.max_jobs == (2 if with_settings else None)
+    ctx.close()
+
+
+def test_the_container_needs_a_key(home: Path, monkeypatch: Any, capsys: Any) -> None:
+    secret = Path("secret").resolve()
+    monkeypatch.setenv(KEY_VARIABLE, f"file:{secret}")
+    Path("data").mkdir()
+    settings = ["--settings", "data/studio.json"]
+    with pytest.raises(SystemExit):
+        _studio(monkeypatch, *settings)
+    said = capsys.readouterr().err
+    assert str(secret) in said and "openssl rand -hex 32" in said and "sqlite:///" in said
+    assert list(Path("data").iterdir()) == [] and not key_file().exists()
+    secret.write_text("ef" * 32)
+    _ctx(_studio(monkeypatch, *settings)).close()
+    monkeypatch.setenv(KEY_VARIABLE, "file:/nowhere")  # or without encryption
+    Path("other").mkdir()
+    plain = ["--store", "sqlite:///other/plain.sqlite", "--assets", "store"]
+    _ctx(_studio(monkeypatch, *plain)).close()
+
+
+def test_without_the_package_the_command_line_says_so(home: Path) -> None:
+    script = (
+        "import sys; sys.modules['sqlcipher3'] = None\n"
+        "from tyrocraft.cli import main; main(sys.argv[1:])"
+    )
+    environment = {**os.environ, "HOME": str(home)}
+    for command in (["init", "--served", "x"], ["users", "add", "alex"]):
+        done = subprocess.run(
+            [sys.executable, "-c", script, *command],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=environment,
+        )
+        assert done.returncode == 2 and "studio extra" in done.stderr, done.stderr
+    assert not key_file().exists() and not Path("x/studio.json").exists()
+
+
+def test_a_project_with_files_is_for_one_person(home: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(access, "FILE_PROJECT_USERS", 1)
+    cli.main(["init", "p"])
+    ctx = AppContext.from_settings(settings_path=Path("p/studio.json"))
+    access.add_user(ctx, "alex", "admin")
+    with pytest.raises(Conflict, match="served"):
+        access.add_user(ctx, "bo", "runner")
+    assert access.local_user(ctx) is not None  # whoever starts the Studio gets in
+    ctx.close()
+
+
+def test_users_stay_encrypted_when_the_store_is_not_any_more(home: Path) -> None:
+    cli.main(["init", "--served", "p"])
+    ctx = AppContext.from_settings(settings_path=Path("p/studio.json"))
+    access.add_user(ctx, "alex", "admin")
+    ctx.close()
+    back = AppContext.from_settings("sqlite:///p/plain.sqlite", settings_path=Path("p/studio.json"))
+    assert [u["name"] for u in back.access.users()] == ["alex"]
+    back.close()
+
+
+def _run(*args: str, cwd: Optional[Path] = None) -> str:
+    done = subprocess.run(
+        [sys.executable, "-m", "tyrocraft.cli", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, (args, done.stderr)
+    return done.stdout
+
+
+def test_moving_from_files_to_a_served_project(home: Path) -> None:
+    """The steps of docs/guide/stores.md, from start to end."""
+    _run("init", "old")
+    old = Path("old")
+    (old / "prompts" / "tone.md").write_text("Be kind.")
+    (old / "mcp.json").write_text('{"mcpServers": {"mine": {"command": "x"}}}')
+    settings: Dict[str, Any] = json.loads((old / "studio.json").read_text())
+    (old / "studio.json").write_text(json.dumps({**settings, "mcp": "mcp.json", "max_jobs": 2}))
+    _run("runs", "start", "summary.json", "--input", "input.json", "--dry-run", cwd=old)
+    [run] = json.loads(_run("runs", "list", "--json", cwd=old))["runs"]
+    ctx = AppContext.from_settings(settings_path=old / "studio.json")
+    from tyrocraft.core import NodeMemory
+
+    NodeMemory(store=ctx.run_store()).propose("single_task_summary", "summarize", "Be brief.", "r")
+    access.add_user(ctx, "alex", "admin")
+    ctx.close()
+
+    steps: List[List[str]] = [
+        ["init", "--served", "../new"],
+        ["store", "copy", "sqlcipher:///../new/studio.sqlite"],
+    ]
+    for step in steps:
+        _run(*step, cwd=old)
+    Path("new/settings.json").write_text(_run("settings", "export", cwd=old))
+    new = Path("new")
+    folders = ["--workflows", "../old/workflows", "--prompts", "../old/prompts"]
+    _run("assets", "import", *folders, "--schemas", "../old/schemas", cwd=new)
+    _run("settings", "import", "settings.json", cwd=new)
+    shutil.copy(old / "access.sqlite", new)
+    shutil.rmtree(old)
+
+    assert json.loads(_run("runs", "get", run["run_id"], "--json", cwd=new))["nodes"]
+    listed = json.loads(_run("workflows", "list", "--json", cwd=new))["workflows"]
+    assert "summary.json" in {w["file"] for w in listed}
+    assert json.loads(_run("lessons", "list", "--json", cwd=new))["lessons"]
+    view = json.loads(_run("settings", "get", "--json", cwd=new))["settings"]
+    assert view["max_jobs"] == 2 and "mine" in view["mcp"]
+    users = json.loads(_run("users", "list", "--json", cwd=new))["users"]
+    assert [u["name"] for u in users] == ["alex"]
+    assert b"alex" not in (new / "access.sqlite").read_bytes()  # encrypted on the way
+    _run("users", "add", "bo", "--role", "runner", cwd=new)

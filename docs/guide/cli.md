@@ -16,7 +16,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
 | `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the bundled ones; calls to side-effecting tools wait for approval in the Inbox |
 | `--model-registry FILE` | Model registry (see populate_model_registry.py) the workflow builder chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
-| `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.tyrocraft/studio.json, created with a SQLite store that keeps the assets too); the flags above override it until the next save there |
+| `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.tyrocraft/studio.json; the Studio creates a missing one, with an encrypted store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
 | `--json` | Print the API's JSON body |
 <!-- END GENERATED: cli-options -->
@@ -33,7 +33,8 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
 | `tyrocraft store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
 | `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
-| `tyrocraft init` | `[directory]` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
+| `tyrocraft store key` | `--show` | none | Say where the key of this account's encrypted stores is |
+| `tyrocraft init` | `[directory]` `--served` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
 | `tyrocraft run` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | Run a workflow file, wait for it and print the result |
 | `tyrocraft workflows list` |  | all | List the workflows: yours, and those of the package |
 | `tyrocraft workflows get` | `file` | all | Show a workflow, whether it is valid and what input it takes |
