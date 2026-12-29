@@ -1,0 +1,131 @@
+"""Who may do what: the roles, the one table of operations, and the caller of a use case."""
+
+import getpass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Dict, Iterator, Mapping, Optional
+
+from .errors import Forbidden, NotFound
+
+#: Roles from the lowest to the highest; each may do what those before it may.
+#: ``super_admin`` is for the whole server, the others are for one group.
+VIEWER, RUNNER, CREATOR, ADMIN, SUPER_ADMIN = "viewer", "runner", "creator", "admin", "super_admin"
+GROUP_ROLES = (VIEWER, RUNNER, CREATOR, ADMIN)
+#: In :data:`OPERATIONS`: everyone who is logged in, without a role in the group
+ANYONE = "anyone"
+_RANK = {role: rank for rank, role in enumerate((ANYONE, *GROUP_ROLES, SUPER_ADMIN))}
+
+#: The group whose project is the server's own
+DEFAULT_GROUP = "default"
+
+_BY_ROLE: Dict[str, str] = {
+    # Personal tokens; what the caller may do with them, the use cases check
+    ANYONE: "list_tokens create_token revoke_token",
+    VIEWER: """
+        list_workflows get_workflow export_workflow list_schemas get_schema asset_history
+        list_runs get_run get_node_run resume_plan
+        events run_events all_events event_log run_event_log
+        analytics_overview workflow_analytics workflow_history node_analysis
+        workflow_recommendations list_recommendations list_decisions
+        list_improvement_targets improvement_evidence
+        list_escalations get_escalation list_schedules get_schedule check_schedule
+        list_lessons get_settings list_models list_tools list_builder_workflows extra_checks""",
+    RUNNER: "start_run start_draft_run resume_run cancel_run act_on_escalation validate_workflow",
+    CREATOR: """
+        save_workflow start_build build_bpmn read_bpmn
+        create_schedule update_schedule delete_schedule
+        propose_lesson review_lesson propose_lesson_change review_lesson_change change_lesson
+        delete_lesson delete_old_lessons
+        acknowledge dismiss mark_applied apply_prompt propose_recommendation
+        recommendation_action show_again record_improvement_review
+        logs list_mcp_servers""",
+    ADMIN: "save_settings list_members set_role",
+    SUPER_ADMIN: """
+        list_users add_user disable_user enable_user remove_user access_changes
+        browse copy_assets copy_store""",
+}
+#: The lowest role for each operation of ``Operations`` (``interfaces/client/protocol.py``), and
+#: for API routes with a name of their own. What isn't listed needs :data:`SUPER_ADMIN`.
+OPERATIONS: Dict[str, str] = {
+    name: role for role, names in _BY_ROLE.items() for name in names.split()
+}
+
+
+def at_least(role: Optional[str], needed: str) -> bool:
+    """Whether ``role`` (None: no role) may do what ``needed`` may."""
+    return needed == ANYONE or (role is not None and _RANK[role] >= _RANK[needed])
+
+
+def needed_role(operation: str) -> str:
+    """The lowest role that may use ``operation``."""
+    return OPERATIONS.get(operation, SUPER_ADMIN)
+
+
+@dataclass(frozen=True)
+class Caller:
+    """Who calls a use case: a user as they are now, with the limits of the token they use.
+
+    ``only_group`` and ``max_role``: the token's limits. A limited one never counts as super admin.
+    """
+
+    name: str
+    user_id: Optional[str] = None  # None: whoever runs this process
+    super_admin: bool = False
+    groups: Mapping[str, str] = field(default_factory=dict)
+    only_group: Optional[str] = None
+    max_role: Optional[str] = None
+    token_id: Optional[str] = None
+
+    @property
+    def limited(self) -> bool:
+        return self.only_group is not None or self.max_role is not None
+
+    def role_in(self, group: str) -> Optional[str]:
+        """What the caller is in ``group``: the lower of the user's role and the token's limit."""
+        if self.only_group not in (None, group):
+            return None
+        role = SUPER_ADMIN if self.super_admin else self.groups.get(group)
+        if role is None or not self.limited:
+            return role
+        return min(role, self.max_role or ADMIN, key=_RANK.__getitem__)
+
+    def check(self, operation: str, group: str) -> None:
+        """Raise unless the caller may use ``operation`` in ``group``.
+
+        Raises:
+            NotFound: They have no role there, so they don't learn whether the group exists
+            Forbidden: Their role is too low
+        """
+        role, needed = self.role_in(group), needed_role(operation)
+        if at_least(role, needed):
+            return
+        if role is None:
+            raise NotFound("Not found")
+        raise Forbidden(f"This needs the role {needed}; yours is {role}")
+
+
+_caller: ContextVar[Optional[Caller]] = ContextVar("tyrocraft_caller", default=None)
+
+
+def caller() -> Caller:
+    """Who calls: whom the server's login found (:func:`acting_as`), else whoever runs this
+    process. They can read its files, so they may do everything."""
+    found = _caller.get()
+    if found is not None:
+        return found
+    try:
+        name = getpass.getuser()
+    except (KeyError, OSError):  # an account without a name, as in a container
+        name = "local"
+    return Caller(name, super_admin=True)
+
+
+@contextmanager
+def acting_as(person: Caller) -> Iterator[None]:
+    """A block whose use cases ``person`` calls (also in threads that take over the context)."""
+    token = _caller.set(person)
+    try:
+        yield
+    finally:
+        _caller.reset(token)

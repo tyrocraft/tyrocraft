@@ -32,8 +32,11 @@ from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
 from . import workflows
+from .access import Access
+from .access import location as access_location
 from .logs import ProjectLogs
 from .project_settings import OWN_MCP_SERVER, SettingsError, StudioSettings, load_settings
+from .roles import DEFAULT_GROUP
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
@@ -128,6 +131,10 @@ class AppContext:
         #: process that has ended left behind (long-running processes)
         self.own_runs: Optional[Set[str]] = None
         self._worker: Optional[Worker] = None
+        #: The group whose project this is
+        self.group = DEFAULT_GROUP
+        #: The users, their roles and tokens
+        self.access = Access(access_location(settings_path, store))
         #: Whether the terminal shows the log from the level stored up (else warnings)
         self.terminal_logs = False
         self._logs: Optional[ProjectLogs] = None
@@ -332,6 +339,7 @@ class AppContext:
         for store in self._run_stores:
             store.close()
         self._run_stores.clear()
+        self.access.close()
 
     @contextmanager
     def status(self) -> Iterator[WorkflowStatusLogger]:

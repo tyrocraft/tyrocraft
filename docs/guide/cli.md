@@ -91,6 +91,17 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft lessons unpin` | `lesson_id` | all | Use a lesson only while it is among the most relevant |
 | `tyrocraft lessons delete` | `lesson_id` | all | Delete a lesson |
 | `tyrocraft lessons delete-old` | `--workflow-id WORKFLOW_ID` | all | Delete a workflow's lessons of earlier prompts and schemas |
+| `tyrocraft users list` |  | all | List the users with their roles |
+| `tyrocraft users members` |  | all | List who has a role in the group |
+| `tyrocraft users add` | `name` `--role ROLE` `--expires EXPIRES` | all | Add a user and print their first token, which is only shown then |
+| `tyrocraft users set-role` | `name` `role` | all | Change what a user may do |
+| `tyrocraft users disable` | `name` | all | Lock a user out; their tokens stop working at once |
+| `tyrocraft users enable` | `name` | all | Let a disabled user in again, with the tokens they had |
+| `tyrocraft users remove` | `name` | all | Delete a user and their tokens |
+| `tyrocraft users changes` | `--limit LIMIT` | all | List who changed which user, role or token, newest first |
+| `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
+| `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` | all | Create a token and print it, which is only possible then |
+| `tyrocraft tokens revoke` | `token_id` | all | Make a token invalid at once |
 | `tyrocraft models` | `--refresh` | all | List the models that can be used |
 | `tyrocraft tools` |  | all | List the tools that workflows can call |
 | `tyrocraft mcp-servers` |  | all | List the MCP servers, and whether they can be reached |

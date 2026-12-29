@@ -1489,3 +1489,119 @@ class RunEventPage(EventPage):
 
     run_id: str
     finished: bool = Field(description="The run had finished before these events were read")
+
+
+class User(Model):
+    """A person who may log in, and their role in each group."""
+
+    name: str
+    super_admin: bool = Field(description="May do everything, in every group")
+    groups: Dict[str, str] = Field(description="The role by group")
+    disabled: bool
+    created_at: str
+
+
+class UserList(Model):
+    """``GET /api/users``."""
+
+    users: List[User]
+
+
+class Member(Model):
+    """A user with a role in a group."""
+
+    name: str
+    role: str
+    disabled: bool
+
+
+class MemberList(Model):
+    """``GET /api/members``."""
+
+    group: str
+    members: List[Member]
+
+
+class Token(Model):
+    """A personal token, without the secret."""
+
+    token_id: str
+    name: str = Field(description="What it is for")
+    user: str
+    created_at: str
+    last_used_at: Optional[str] = Field(description="UTC, to within a few minutes")
+    expires_at: Optional[str] = Field(description="UTC; null: never")
+    only_group: Optional[str] = Field(description="The one group it works in; null: all")
+    max_role: Optional[str] = Field(description="The most it may do; null: what the user may")
+
+
+class NewToken(Token):
+    """A token that was just created: the only time that its secret is shown."""
+
+    token: str
+
+
+class TokenList(Model):
+    """``GET /api/tokens``."""
+
+    tokens: List[Token]
+
+
+class NewUser(Model):
+    """``POST /api/users``."""
+
+    user: User
+    token: NewToken
+
+
+class AccessChange(Model):
+    """A change of a user, role or token."""
+
+    at: str
+    by: str
+    change: str
+
+
+class AccessChanges(Model):
+    """``GET /api/access-changes``: newest first."""
+
+    changes: List[AccessChange]
+    total: int = Field(description="How many there are, beyond those listed")
+
+
+class _Strict(Model):
+    """A request in which a misspelled field is refused, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AddUserRequest(_Strict):
+    """``POST /api/users``."""
+
+    name: Any
+    role: Optional[str] = None
+    expires: Union[int, str, None] = Field(
+        default=90, description="Days until the first token expires, or never"
+    )
+
+
+class RoleRequest(_Strict):
+    """``PUT /api/users/{name}/role``."""
+
+    role: str = Field(description="viewer, runner, creator, admin, super_admin or none")
+
+
+class DisabledRequest(_Strict):
+    """``PUT /api/users/{name}/disabled``."""
+
+    disabled: bool
+
+
+class CreateTokenRequest(_Strict):
+    """``POST /api/tokens``."""
+
+    name: Any
+    user: Optional[str] = None
+    expires: Union[int, str, None] = Field(default=90, description="Days, or never")
+    only_group: Optional[str] = None
+    max_role: Optional[str] = None

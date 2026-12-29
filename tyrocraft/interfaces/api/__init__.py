@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from ...application.context import AppContext
 from ...application.errors import ApplicationError
 from . import (
+    access,
     analytics,
     escalations,
     events,
@@ -46,6 +47,7 @@ ROUTERS = (
     workflows.router,
     events.router,
     logs.router,
+    access.router,
 )
 
 
