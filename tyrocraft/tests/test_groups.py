@@ -272,6 +272,80 @@ def test_the_mcp_server_of_each_group(ctx: AppContext, monkeypatch: Any) -> None
             assert ask(run, group).status_code in (401, 404), group
 
 
+def test_whoever_isnt_logged_in_learns_no_names(ctx: AppContext) -> None:
+    http = TestClient(ctx.app)  # type: ignore[attr-defined]
+    for token in ("junk", "tyro_junk", "tyrorun_junk"):
+        for path in ("/mcp", "/api/runs"):
+            answers = {
+                (a.status_code, a.text)
+                for group in ("?group=sales", "?group=nosuch", "", "?group=a&group=sales")
+                for a in [
+                    http.post(path + group, headers={"authorization": f"Bearer {token}"})
+                    if path == "/mcp"
+                    else http.get(path + group, headers={"authorization": f"Bearer {token}"})
+                ]
+            }
+            assert len(answers) == 1 and answers.pop()[0] == 401, (token, path)
+    # nor members of others whether its project is damaged
+    sales_id = ctx.groups.find("sales")
+    ctx.groups._close(sales_id)
+    (ctx.groups.folder() / sales_id / "studio.sqlite").write_bytes(b"damaged" * 1000)
+    uma = _headers(ctx, "uma")
+    for name in ("sales", "nosuch"):
+        assert http.post(f"/mcp?group={name}", headers=uma).status_code == 404
+        assert http.get(f"/api/runs?group={name}", headers=uma).status_code == 404
+
+
+def test_an_admin_doesnt_learn_a_members_other_groups(ctx: AppContext) -> None:
+    body = {"role": "viewer"}
+    [route] = [r for r in ROUTES if r.name == "set_role"]
+    [method] = route.methods
+    path = re.sub(r"\{\w+\}", "sam", route.path)
+    answer = _http(ctx, "uma").request(method, f"{path}?group=support", json=body)
+    assert answer.status_code == 200 and answer.json()["groups"] == {"support": "viewer"}
+
+
+def test_the_error_of_a_group_is_in_no_other_ones_log(ctx: AppContext) -> None:
+    sales_id = ctx.groups.find("sales")
+    ctx.groups._close(sales_id)
+    (ctx.groups.folder() / sales_id / "studio.sqlite").write_bytes(b"damaged" * 1000)
+    support = _in(ctx, "support")
+    support.start_logs()
+    with logs.logged_for(support):
+        access.set_role(support, "sam", "viewer")  # looks for claims in every group
+    support.flush_logs()
+    assert "sales" not in str(support.run_store().find("log_records"))
+
+
+def test_a_group_that_cant_be_started_leaves_nothing_behind(ctx: AppContext) -> None:
+    ctx.groups._close(ctx.groups.find("sales"))
+    before = list(logs._started)
+
+    def start(project: AppContext) -> Any:
+        project.start_logs()
+        raise RuntimeError("no")
+
+    ctx.groups._start = start
+    for _ in range(3):
+        with pytest.raises(Unavailable):
+            _in(ctx, "sales")
+    assert logs._started == before
+
+
+def test_a_delete_that_was_interrupted_goes_on(ctx: AppContext, monkeypatch: Any) -> None:
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    monkeypatch.setattr(groups, "DELETING", groups.timedelta(0))
+    with monkeypatch.context() as broken:
+        broken.setattr(groups.shutil, "rmtree", lambda *_, **__: None)
+        broken.setattr(groups, "_stop_runs", lambda _: 1 / 0)
+        groups.delete_group(ctx, "sales", "sales")
+        assert folder.exists() and "sales" not in ctx.groups.names().values()
+    ctx.groups.sync()
+    store = ctx.access.store()
+    assert not folder.exists() and store is not None
+    assert [g["name"] for g in store.find("groups")] == ["support"]
+
+
 def test_losing_the_role_ends_everything_at_once(ctx: AppContext, monkeypatch: Any) -> None:
     monkeypatch.setattr(events_api, "STREAM_SECONDS", 60.0)
     monkeypatch.setattr(events_api, "RECHECK_SECONDS", 0.2)
@@ -425,6 +499,7 @@ def test_a_limit_for_all_groups_together(ctx: AppContext) -> None:
 
 def test_copying_a_workflow_to_another_group(ctx: AppContext) -> None:
     sales, support = _in(ctx, "sales"), _in(ctx, "support")
+    support.start_logs()
     with _as(ctx, "sam"):
         for group in ("support", "nosuch"):
             with pytest.raises(NotFound, match="Not found"):
@@ -439,6 +514,11 @@ def test_copying_a_workflow_to_another_group(ctx: AppContext) -> None:
             groups.copy_workflow(sales, "ask.json", "support")
         groups.copy_workflow(sales, "ask.json", "support", "other.json")
     assert {"ask.json", "other.json"} <= set(support.workflow_files())
+    for project in (sales, support):
+        project.flush_logs()
+    said = "Workflow other.json saved, revision 1"
+    assert said in [r["message"] for r in support.run_store().find("log_records")]
+    assert said not in [r["message"] for r in sales.run_store().find("log_records")]
 
 
 def test_the_command_line_and_client_name_a_group(

@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 RUN_TOKEN_PREFIX = "tyrorun_"
 
 
+NO_RUN_TOKEN = "This token isn't that of a run in progress"
+
+
 def starter(person: Caller) -> Optional[Dict[str, Any]]:
     """What is kept of who starts a run; None for a schedule, or somebody without a login."""
     if person.user_id is None:
@@ -66,7 +69,7 @@ def run_caller(ctx: "AppContext", token: str) -> Caller:
     found = store.find_one(RUN_TOKENS_COLLECTION, {"hash": digest(token)})
     run = found and WorkflowStatusLogger(store=store).get_run(found["run_id"], include_nodes=False)
     if not found or not run or run.status not in (QUEUED, RUNNING, SUSPENDED):
-        raise Unauthorized("This token isn't that of a run in progress")
+        raise Unauthorized(NO_RUN_TOKEN)
     by = found["starter"]
     here = partial(Caller, only_group=ctx.group, run_id=run.run_id)
     if by is None:

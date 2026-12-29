@@ -582,7 +582,9 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
                 f"set the role of {user['name']} in {ctx.groups.names()[ctx.group]} to {role or 'none'}",
             )
     _release_claims(ctx, user["name"])
-    return _user(ctx, {**user, **change})
+    # An admin learns nothing of the groups they aren't in
+    seen = {g: r for g, r in change["groups"].items() if person.role_in(g) is not None}
+    return _user(ctx, {**user, **change, "groups": seen})
 
 
 def disable_user(ctx: "AppContext", name: str) -> models.User:

@@ -40,6 +40,8 @@ with a pull request to `integration/access`, merged when CI passes.
 - Pydantic answers leave out unset fields (`exclude_unset`): give every field of a view a value, or scripts get `undefined`.
 - The header of the Studio has no room: new things go into the menu `#me`.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.
+- What runs in another project (opening it, copying to it) needs its own log context: `logged_for(project)` or a fresh `Context()`; else names of one group are in the other's log.
+- `uvicorn.Config` closes log handlers that exist already: tests that look at stored logs start the project after it (`ctx.close()` before `serving`).
 
 ## Open ends
 

@@ -14,6 +14,8 @@ import shutil
 import threading
 import time
 import uuid
+from contextvars import Context
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
 
@@ -37,7 +39,7 @@ from .errors import (
     NotFound,
     Unavailable,
 )
-from .logs import ProjectLogs
+from .logs import ProjectLogs, logged_for
 from .project_settings import SETTINGS_FILE, SettingsError, create_served_project
 from .roles import DEFAULT_GROUP, acting_as, caller
 
@@ -50,6 +52,8 @@ logger = logging.getLogger(__name__)
 SYNC_SECONDS = 2.0
 #: How long deleting a group waits for its runs to stop
 STOP_SECONDS = 10.0
+#: After this time, another process goes on with deleting a group
+DELETING = timedelta(minutes=2)
 SERVER_LOG = "server.sqlite"
 #: How other parts name an unfinished run
 _UNFINISHED = {"$in": [QUEUED, RUNNING, SUSPENDED]}
@@ -124,29 +128,20 @@ class Groups:
         """
         if group_id == DEFAULT_GROUP:
             return self.default
-        from .context import AppContext
-
-        if group_id not in self.names():
-            raise NotFound("Not found")
-        with self._guard:
+        with self._guard:  # deleting removes the files under it
+            names = self.names()
+            if group_id not in names:
+                raise NotFound("Not found")
             if (known := self._open.get(group_id)) is not None:
                 return known
-            default = self.default
+            # Of a fresh context: neither whose request it was nor their group's log are its own
             try:
-                ctx = AppContext.from_settings(
-                    settings_path=self.folder() / group_id / SETTINGS_FILE
-                )
-                ctx.join(self, group_id)
-                ctx.login, ctx.run_worker = default.login, default.run_worker
-                ctx.own_runs = None if default.own_runs is None else set()
-                ctx.terminal_logs = default.terminal_logs
-                if self._start is not None:
-                    self._stops[group_id] = self._start(ctx)
-                else:
-                    ctx.check_run_store()
+                ctx = Context().run(self._open_project, group_id)
             except Exception as e:  # damaged, without its key, its folder is gone: others go on
                 if self.problems.get(group_id) != str(e):
-                    logger.error("The group %s can't be opened: %s", self.names()[group_id], e)
+                    Context().run(
+                        logger.error, "The group %s can't be opened: %s", names[group_id], e
+                    )
                 self.problems[group_id] = str(e)
                 raise Unavailable(
                     "The project of this group can't be opened: ask a super admin"
@@ -154,6 +149,26 @@ class Groups:
             self.problems.pop(group_id, None)
             self._open[group_id] = ctx
             return ctx
+
+    def _open_project(self, group_id: str) -> "AppContext":
+        """Open a group's project, and start it once :meth:`start` was called."""
+        from .context import AppContext
+
+        default = self.default
+        ctx = AppContext.from_settings(settings_path=self.folder() / group_id / SETTINGS_FILE)
+        ctx.join(self, group_id)
+        ctx.login, ctx.run_worker = default.login, default.run_worker
+        ctx.own_runs = None if default.own_runs is None else set()
+        ctx.terminal_logs = default.terminal_logs
+        try:
+            if self._start is not None:
+                self._stops[group_id] = self._start(ctx)
+            else:
+                ctx.check_run_store()
+        except BaseException:  # what had started already ends again
+            ctx.close()
+            raise
+        return ctx
 
     def every(self) -> Iterator["AppContext"]:
         """The projects of all groups that can be opened."""
@@ -191,6 +206,10 @@ class Groups:
         with self._guard:
             for group_id in [g for g in self._open if g not in names]:
                 self._close(group_id)
+        store = self.default.access.store()
+        for left in store.find("groups") if store else []:  # by a process that ended meanwhile
+            if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
+                self._remove(left["group_id"])
         for _ in self.every():
             pass
         self._start_server_log()
@@ -305,7 +324,7 @@ class Groups:
             ctx = None
         # From here on it is gone for everybody, and other processes close it (sync)
         with store.transaction():
-            store.update("groups", {"group_id": group_id}, {"deleting": True})
+            store.update("groups", {"group_id": group_id}, {"deleting": now().isoformat()})
             for user in store.find("users"):
                 if group_id in user["groups"]:
                     left = {g: r for g, r in user["groups"].items() if g != group_id}
@@ -314,12 +333,25 @@ class Groups:
                 store.delete(collection, {"only_group": group_id})
             self.default.access.note(store, f"deleted the group {name}")
         if ctx is not None:
-            _stop_runs(ctx)
+            try:
+                _stop_runs(ctx)
+            except Exception:  # its store broke: its files go all the same
+                logger.exception("The runs of the group %s can't be stopped", name)
+        self._remove(group_id)
+        self.sync()
+
+    def _remove(self, group_id: str) -> None:
+        """Delete the files of a group that is being deleted, then its record: if that fails,
+        :meth:`sync` tries again."""
+        folder = self.folder() / group_id
         with self._guard:
             self._close(group_id)
-        shutil.rmtree(self.folder() / group_id, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
+        store = self.default.access.store()
+        if folder.exists() or store is None:
+            logger.error("The files of a deleted group can't be removed: %s", folder)
+            return
         store.delete("groups", {"group_id": group_id})
-        self.sync()
 
 
 def _stop_runs(ctx: "AppContext") -> None:
@@ -432,7 +464,7 @@ def copy_workflow(
         raise Conflict(f"There is a workflow {name} in the group already")
     text = json.dumps(json.loads(exported.content), indent=2)
     try:
-        with acting_as(person):
+        with acting_as(person), logged_for(target):
             return save_workflow(target, name, text.encode("utf-8"), None, person.name)
     except Invalid as e:
         raise Invalid(f"It isn't valid there: {e.message}", e.errors) from e

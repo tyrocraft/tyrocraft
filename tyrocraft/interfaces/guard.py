@@ -22,7 +22,7 @@ from ..application.context import AppContext
 from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthorized, Unavailable
 from ..application.logs import logged_for
 from ..application.roles import Caller, ConfirmationNeeded, acting_as
-from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
+from ..application.run_tokens import NO_RUN_TOKEN, RUN_TOKEN_PREFIX, run_caller
 
 #: The environment variable with the token that ``mcp --http`` asks for
 MCP_TOKEN_VARIABLE = "TYROCRAFT_MCP_TOKEN"
@@ -312,8 +312,8 @@ class LoginGuard:
 
             async def as_starter(scope: Scope, receive: Receive, send: Send) -> None:
                 try:
-                    ctx = await run_in_threadpool(self._project, request, None)
-                    person = await run_in_threadpool(bearer, ctx, header, True)
+                    person = await run_in_threadpool(self._bearer, request, header, True)
+                    ctx = await run_in_threadpool(self._project, request, person)
                 except (Unauthorized, NotFound, Unavailable) as e:
                     await _refuse(e)(scope, receive, send)
                     return
@@ -354,9 +354,20 @@ class LoginGuard:
         return partial(self.ctx.access.session, session_id) if session_id else None
 
     def _bearer(self, request: Request, header: str, mcp: bool) -> Caller:
-        """:func:`bearer` in the project of the request's group, which has the tokens of runs."""
-        group_id = self._group(request) if mcp else None
-        return bearer(self.ctx.groups.open(group_id) if group_id else self.ctx, header, mcp)
+        """:func:`bearer` for the request's group. Without a valid token, the answer is the same
+        whether there is such a group or not."""
+        if not mcp:
+            return bearer(self.ctx, header)
+        if header.partition(" ")[2].strip().startswith(RUN_TOKEN_PREFIX):
+            try:  # the group's own store has the tokens of its runs
+                group_id = self._group(request)
+                ctx = self.ctx.groups.open(group_id) if group_id else self.ctx
+            except (NotFound, Unavailable) as e:
+                raise Unauthorized(NO_RUN_TOKEN) from e
+            return bearer(ctx, header, mcp)
+        person = bearer(self.ctx, header)
+        person.check("list_workflows", self._group(request) or self.ctx.group)
+        return replace(person, mcp=True)
 
 
 def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
