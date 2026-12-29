@@ -569,7 +569,7 @@ def add_user(
 def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
     """Make ``role`` the user's role in the group (``none``: take it away), or make them super admin.
     A super admin who gets a role in a group is none any more. Whoever becomes one has to log in
-    anew, and their earlier tokens end.
+    anew, and their earlier tokens without limits end.
 
     Raises:
         BadRequest: Unknown role
@@ -594,7 +594,8 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
             change: Dict[str, Any] = {"super_admin": True, "groups": {}}
             if not user["super_admin"]:
                 # A session alone was enough to make them a token, or to be given one
-                store.delete("tokens", {"user_id": user["user_id"]})
+                unlimited = {"only_group": None, "max_role": None}  # others never count as one
+                store.delete("tokens", {"user_id": user["user_id"], **unlimited})
                 _end_logins(store, user["user_id"])
         else:
             if user["super_admin"]:
