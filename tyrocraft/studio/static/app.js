@@ -3677,6 +3677,7 @@ async function renderInbox(data, filter, severity) {
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer requests, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
+    onlyMine(),
     el("div", { class: "toolbar" }, tabs, severities),
     finished,
     recommended,

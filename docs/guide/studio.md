@@ -282,6 +282,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `unattended_tools` | Tools with side effects (`ledger/book`) that tool nodes call [without a question](mcp.md#mcp-tools). Set only here, never in a workflow: an imported one could allow itself the call | none | none |
 | `builder_workflows` | Workflows (`clarify.json`, `prebuilt:<file>`) that the workflow builder may [use as steps](building-workflows.md#existing-workflows-as-steps) | none | none |
 | `max_builder_workflows` | The most workflows `builder_workflows` takes | 100 | none |
+| `runs_of_others` | What viewers and runners may do with [runs that others started](access.md#runs-of-others): `act` as their role allows, only `view` them, or `hidden`. Creators and admins are exempt | `act` | none |
 | `log_level` | What the Studio and workers [store of their log](status-logging.md) and show on their terminal, from this level up: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`; a run's page shows its part | `INFO` | none |
 | `log_retention_days` | Days log records are kept | 30 | none |
 | `max_jobs` | Most runs a [worker](#workflow-studio) process executes at a time, those waiting for a person not counted | no limit | `--max-jobs` (`tyrocraft worker` only) |

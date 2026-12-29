@@ -227,21 +227,33 @@ def test_the_mcp_server_shows_no_more(ctx: AppContext, monkeypatch: Any) -> None
             answer = httpx.post(f"{url}/mcp?tools=all", json=body, headers=sent, timeout=60)
             return json.loads(answer.text.partition("data: ")[2] or answer.text)["result"]
 
+        def call(tool: Any, known: Dict[str, str]) -> str:
+            """The tool's answer with the arguments it needs, IDs of ``known`` made alike."""
+            schema = tool["inputSchema"]
+            names = {*schema.get("required", []), "workflow_id"} & set(schema["properties"])
+            values = {**full_instance(schema), **known, "workflow_id": "top_level"}
+            given = {name: values[name] for name in names}
+            text = json.dumps(ask("tools/call", {"name": tool["name"], "arguments": given}))
+            assert "has no argument" not in text and "validation error" not in text, text
+            for value in known.values():
+                text = text.replace(value, "ID")
+            return text
+
+        about_runs = 0
         for tool in ask("tools/list", {})["tools"]:
-            for known in (ids, MISSING):
-                given = {**full_instance(tool["inputSchema"]), "workflow_id": "top_level"}
-                given = {k: known.get(k, v) for k, v in given.items()}
-                text = json.dumps(ask("tools/call", {"name": tool["name"], "arguments": given}))
-                assert SECRET not in text, tool["name"]
-                if known is ids:
-                    first = text
-                    for value in ids.values():
-                        first = first.replace(value, "ID")
-                else:
-                    for value in MISSING.values():
-                        text = text.replace(value, "ID")
-                    if "run_id" in tool["inputSchema"]["properties"]:
-                        assert first == text, tool["name"]
+            for run in ("run_id", "child"):
+                found, missing = (
+                    call(tool, {**known, "run_id": known[run]}) for known in (ids, MISSING)
+                )
+                assert SECRET not in found, tool["name"]
+                if "run_id" in tool["inputSchema"]["properties"]:
+                    about_runs += 1
+                    assert found == missing, tool["name"]
+            if tool["name"] == "get_execution_status":
+                assert '\\"status\\": \\"suspended' in call(tool, _things(ctx, "bo")).replace(
+                    '\\":\\"', '\\": \\"'
+                )
+        assert about_runs >= 10
 
 
 def test_a_runs_own_calls_follow_its_starter(ctx: AppContext) -> None:
