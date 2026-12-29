@@ -252,9 +252,8 @@ class LoginGuard:
                 return
             if find is None:
                 raise Unauthorized(HOW_TO_LOG_IN)
-            person = await run_in_threadpool(find)
-            if CONFIRM_HEADER in request.headers:
-                person = await run_in_threadpool(self._confirmed, person, request)
+            again = partial(self._confirmed, find, request)
+            person = replace(await run_in_threadpool(again), again=again)
             ctx = await run_in_threadpool(self._project, request, person)
         except ConfirmationNeeded as e:
             await _refuse(e)(scope, receive, send)
@@ -294,15 +293,19 @@ class LoginGuard:
             raise NotFound("Not found")
         return self.ctx.groups.open(group_id)
 
-    def _confirmed(self, person: Caller, request: Request) -> Caller:
-        """The person, if the token sent besides is theirs and not limited."""
+    def _confirmed(self, find: Callable[[], Caller], request: Request) -> Caller:
+        """Whom ``find`` finds, confirmed if a token is sent besides, which has to be theirs and
+        not limited."""
+        person = find()
+        if CONFIRM_HEADER not in request.headers:
+            return person
         try:
             token = self.ctx.access.authenticate(request.headers[CONFIRM_HEADER].strip())
         except Unauthorized as e:
             raise ConfirmationNeeded(e.message) from e
         if token.user_id != person.user_id or token.limited:
             raise ConfirmationNeeded("This isn't a token of yours without limits")
-        return replace(person, confirmed=True)
+        return replace(person, confirmed=True, confirmed_with=token.token_id)
 
     def _without_login(self, request: Request, mcp: bool) -> ASGIApp:
         """What answers with the login switched off: the app for this machine, and for the calls

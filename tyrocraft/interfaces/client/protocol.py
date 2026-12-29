@@ -1330,7 +1330,7 @@ class Operations:
     @operation
     @staticmethod
     def add_user(
-        name: str, role: Optional[str] = None, expires: Optional[str] = "90"
+        name: str, role: Optional[str] = None, expires: Optional[str] = None
     ) -> Call[models.NewUser]:
         """``POST /api/users``: add a user, with a first token that is only shown now.
         Raises ``BadRequest``, ``Conflict``."""
@@ -1339,7 +1339,12 @@ class Operations:
             models.NewUser,
             "POST",
             "/api/users",
-            body={"name": name, "role": role, "expires": expires},
+            # Only if given: a Studio of an earlier version doesn't take null
+            body={
+                "name": name,
+                "role": role,
+                **({"expires": expires} if expires is not None else {}),
+            },
         )
 
     @operation
@@ -1437,7 +1442,7 @@ class Operations:
     def create_token(
         name: str,
         user: Optional[str] = None,
-        expires: Optional[str] = "90",
+        expires: Optional[str] = None,
         only_group: Optional[str] = None,
         max_role: Optional[str] = None,
     ) -> Call[models.NewToken]:
@@ -1451,7 +1456,7 @@ class Operations:
             body={
                 "name": name,
                 "user": user,
-                "expires": expires,
+                **({"expires": expires} if expires is not None else {}),
                 "only_group": only_group,
                 "max_role": max_role,
             },
@@ -1460,7 +1465,8 @@ class Operations:
     @operation
     @staticmethod
     def revoke_token(token_id: str) -> Call[models.Deleted]:
-        """``DELETE /api/tokens/{token_id}``: make a token invalid. Raises ``NotFound``."""
+        """``DELETE /api/tokens/{token_id}``: make a token invalid, with those
+        made with it. Raises ``NotFound``."""
         return Call(
             lambda ctx: access_uc.revoke_token(ctx, token_id),
             models.Deleted,

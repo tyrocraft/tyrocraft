@@ -38,12 +38,15 @@ from .models import (
 from .project_settings import (
     ADMIN_SETTINGS,
     SERVER_SETTINGS,
+    SERVER_WIDE_SETTINGS,
     SettingsError,
     StudioSettings,
+    latest_limits,
     leave_store,
+    load_settings,
     store_settings,
 )
-from .roles import ADMIN, at_least, caller, confirm
+from .roles import ADMIN, DEFAULT_GROUP, at_least, caller, confirm
 from .visibility import mark_scheduled
 
 if TYPE_CHECKING:
@@ -90,7 +93,7 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
         api_key_withheld=ctx.key_withheld(),
-        locked=[],
+        locked=[] if ctx.group == DEFAULT_GROUP else list(SERVER_WIDE_SETTINGS),
         warnings=settings.warnings(),
         version=settings.version(),
     )
@@ -242,7 +245,8 @@ def save_settings(
     An admin of the group changes :data:`~.project_settings.ADMIN_SETTINGS`; what they don't see
     stays as it is. The others need a super admin who confirms it (:func:`~.roles.confirm`). A
     new server as ``base_url`` gets the API key only with ``send_key``, or after a restart.
-    ``replaces``: the ``version`` of the settings that the change is based on.
+    A limit for the whole server (:data:`~.project_settings.SERVER_WIDE_SETTINGS`) ends only with a
+    null, not if it is left out. ``replaces``: the ``version`` of the settings that the change is based on.
 
     Raises:
         Conflict: No settings file to save to, or they changed since ``replaces``
@@ -264,9 +268,26 @@ def _save(
     in_store = ctx.settings.assets == "store"
     with ctx.settings_guard, ctx.run_store().transaction() if in_store else nullcontext():
         ctx.refresh_settings(at_once=True)
+        try:
+            latest = latest_limits(ctx.settings, ctx.settings_path, ctx.run_store)
+        except SettingsError as e:
+            if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
+                raise Invalid("The settings in the store can't be read", e.errors) from e
+            # Saving replaces a broken file
+            logger.warning("Limits in the settings file can't be read: those known before count")
+        else:
+            if latest != ctx.settings:  # so that no save lifts one it doesn't know of
+                ctx.apply(latest, keep_client=True, trusted=False)
         if partial:
             document = {**ctx.settings.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces)
+
+
+def _readable(path: Optional[Path]) -> bool:
+    try:
+        return path is not None and bool(load_settings(path))
+    except SettingsError:
+        return False
 
 
 def _save_settings(
@@ -280,10 +301,22 @@ def _save_settings(
     try:
         if not sees_all() and isinstance(document, dict):
             document = _with_unseen(before, document)
+        if isinstance(document, dict):  # who doesn't know of a limit for all doesn't lift it
+            kept = {name: getattr(before, name) for name in SERVER_WIDE_SETTINGS}
+            document = {**kept, **document}
         settings = StudioSettings.from_dict(document)
         if before.assets == "store" and settings.assets != "store":
             # Switching to files: default to the folders ``assets export`` writes
             settings = settings.with_asset_folders(ctx.root)
+        if ctx.group != DEFAULT_GROUP and (
+            misplaced := [
+                name
+                for name in SERVER_WIDE_SETTINGS
+                if getattr(settings, name) not in (None, getattr(before, name))
+            ]
+        ):
+            where = f"set it in the group {DEFAULT_GROUP}: it counts for the whole server"
+            raise SettingsError(dict.fromkeys(misplaced, where))
         if settings.assets == "store" and settings.mcp != before.mcp:
             settings = settings.with_mcp_document(ctx.root)
         if any(
@@ -305,7 +338,7 @@ def _save_settings(
     try:
         keep_settings(ctx, settings)
     except Exception:
-        ctx.apply(before)
+        ctx.apply(before, trusted=False)  # its server is one already if it was confirmed
         raise
     if changed:
         logger.info("Settings changed: %s", ", ".join(changed))  # never their values
@@ -358,10 +391,11 @@ def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str
 
 
 def export_settings(ctx: "AppContext") -> SettingsExport:
-    """The settings to take to another project: without those of the server (paths, the store),
-    and with the content of the MCP configuration."""
+    """The settings to take to another project: without those of the server (paths, the store,
+    what counts for all of it), and with the content of the MCP configuration."""
     settings = ctx.settings.with_mcp_document(ctx.root)
-    kept = {k: v for k, v in settings.to_dict().items() if k not in SERVER_SETTINGS}
+    left = (*SERVER_SETTINGS, *SERVER_WIDE_SETTINGS)
+    kept = {k: v for k, v in settings.to_dict().items() if k not in left}
     return SettingsExport(settings=kept)
 
 

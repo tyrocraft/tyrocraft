@@ -4,7 +4,7 @@ import getpass
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional
 
 from .errors import Forbidden, NotFound
 
@@ -87,6 +87,9 @@ class Caller:
     mcp: bool = False  # through the MCP server
     by_proxy: bool = False  # a trusted proxy logged them in
     confirmed: bool = False  # proved with this very request who they are, not by a session
+    confirmed_with: Optional[str] = None  # the ID of the token that they sent for that
+    #: Finds them once more, as they are now: a request can take as long as its sender wants
+    again: Optional[Callable[[], "Caller"]] = field(default=None, compare=False, repr=False)
 
     @property
     def limited(self) -> bool:
@@ -149,7 +152,12 @@ def confirm() -> None:
     if not person.super_admin or person.limited:
         refused = TokenLimited if person.limited else Forbidden
         raise refused("Only a super admin can do this, with a token that isn't limited")
-    if not person.confirmed:
+    confirm_login()
+
+
+def confirm_login() -> None:
+    """Raise ``ConfirmationNeeded`` if a session alone says who calls."""
+    if not caller().confirmed:
         raise ConfirmationNeeded("Enter your personal token again to do this")
 
 
@@ -186,6 +194,11 @@ def caller() -> Caller:
     except (KeyError, OSError):  # an account without a name, as in a container
         name = "local"
     return Caller(name, super_admin=True, confirmed=True)
+
+
+def act_as(person: Caller) -> None:
+    """``person`` calls from here on, until the block of :func:`acting_as` around it ends."""
+    _caller.set(person)
 
 
 @contextmanager

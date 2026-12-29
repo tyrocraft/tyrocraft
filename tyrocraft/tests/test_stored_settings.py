@@ -48,7 +48,8 @@ def test_every_setting_has_an_owner() -> None:
     """A new one is a super admin's until somebody adds it to ADMIN_SETTINGS."""
     names = {f.name for f in fields(StudioSettings)}
     assert names - ADMIN_SETTINGS - set(SERVER_SETTINGS) == {
-        *("mcp", "model_registry", "base_url", "api_key_env", "unattended_tools")
+        *("mcp", "model_registry", "base_url", "api_key_env", "unattended_tools"),
+        "max_token_days",
     }
     assert names >= ADMIN_SETTINGS
 

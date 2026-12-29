@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -44,6 +45,15 @@ def ctx(tmp_path: Path) -> Iterator[AppContext]:
 
 def _login(ctx: AppContext, name: str) -> str:
     return json.dumps(access.login_link(ctx, name).path)
+
+
+def _old_token(ctx: AppContext, name: str, user: str, days: int) -> None:
+    """A token made long ago that ends in ``days``."""
+    made = access.create_token(ctx, name, user, days)
+    store = ctx.access.store()
+    assert store is not None
+    long_ago = (access.now() - timedelta(days=80)).isoformat()
+    store.update("tokens", {"token_id": made.token_id}, {"created_at": long_ago})
 
 
 def _pages(ctx: AppContext) -> Any:
@@ -213,6 +223,8 @@ def test_groups_users_and_tokens(ctx: AppContext) -> None:
             await other.getByRole("combobox", {{ name: "Role" }}).selectOption("runner");
             await other.getByLabel("Expires after").selectOption("30");
             await other.getByRole("button", {{ name: "Create token" }}).click();
+            await other.locator("dialog").getByLabel("Personal token").fill(token);
+            await other.keyboard.press("Enter");
             await other.locator(".new-token").waitFor();
             const tokens = await other.evaluate(() => fetch("api/tokens").then((r) => r.json()));
             const switcher = await other.locator("#groups summary").getAttribute("aria-label");
@@ -315,9 +327,11 @@ def test_a_token_that_expires_soon_is_announced(ctx: AppContext) -> None:
             return [await page.locator("#me summary").getAttribute("aria-label"), await page.locator("#me .error").allTextContents()];
         """
         before = in_browser(url, steps.replace("{link}", _login(ctx, "boss")))
-        access.create_token(ctx, "ci", "boss", 13)
+        access.create_token(ctx, "short", "boss", 13)  # it lasts most of its time still
+        fresh = in_browser(url, steps.replace("{link}", _login(ctx, "boss")))
+        _old_token(ctx, "ci", "boss", 13)
         after = in_browser(url, steps.replace("{link}", _login(ctx, "boss")))
-    assert before == ["Logged in as boss", []]
+    assert before == fresh == ["Logged in as boss", []]
     assert after[0] == "Logged in as boss, a token expires soon" and "ci expires" in after[1][0]
 
 
@@ -327,7 +341,7 @@ def test_what_only_a_login_shows_is_accessible(ctx: AppContext, theme: str) -> N
     if not AXE.exists() and not os.environ.get("REQUIRE_BROWSER"):
         pytest.skip("needs axe-core: scripts/check_js.sh installs it")
     access.set_role(_in(ctx, "support"), "viewer", "viewer")
-    access.create_token(ctx, "ci", "viewer", 5)
+    _old_token(ctx, "ci", "viewer", 5)
     with _serving(ctx.app) as url:  # type: ignore[attr-defined]
         problems = in_browser(
             url,

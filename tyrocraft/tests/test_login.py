@@ -3,6 +3,7 @@
 import json
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
@@ -136,19 +137,27 @@ def test_what_ends_a_session(http: TestClient) -> None:
 
 
 def test_a_session_cant_confirm_itself(http: TestClient) -> None:
-    """Whoever got hold of a super admin's session makes no token, link or other super admin."""
+    """Whoever got hold of a super admin's session makes no token, link or user, for nobody."""
     ctx = _ctx(http)
     _log_in(http, "boss")
     token = uc.create_token(ctx, "t", "boss").token
     uc.add_user(ctx, "old", "super_admin")
-    uc.disable_user(ctx, "old")
+    uc.add_user(ctx, "off", "runner")
+    for name in ("old", "off"):
+        uc.disable_user(ctx, name)
     risky: Any = [
         ("POST", "/api/tokens", {"name": "x"}),
         ("POST", "/api/tokens", {"name": "x", "user": "boss"}),
+        ("POST", "/api/tokens", {"name": "x", "max_role": "admin", "expires": "never"}),
+        ("POST", "/api/tokens", {"name": "x", "only_group": "default"}),
+        ("POST", "/api/tokens", {"name": "x", "user": "alex"}),
+        ("POST", "/api/login-links", {"name": "alex"}),
+        ("POST", "/api/users", {"name": "nina", "role": "creator"}),
         ("POST", "/api/login-links", {"name": "boss"}),
         ("POST", "/api/users", {"name": "eve", "role": "super_admin"}),
         ("PUT", "/api/users/alex/role", {"role": "super_admin"}),
         ("PUT", "/api/users/old/disabled", {"disabled": False}),
+        ("PUT", "/api/users/off/disabled", {"disabled": False}),
     ]
     for method, path, body in risky:
         answer = http.request(method, path, json=body, headers=SAME)
@@ -156,20 +165,14 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
     assert {u.name for u in uc.list_users(ctx).users if u.super_admin and not u.disabled} == {
         "boss"
     }
-    for method, path, body in (
-        ("POST", "/api/tokens", {"name": "x", "max_role": "viewer"}),
-        ("POST", "/api/login-links", {"name": "alex"}),
-        ("POST", "/api/users", {"name": "nina", "role": "creator"}),
-    ):
-        answer = http.request(method, path, json=body, headers=SAME)
-        assert answer.status_code in (200, 201), answer.text
-    made = http.post("/api/tokens", json={"name": "x", "user": "alex"}, headers=SAME).json()
-    alex = TestClient(http.app, headers={"authorization": f"Bearer {made['token']}"})
+    assert len(uc.list_users(ctx).users) == 4 and len(uc.list_tokens(ctx, "alex").tokens) == 1
+    made = uc.create_token(ctx, "x", "alex")
+    alex = TestClient(http.app, headers={"authorization": f"Bearer {made.token}"})
     assert alex.get("/api/runs").status_code == 200
     for method, path, body in risky:
         answer = http.request(method, path, json=body, headers={**SAME, "X-Confirm-Token": token})
         assert answer.status_code in (200, 201), answer.text
-    # A token that the session could make for them isn't one of a super admin now
+    # An earlier token of theirs isn't one of a super admin now
     assert alex.get("/api/runs").status_code == 401
 
 
@@ -210,7 +213,7 @@ def test_nothing_slips_through_while_somebody_becomes_super_admin(
             return access.session(session_id)
         if how == "code":
             return uc.log_in(ctx, uc.models.LoginRequest(code=code), None)
-        with acting_as(boss):  # a session alone
+        with acting_as(replace(boss, confirmed=True)):
             return uc.login_link(ctx, "alex").path[8:]
 
     place = {"code": "start_session", "link": "add_link"}.get(how, "person")

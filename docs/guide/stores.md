@@ -66,7 +66,7 @@ tyrocraft settings import settings.json && rm settings.json
 tyrocraft studio
 ```
 
-`../old` is the folder you came from. Delete it, and its backups, once everything works: they aren't encrypted. A project of an earlier version whose workflows are in the store already needs only `tyrocraft store copy sqlcipher:///encrypted.sqlite`, and that location as its store in the settings.
+`../old` is the folder you came from. If it had the setting `max_token_days`, set it again: the export leaves it out. Delete `../old`, and its backups, once everything works: they aren't encrypted. A project of an earlier version whose workflows are in the store already needs only `tyrocraft store copy sqlcipher:///encrypted.sqlite`, and that location as its store in the settings.
 
 ## PostgreSQL
 

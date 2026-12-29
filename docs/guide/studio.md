@@ -256,7 +256,7 @@ A path inside the settings file's folder is filled in relative to it.
 
 **In the store.** With `assets: store`, the store keeps the settings too. The file then only has what the server needs to open the project: `store`, `assets` and the directories. The Studio and workers of their own take over a change within a second or with their next run. The MCP configuration is kept itself, not its path (write secrets in it as `${VARIABLE}`). A project of an earlier version moves its settings there when the Studio, a worker or a command that writes opens it. With `assets: files`, the file has everything, for Git and for editing by hand.
 
-`tyrocraft settings export > settings.json` prints the settings to take to another project, and `tyrocraft settings import settings.json` takes them over there.
+`tyrocraft settings export > settings.json` prints the settings to take to another project, and `tyrocraft settings import settings.json` takes them over there. Those of the server stay behind: the store, the directories and `max_token_days`.
 
 A setting with a flag in the table below has a command-line flag too; a flag overrides the kept setting until you save on the Settings page.
 **Save** checks the values (directories and files must exist, a model needs a base URL), keeps them and applies them to the next request, with no restart.
@@ -310,6 +310,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `max_tokens_override` | Replaces the token limit per LLM request that task nodes set, prebuilt workflows included | not set | none |
 | `default_token_budget` | Token budget of a run, where the workflow sets none | no limit | none |
 | `token_budget_override` | Replaces the token budget that workflows set, prebuilt workflows included | not set | none |
+| `max_token_days` | The most days for which a new [personal token](access.md#tokens) can be valid, in all groups; `never` is refused then. Those that exist keep their end. Set in the group `default` only, by super admins | no limit | none |
 <!-- END GENERATED: studio-settings -->
 
 The time and token limits apply to runs started in the studio (how limits work: [Failure Semantics](running-workflows.md#failure-semantics)).

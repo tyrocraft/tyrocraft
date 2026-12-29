@@ -67,7 +67,7 @@ server {
 - **Nobody else may reach the Studio from the proxy's address.** Whoever can, such as every account of the computer with `--trusted-proxy 127.0.0.1`, can log in as anybody. Give the proxy a computer or container of its own if others use this one. The Studio refuses the header from every other address.
 - The proxy says who somebody is, not what they may do: [add them as users](access.md#users-and-roles) with the name that it sends. A name without a user, or a disabled one, gets 403.
 - `--trusted-proxy` takes single addresses only. A container needs a fixed one.
-- Changes that need a [confirmation](access.md#settings-and-files) still ask for a personal token.
+- Changes that need a [confirmation](access.md#settings-and-files) still ask for a personal token. Only who isn't super admin creates [tokens](access.md#tokens) without one: there, your organisation's login is all that protects them, so let it ask often enough.
 
 ## The Studio and workers apart
 

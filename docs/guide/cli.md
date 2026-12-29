@@ -72,7 +72,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft schedules delete` | `schedule_id` | all | Delete a schedule |
 | `tyrocraft schedules check` | `file` `cron` `--timezone TIMEZONE` | all | Check a cron expression and show the next times |
 | `tyrocraft settings get` |  | all | Show the project's settings |
-| `tyrocraft settings set` | `JSON` `--send-key` `--replaces REPLACES` | all | Replace the project's settings; those left out get their default |
+| `tyrocraft settings set` | `JSON` `--send-key` `--replaces REPLACES` | all | Replace the project's settings; those left out get their default, except max_token_days, which stays |
 | `tyrocraft settings export` |  | all | Print the settings to take to another project, with the MCP configuration |
 | `tyrocraft settings import` | `JSON` | all | Take over exported settings; those left out stay as they are |
 | `tyrocraft recommendations list` | `--status STATUS` | all | List the recommendations of all workflows |
@@ -113,7 +113,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft groups delete` | `name` `confirm` | all | Stop a group's runs and delete all of its data |
 | `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
 | `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` | all | Create a token and print it, which is only possible then |
-| `tyrocraft tokens revoke` | `token_id` | all | Make a token invalid at once |
+| `tyrocraft tokens revoke` | `token_id` | all | Make a token invalid at once, with those made with it |
 | `tyrocraft models` | `--refresh` | all | List the models that can be used |
 | `tyrocraft tools` |  | all | List the tools that workflows can call |
 | `tyrocraft mcp-servers` |  | all | List the MCP servers, and whether they can be reached |
