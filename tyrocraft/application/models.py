@@ -1643,3 +1643,4 @@ class Session(Model):
     super_admin: bool
     groups: Dict[str, str] = Field(description="The role by group")
     limited: bool = Field(description="Logged in with a limited token")
+    by_proxy: bool = Field(False, description="Logged in by the proxy in front of the Studio")

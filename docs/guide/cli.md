@@ -26,7 +26,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments | Project options | Does |
 |---|---|---|---|
-| `tyrocraft studio` | `--host HOST` `--port PORT` `--no-browser` `--no-login` `--allowed-host NAME` `--no-worker` | all but `--server`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
+| `tyrocraft studio` | `--host HOST` `--port PORT` `--no-browser` `--no-login` `--trusted-proxy ADDRESS` `--user-header NAME` `--allowed-host NAME` `--no-worker` | all but `--server`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
 | `tyrocraft worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
 | `tyrocraft mcp` | `--http` `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` `--no-token` `--tools SETS` `--read-only` `--workflow-tool FILE` | all but `--json` | Serve the framework as an MCP server (stdio): list, build, save, validate and run workflows, with the studio's settings, store and runs |
 | `tyrocraft assets import` | `[store]` `--author AUTHOR` `--dry-run` | all but `--assets`, `--base-url`, `--model`, `--mcp`, `--model-registry`, `--json` | Save the files of the directories given in the store, as new versions |

@@ -11,7 +11,7 @@ else:
 
     # Most tests are about something else than who may do it: those about the login ask for it.
     # Studios that a test starts with the command line do ask
-    assert create_app.__kwdefaults__ == {"login": True}
+    assert create_app.__kwdefaults__["login"] is True
     create_app.__kwdefaults__["login"] = False
 
     # Requests come from this machine under a name it has, as a person's browser sends them:

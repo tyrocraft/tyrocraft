@@ -16,6 +16,52 @@ The log (`docker logs`) shows a link that logs you in once, as super admin; `doc
 
 The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows, prompts and settings, and `access.sqlite` with the users. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
 
+## Behind the login of your organisation
+
+A proxy such as oauth2-proxy, Authelia or nginx can log people in, with multi-factor authentication if it has that, and pass their name on:
+
+```bash
+tyrocraft studio --allowed-host studio.example.com --allowed-host studio-api.example.com \
+  --trusted-proxy 127.0.0.1 --user-header Remote-User
+```
+
+This configuration of nginx was tried with it (without the certificates). The second server is for commands and MCP clients, which send a [token](access.md#commands-programs-and-mcp-clients) instead:
+
+```nginx
+server {
+    listen 443 ssl;  # with ssl_certificate and ssl_certificate_key
+    server_name studio.example.com;
+    auth_basic "Studio";
+    auth_basic_user_file /etc/nginx/studio-users;
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header Remote-User $remote_user;  # replaces what a client sends
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;  # for the live updates
+    }
+}
+server {
+    listen 443 ssl;
+    server_name studio-api.example.com;
+    location ~ ^/(api|mcp) {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header Remote-User "";  # removes it
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+}
+```
+
+- **The proxy must replace or remove the header** in everything that clients send. Otherwise they can be whoever they like.
+- **Nobody else may reach the Studio from the proxy's address.** Whoever can, such as every account of the computer with `--trusted-proxy 127.0.0.1`, can log in as anybody. Give the proxy a computer or container of its own if others use this one. The Studio refuses the header from every other address.
+- The proxy says who somebody is, not what they may do: [add them as users](access.md#users-and-roles) with the name that it sends. A name without a user, or a disabled one, gets 403.
+- `--trusted-proxy` takes single addresses only. A container needs a fixed one.
+- Changes that need a [confirmation](access.md#settings-and-files) still ask for a personal token.
+
 ## The Studio and workers apart
 
 Runs go on while the Studio restarts if workers of their own execute them:
