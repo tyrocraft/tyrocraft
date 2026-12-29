@@ -26,6 +26,7 @@ with a pull request to `integration/access`, merged when CI passes.
 | #55 | access/55 | `core/user_folder.py` (`config_folder`, `write_private`); `sqlcipher_engine.py`: `key_file`, `key_place`, `ensure_key`; `project_settings.create_served_project(path, store)`; `cli._create_served`. `access.location` follows the store's scheme, `_encrypt` converts the users once. `FILE_PROJECT_USERS` (1; tests: 1000 in `conftest.py`). Image: `--settings /data/studio.json`. One key per account, for #56 too |
 | #62 | access/62 | `application/visibility.py`: `rule(ctx)`, `for_caller(ctx, store)` (a read-only store without others' runs: collections not named there show nothing), `check_may_act`, `may_act`. `ctx.status()` is filtered, `ctx.status(everything=True)` for totals. Runs of schedules have the starter `schedule`. A new collection with documents about runs goes into `_BY_STARTER` or `_BY_RUN`; one for everybody into `_FOR_ALL`. `sender(request)` for streams. Idempotency keys are per user |
 | #56 | access/56 | `application/groups.py`: `Groups` (`ctx.groups`; `names()` ID -> name, `find(name)`, `open(id)` -> its `AppContext`, `every()`, `start/stop/sync`), use cases. Roles, `only_group` and folders go by the ID, answers show names. `LoginGuard` puts the project into `scope[PROJECT]`; `base.context` returns it. `ctx.group` is the ID. Server log: `server.sqlite`, `logs?source=server`. `max_server_jobs`. For #57: `GET /api/groups` has `role`, `open_count`, `problem`; every request of the pages needs `?group=` |
+| #57 | access/57 | `studio/static/users.js`: `GROUP`, `inGroup(url)` (the wrapped `fetch` and the event stream add it), `mayDo(role)`, `PAGE_ROLES`, pages `#/members`, `#/users`, tokens on `#/settings`. `el(tag, { needs: "creator" })` greys out what the role doesn't allow. `data-unsaved` on a form: leaving asks. `DELETE /api/session?everywhere=1`. `tests/test_studio_users.py` presses everything as each role. Screenshots with a login: `Shot(team=True)` |
 
 ## Lessons
 
@@ -42,10 +43,10 @@ with a pull request to `integration/access`, merged when CI passes.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.
 - What runs in another project (opening it, copying to it) needs its own log context: `logged_for(project)` or a fresh `Context()`; else names of one group are in the other's log.
 - `uvicorn.Config` closes log handlers that exist already: tests that look at stored logs start the project after it (`ctx.close()` before `serving`).
+- In a browser test, another `#hash` alone doesn't reload: what is read right after it is still of the page before (`about:blank` first).
 
 ## Open ends
 
 - #53 differs from the issue: after a one-time link, a browser needs no second token for 15 minutes; the local super admin has none at hand. Tell the user.
-- #57: the project settings show viewers and runners the error of the MCP servers they may not list; hide what a role can't use.
 - #52: without a login, a proxy on the same machine that hides itself completely can't be noticed (documented).
 - #52, #55: the container was not tried (no Docker here), only its commands; `release.yml` starts the image and gives it a key.

@@ -61,6 +61,8 @@ def _pages(studio: TestClient) -> List[str]:  # noqa: F811
         f"/schemas/{schema}",
         "/settings",
         "/settings/project",
+        "/members",
+        "/users",
         "/nowhere",
         "/logs",
         "/help",

@@ -44,6 +44,7 @@ HELPERS = {
     "logged_for",
     "project_context",
     "log_in",  # a browser's, over HTTP only
+    "log_out_everywhere",
     "whoami",
     "claiming",
     "set_preferences",

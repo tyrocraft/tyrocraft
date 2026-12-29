@@ -11,10 +11,13 @@ const HELP_PAGES = [
   ["create-workflows", "Create a Workflow"],
   ["failed-runs", "When a Run Fails"],
   ["track-quality", "Track Quality"],
+  ["roles-and-groups", "Roles, Tokens and Groups"],
 ];
 
 // The help for the page at a location hash (without #): "page" or "page#section"
 const HELP_FOR = [
+  [/^\/members/, "roles-and-groups#add-people-to-your-group"],
+  [/^\/users/, "roles-and-groups#users-and-groups"],
   [/^\/(inbox|escalations)/, "answer-requests"],
   [/^\/create\/bpmn/, "create-workflows#import-a-bpmn-process"],
   [/^\/create/, "create-workflows"],

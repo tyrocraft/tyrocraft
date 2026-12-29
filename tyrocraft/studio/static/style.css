@@ -417,6 +417,23 @@ section.answer > :empty { display: none; }
 .field-error { margin: var(--space-1) 0 0; }
 /* A menu of actions (actionMenu) */
 details.menu { position: relative; }
+.menu-items > a { display: flex; gap: var(--space-4); align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); color: var(--fg); text-decoration: none; }
+.menu-items > a:hover { background: var(--surface-hover); }
+.menu-items > a[aria-current] { font-weight: var(--medium); background: var(--accent-soft); }
+.menu-items > p { margin: 0; padding: var(--space-3) var(--space-4); }
+#groups .menu-items { left: 0; right: auto; max-height: 70vh; overflow-y: auto; }
+#groups .group-name { max-width: var(--w-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#me summary { position: relative; }
+.mark-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--bad-line); }
+/* What the role doesn't allow: it can be reached, and says why */
+.denied, .denied:hover { opacity: .55; cursor: not-allowed; }
+#notice > .notice { margin: var(--space-4) auto 0; max-width: var(--page-w); }
+.access-form { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: end; margin: var(--space-4) 0; }
+.access-form label { max-width: 100%; display: grid; gap: var(--space-1); font-weight: var(--medium); min-width: 0; }
+.access-form :is(input, select) { width: 100%; min-width: 0; }
+.token-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.token-row code { overflow-wrap: anywhere; }
+.row-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
 details.menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); width: 100%; height: var(--control-h); padding: 0 var(--space-5); border: var(--line) solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); font-size: var(--control-font); cursor: pointer; list-style: none; }
 details.menu > summary::before, details.menu > summary::-webkit-details-marker { display: none; content: none; }
 details.menu > summary:hover, details.menu[open] > summary { background: var(--surface-hover); }
@@ -1235,7 +1252,7 @@ button.problem:hover { box-shadow: inset 0 0 0 var(--line) var(--bad-line); }
 .create-details { margin: var(--space-5) 0; }
 .create-details > summary { cursor: pointer; font-weight: var(--strong); }
 #me summary { padding: 0; width: var(--control-h); }
-#me .menu-items { background: var(--bar); }
+:is(#me, #groups) .menu-items { background: var(--bar); }
 #me .menu-items p { margin: 0; padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
 .login-form { display: grid; gap: var(--space-3); max-width: 30rem; justify-items: start; }
 .login-form label { display: grid; gap: var(--space-2); width: 100%; }
@@ -1390,6 +1407,8 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   .brand { font-size: var(--text-m); }
   header { flex-wrap: nowrap; }
   header .live { font-size: 0; gap: 0; }
+  #groups .group-name { max-width: var(--w-2xs); }
+  header:has(#groups:not([hidden])) .brand { font-size: 0; gap: 0; } /* the group's name instead */
   header nav {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; justify-content: space-around; gap: 0;
     padding: var(--space-2) var(--space-2) calc(var(--space-2) + env(safe-area-inset-bottom)); background: var(--bar);

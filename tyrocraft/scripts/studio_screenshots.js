@@ -68,8 +68,13 @@ async function compare([png, old]) {
       lastRequest = Date.now();
     });
     const page = await context.newPage();
-    await page.goto(`${job.url}/#${shot.page}`);
+    if (shot.login) {
+      await page.goto(shot.login);
+      await page.waitForURL((url) => url.hash === "#/"); // logged in
+    }
+    await page.goto(`${shot.url}#${shot.page}`);
     await page.locator("#view > *").first().waitFor();
+    if (shot.menu) await page.locator(shot.menu).click();
     if (shot.click) await page.getByRole("button", { name: shot.click, exact: true }).click();
     for (const [name, value] of shot.choose) await page.getByLabel(name, { exact: true }).selectOption(value);
     // Parts that load after the page, some with one request after the other

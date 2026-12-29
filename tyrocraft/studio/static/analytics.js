@@ -499,7 +499,7 @@ function promptUses(workflowId, recommendation, refresh) {
       el("a", { href: `#/workflows/${workflowPath(u.file)}?tab=nodes` }, `${u.workflow_id} / ${u.node_id}`),
       el("span", { class: "muted" }, ` ${u.prompt_file ?? "inline"}${u.same_schema ? "" : ", other output schema"}`)))),
     saveAs ? el("div", { class: "recommendation-actions" }, el("label", {}, "Save the prompt as ", name),
-      el("button", { title: "Save the prompt and a new revision of each workflow that doesn't refer to it yet", onclick: apply },
+      el("button", { needs: "creator", title: "Save the prompt and a new revision of each workflow that doesn't refer to it yet", onclick: apply },
         icon("save"), "Use in the ticked steps"), message) : null);
 }
 
@@ -567,11 +567,11 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     el("div", { class: "recommendation-actions" },
       choice && file ? el("label", {}, recommendation.kind === "tool" ? "Change it to " : "Send them to ", choice) : null,
       action && file
-        ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
+        ? el("button", { needs: "runner", class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
           onclick: prepare }, icon("edit"), action.label)
         : null,
-      el("button", { title: "You made this change: hide it unless later runs show the same", onclick: () => decide("mark-applied") }, icon("check"), "Mark as applied"),
-      el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: () => decide("dismiss") }, icon("close"), "Dismiss"),
+      el("button", { needs: "creator", title: "You made this change: hide it unless later runs show the same", onclick: () => decide("mark-applied") }, icon("check"), "Mark as applied"),
+      el("button", { needs: "creator", title: "Hide it until its evidence changes by the trend threshold", onclick: () => decide("dismiss") }, icon("close"), "Dismiss"),
       message));
 }
 
@@ -591,7 +591,7 @@ function recommendationsSection(workflowId, file, last, refresh) {
     fill(section,
       el("div", { class: "log-heading" }, el("h3", {}, "Recommendations"),
         item ? badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status) : null,
-        item?.status === "open" ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge") : null,
+        item?.status === "open" ? el("button", { needs: "creator", onclick: acknowledge }, icon("check"), "Acknowledge") : null,
         item?.acknowledged_by ? el("span", { class: "muted" }, `acknowledged by ${item.acknowledged_by}, ${time(item.acknowledged_at)}`) : null,
         message),
       data.recommendations.length
@@ -638,7 +638,7 @@ function decisionsSection(workflowId) {
           el("td", {}, decisionKind(r)), el("td", {}, decisionSource(r.source)),
           el("td", {}, `${r.accepted} of ${r.decisions} (${percent(r.rate)})`,
             r.held_back ? el("div", { class: "muted" }, "Held back: not shown in the Inbox, as people declined the latest ones. ",
-              el("button", { onclick: () => showAgain(r) }, "Show again")) : null)))))),
+              el("button", { needs: "creator", onclick: () => showAgain(r) }, "Show again")) : null)))))),
       message,
       el("details", {},
         el("summary", {}, data.total > data.decisions.length ? `The latest ${data.decisions.length} of ${data.total}` : "Each decision"),

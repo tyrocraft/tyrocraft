@@ -65,8 +65,8 @@ function lessonChangeBox(lesson, url, send, message) {
     el("p", {}, `Why: ${change.reason}`),
     el("p", { class: "muted" }, `From ${proposer(change)}, ${time(change.proposed_at)}`),
     el("div", { class: "recommendation-actions" },
-      el("button", { class: "primary", onclick: () => decide("accept") }, icon("check"), "Accept"),
-      el("button", { onclick: () => decide("decline") }, icon("close"), "Decline")));
+      el("button", { needs: "creator", class: "primary", onclick: () => decide("accept") }, icon("check"), "Accept"),
+      el("button", { needs: "creator", onclick: () => decide("decline") }, icon("close"), "Decline")));
 }
 
 // One lesson with what can be done about it; refresh() after a change
@@ -90,7 +90,7 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
     const reworded = verb === "approve" && input.value.trim() !== shownText ? { text: input.value } : {};
     send("POST", `${url}/${verb}`, { responder: responder(), ...reworded });
   };
-  const remove = el("button", { onclick: () => {
+  const remove = el("button", { needs: "creator", onclick: () => {
     if (confirm("Delete this lesson? It can't be undone. A mistake made again is learned again.")) send("DELETE", url);
   } }, icon("bin"), "Delete");
   const edit = () => {
@@ -102,12 +102,12 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
   };
   if (proposed) {
     fill(actions,
-      el("button", { class: "primary", onclick: () => review("approve") }, icon("check"), "Approve"),
-      el("button", { onclick: () => review("reject") }, icon("reject"), "Reject"), message);
+      el("button", { needs: "creator", class: "primary", onclick: () => review("approve") }, icon("check"), "Approve"),
+      el("button", { needs: "creator", onclick: () => review("reject") }, icon("reject"), "Reject"), message);
   } else if (lesson.status === "active") {
     fill(actions,
-      el("button", { onclick: edit }, icon("edit"), "Reword"),
-      el("button", { title: lesson.pinned ? "Leave it out for a few executions, to tell whether lessons help" : "Always use it, before other lessons",
+      el("button", { needs: "creator", onclick: edit }, icon("edit"), "Reword"),
+      el("button", { needs: "creator", title: lesson.pinned ? "Leave it out for a few executions, to tell whether lessons help" : "Always use it, before other lessons",
         onclick: () => send("PUT", url, { pinned: !lesson.pinned }) }, lesson.pinned ? "Unpin" : "Pin"),
       remove, message);
   } else fill(actions, remove, message);
@@ -144,7 +144,7 @@ function lessonsSection(workflowId) {
       el("p", { class: "muted" }, "What the steps learned from earlier runs. The most relevant are added to their prompts."),
       data.old_count ? el("p", { class: "notice warning" },
         `${times(data.old_count, "lesson")} from an earlier version of the Studio may quote data of your runs. They are not used any more. `,
-        el("button", { onclick: deleteOld }, icon("bin"), "Delete them")) : null,
+        el("button", { needs: "creator", onclick: deleteOld }, icon("bin"), "Delete them")) : null,
       data.lessons.length
         ? data.lessons.map((lesson) => lessonCard(lesson, refresh))
         : el("p", { class: "empty" }, "No lessons yet: no answer of a model broke its output schema."));

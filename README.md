@@ -173,6 +173,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Create a Workflow](tyrocraft/studio/static/guide/create-workflows.md) | How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. |
 | [When a Run Fails](tyrocraft/studio/static/guide/failed-runs.md) | How to find out why a run stopped, and whether to resume it, start it again or ask for help. |
 | [Getting Started with the Studio](tyrocraft/studio/static/guide/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
+| [Roles, Tokens and Groups](tyrocraft/studio/static/guide/roles-and-groups.md) | Who may do what in the Studio, how you work in several groups, and how you let commands and AI assistants in with a token. |
 | [Run a Workflow](tyrocraft/studio/static/guide/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
 | [Track Quality](tyrocraft/studio/static/guide/track-quality.md) | How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. |
 

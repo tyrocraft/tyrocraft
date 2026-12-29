@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
@@ -330,6 +331,32 @@ def test_a_group_that_cant_be_started_leaves_nothing_behind(ctx: AppContext) -> 
         with pytest.raises(Unavailable):
             _in(ctx, "sales")
     assert logs._started == before
+
+
+def test_opening_a_group_while_it_is_deleted(ctx: AppContext, monkeypatch: Any) -> None:
+    """Whoever opens it at the same time gets it before the delete, or not at all."""
+    support_id = ctx.groups.find("support")
+    ctx.groups._close(support_id)
+    opening, go_on, project = threading.Event(), threading.Event(), ctx.groups._open_project
+
+    def slowly(group_id: str) -> AppContext:
+        opening.set()
+        go_on.wait(10)
+        return project(group_id)
+
+    monkeypatch.setattr(ctx.groups, "_open_project", slowly)
+    visitor = threading.Thread(target=lambda: ctx.groups.open(support_id))
+    visitor.start()
+    assert opening.wait(10)
+    monkeypatch.setattr(groups, "_stop_runs", lambda _: None)
+    deleting = threading.Thread(target=lambda: ctx.groups.delete(support_id))
+    deleting.start()
+    time.sleep(0.2)
+    go_on.set()
+    visitor.join(20)
+    deleting.join(20)
+    assert support_id not in ctx.groups._open
+    assert not (ctx.groups.folder() / support_id).exists()
 
 
 def test_a_delete_that_was_interrupted_goes_on(ctx: AppContext, monkeypatch: Any) -> None:
