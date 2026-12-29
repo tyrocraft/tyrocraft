@@ -628,7 +628,7 @@ def test_the_command_line(project: AppContext, tmp_path: Path, capsys: Any) -> N
 
 
 def test_a_whole_server_moves_there_and_back(
-    new: Callable[..., str], tmp_path: Path, monkeypatch: Any
+    server: Server, new: Callable[..., str], tmp_path: Path, monkeypatch: Any
 ) -> None:
     pytest.importorskip("sqlcipher3")
     location, runs_of = new(), {}
@@ -644,6 +644,16 @@ def test_a_whole_server_moves_there_and_back(
         with pytest.raises(ZeroDivisionError):
             groups.copy_server(files, location)
         assert not store_exists(location) and not store_exists(f"{location}_{sales.group}")
+    with psycopg.connect(
+        host="127.0.0.1", port=server.port, user="tyro", dbname="postgres", password=PASSWORD
+    ) as other:
+        schema = f"{location.split('=')[1]}_access"
+        other.execute(f"CREATE SCHEMA {schema}")  # somebody else's, although empty
+        other.commit()
+        with pytest.raises(Invalid, match="exists already"):
+            groups.copy_server(files, location)
+        assert not store_exists(location)
+        other.execute(f"DROP SCHEMA {schema}")  # it is still there
     copied = groups.copy_server(files, location)
     assert copied.users is not None and copied.users["users"] == 2 and copied.groups
     back = f"sqlcipher:///{tmp_path / 'back' / 'studio.sqlite'}"

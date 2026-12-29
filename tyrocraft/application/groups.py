@@ -24,14 +24,14 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
     FORMAT_COLLECTION,
+    POSTGRES_SCHEME,
     SQLCIPHER_SCHEME,
     SQLITE_SCHEME,
     StoreFormatError,
-    StoreNotEmpty,
     beside,
-    check_empty,
     drop_store,
     is_database,
+    is_taken,
     open_store,
     resolve_store,
     same_store,
@@ -498,7 +498,7 @@ def delete_group(ctx: "AppContext", name: str, confirm: Any) -> models.Deleted:
 
 
 def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models.StoreCopied:
-    """Copy the project to an empty or new store ``target``, and with it the users with their roles
+    """Copy the project to a new store ``target``, and with it the users with their roles
     and tokens, and the project of every group, to the places that belong to that store. Browsers
     have to log in anew. Everything is looked at first; if something fails later, what was made is
     removed again.
@@ -506,7 +506,7 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
     Raises:
         BadRequest: ``target`` is no store location, or this is the project of a group
         Conflict: The users are there already, as the new store is beside the old one
-        Invalid: A target can't be opened, is in use or isn't empty
+        Invalid: A target can't be made, or exists already
         Unavailable: The project of a group can't be opened
     """
     from .assets import copy_store, count_documents
@@ -521,6 +521,12 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
         raise BadRequest("Users and groups can't be copied to a store in memory")
     if problem := store_problem(place, creatable=True):
         raise Invalid(f"Target store: {problem}")
+    schemes = (SQLCIPHER_SCHEME, SQLITE_SCHEME, POSTGRES_SCHEME)
+    if ctx.store.startswith(SQLCIPHER_SCHEME) and not place.startswith(schemes):
+        raise Invalid(  # nobody would notice that the copy isn't
+            "Target store: this server is encrypted. Write sqlcipher:///PATH, or sqlite:///PATH "
+            "for a copy that everybody with its files can read"
+        )
     users, users_place = ctx.access.store(), access_location(None, place)
     assert users_place is not None and ctx.access.location is not None
     if same_store(users_place, ctx.access.location):
@@ -532,16 +538,17 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
     projects = {g: ctx.groups.open(g) for g in names if g != DEFAULT_GROUP}
     places = {g: _place_beside(place, g) for g in projects}
     copy_store(ctx, target, dry_run=True)  # looks at it
-    for other in [users_place, *places.values()]:  # before anything is written
+    for other in (place, users_place):  # before anything is written
         _check_free(other)
+    for other in places.values():
+        _check_free(other, of_group=True)
     made: List[str] = []
 
     def copy(source: "AppContext", to: str) -> Dict[str, int]:
-        if not store_exists(to):
-            made.append(to)
         with logged_for(source):
             if dry_run:  # the folders of the groups aren't there yet
                 return count_documents(source)
+            made.append(to)
             return copy_store(source, to).copied
 
     counts: Dict[str, int] = {}
@@ -550,6 +557,7 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
         groups = {}
         for group_id, project in projects.items():
             if not dry_run and not is_database(place):
+                made.append(places[group_id])
                 folder = Path(store_file(places[group_id])).parent
                 folder.mkdir(mode=0o700, parents=True)
                 kept = StudioSettings(
@@ -596,15 +604,16 @@ def _store_scheme(place: str) -> str:
     return SQLCIPHER_SCHEME if place.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
 
 
-def _check_free(place: str) -> None:
-    if not is_database(place) and Path(store_file(place)).exists():
-        raise Invalid(f"Target store: there is {store_file(place)} already")
-    if is_database(place) and store_exists(place):
-        with open_store(place) as there:
-            try:
-                check_empty(there)
-            except StoreNotEmpty as e:
-                raise Invalid(f"{e} (for the users or a group)") from e
+def _check_free(place: str, of_group: bool = False) -> None:
+    """Raise unless nothing at all is there, so that what a failed copy removes is its own."""
+    if is_database(place):
+        if is_taken(place):
+            raise Invalid("Target store: its schema, or one that belongs to it, exists already")
+        return
+    file = Path(store_file(place))
+    taken = file.parent if of_group else file
+    if taken.exists() or taken.is_symlink():
+        raise Invalid(f"Target store: there is {taken} already")
 
 
 def _copy_users(users: Any, place: str) -> Dict[str, int]:

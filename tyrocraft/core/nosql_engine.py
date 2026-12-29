@@ -1321,6 +1321,13 @@ def same_store(one: str, other: str) -> bool:
     return Path(store_file(one)).resolve() == Path(store_file(other)).resolve()
 
 
+def is_taken(location: str) -> bool:
+    """Whether the schema of a store in a database exists, whatever is in it."""
+    from . import postgres_engine
+
+    return postgres_engine.is_taken(location)
+
+
 def drop_store(location: str) -> None:
     """Delete a store in a database with all of its documents."""
     from . import postgres_engine

@@ -33,6 +33,7 @@ from tyrocraft.application.errors import (  # noqa: E402
     BadRequest,
     Conflict,
     Forbidden,
+    Invalid,
     NotFound,
     Unavailable,
 )
@@ -464,6 +465,26 @@ def test_a_copy_of_the_server_that_fails_leaves_nothing(
     with pytest.raises(ZeroDivisionError):
         groups.copy_server(ctx, target)
     assert [p for p in (tmp_path / "new").rglob("*") if p.is_file()] == []
+    sales = ctx.groups.find("sales")
+    for there in ("studio.sqlite", "access.sqlite", f"groups/{sales}/note.txt"):
+        file = tmp_path / "new" / there
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("")
+        for dry_run in (True, False):
+            with pytest.raises(Invalid, match="already"):
+                groups.copy_server(ctx, target, dry_run)
+        found = [p for p in (tmp_path / "new").rglob("*") if p.is_file()]
+        assert found == [file]  # it stays, and nothing was made
+        file.unlink()
+        if "groups" in there:
+            file.parent.rmdir()
+    with pytest.raises(Invalid, match="is encrypted"):
+        groups.copy_server(ctx, str(tmp_path / "new" / "plain.sqlite"))
+    with monkeypatch.context() as broken:
+        broken.setattr(groups, "save_settings", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            groups.copy_server(ctx, target)
+    assert [p.name for p in (tmp_path / "new").rglob("*")] in ([], ["groups"])
     beside = f"sqlcipher:///{tmp_path / 'p' / 'other.sqlite'}"
     with pytest.raises(Conflict, match="stay where they are"):
         groups.copy_server(ctx, beside)

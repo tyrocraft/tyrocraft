@@ -225,3 +225,15 @@ def test_logs_go_on_after_logging_is_configured_anew(tmp_path: Path) -> None:
     finally:
         ctx.close()
         server.propagate, server.handlers[:], server.level = before[0], before[1], before[2]
+
+
+def test_a_stopped_handler_stays_so(tmp_path: Path) -> None:
+    with open_store(tmp_path / "s.sqlite") as store:
+        handler = QueuedLogHandler(store)
+        handler.close()
+        record = logging.LogRecord("x", logging.INFO, "f", 1, "%s", ("goes on",), None)
+        handler.handle(record)  # closed by logging.config
+        handler.flush()
+        handler.stop()
+        handler.handle(record)  # it was on its way
+        assert not handler._thread.is_alive() and store.count("log_records") == 1

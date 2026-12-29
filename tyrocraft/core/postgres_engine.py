@@ -222,6 +222,19 @@ def _exists(where: Place) -> bool:
         return found.fetchone()[0] is not None
 
 
+def is_taken(location: str) -> bool:
+    """Whether the schema of ``location`` exists. Raises ``StoreFormatError``: can't connect."""
+    where = place(location)
+    try:
+        with _connect(where) as connection:
+            found = connection.execute(
+                "SELECT count(*) FROM pg_namespace WHERE nspname = %s", [where.schema]
+            )
+            return bool(found.fetchone()[0])
+    except _driver().Error as e:
+        raise StoreFormatError(f"PostgreSQL: can't connect: {_reason(e)}") from e
+
+
 def drop(location: str) -> None:
     """Delete the store at ``location``, if there is one."""
     where = place(location)

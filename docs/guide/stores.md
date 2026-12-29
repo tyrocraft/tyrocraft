@@ -268,7 +268,7 @@ tyrocraft store copy --with-groups postgresql://tyrocraft@db.example.com/tyrocra
 - Groups keep their IDs, and tokens go on working. Browsers have to log in again.
 - **To PostgreSQL:** name the new store in `studio.json` afterwards, and start.
 - **To files**, such as `sqlcipher:///../new/studio.sqlite`: the folder has to exist and be another one than the project's. Users and groups are put beside the new store. Then write `{"assets": "store", "store": "sqlcipher:///studio.sqlite"}` into the new folder's `studio.json`.
-- The targets have to be empty. If something fails, the stores that it made are removed again.
+- Nothing may be at the targets yet. If something fails, what was made is removed again.
 - The server's own log stays behind.
 
 ## Storing Workflow Definitions with NoSQLEngine

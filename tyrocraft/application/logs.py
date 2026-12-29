@@ -150,7 +150,7 @@ class ProjectLogs:
             if self in _started:
                 _started.remove(self)
             _configure()
-        self._handler.close()
+        self._handler.stop()
 
 
 @contextmanager
