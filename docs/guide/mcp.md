@@ -137,7 +137,7 @@ With `--http`, requests from web pages of other hosts are refused, as are host n
 | `get_available_tools(search, offset)` | reads | The tools that a workflow's task and tool nodes may call, with the `input_schema` of their arguments. `side_effects`: each call asks a person. |
 | `get_available_models(offset)` | reads | The models a task node may name (`selected_model`). `default_model`: the one for nodes that name none. |
 | `build_workflow(task_name, task_description, clarifications, dry_run, without_model, idempotency_key)` | adds | Start building a workflow for a task with the prebuilt workflow builder. |
-| `execute_workflow(file, workflow_input, dry_run, idempotency_key)` | acts | Start a run of a workflow; returns its `run_id` at once. |
+| `execute_workflow(file, workflow_input, dry_run, idempotency_key, claim)` | acts | Start a run of a workflow; returns its `run_id` at once. |
 | `get_execution_status(run_id, output_path)` | reads | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
 | `get_node_execution(run_id, node_run_id, path, offset)` | reads | One node execution of a run, to find out why it failed or did what it did. |
 | `get_execution_events(run_id, after, wait_seconds, limit)` | reads | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. |

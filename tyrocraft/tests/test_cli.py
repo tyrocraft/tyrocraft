@@ -397,6 +397,7 @@ WRITES = {
     "settings import",
     *("runs start", "runs resume", "runs cancel", "improvement review"),
     *("escalations claim", "escalations release", "escalations resolve"),
+    "escalations take-over",
     *("schedules create", "schedules update", "schedules delete"),
     *(f"recommendations {a}" for a in ("propose", "acknowledge", "mark-applied")),
     *("recommendations dismiss", "recommendations apply"),

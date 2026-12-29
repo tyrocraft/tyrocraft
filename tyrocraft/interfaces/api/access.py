@@ -18,6 +18,7 @@ from ...application.models import (
     MemberList,
     NewToken,
     NewUser,
+    PreferencesRequest,
     RoleRequest,
     Session,
     TokenList,
@@ -58,6 +59,13 @@ async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
         return await run_in_threadpool(access_uc.whoami, ctx)
 
 
+@login.put("/session", **returns(Session), openapi_extra=body(PreferencesRequest))
+async def set_preferences(request: Request, ctx: Ctx) -> Session:
+    """Keep what the user wants by default."""
+    asked = await request_model(request, PreferencesRequest)
+    return await run_in_threadpool(access_uc.set_preferences, ctx, asked)
+
+
 @login.delete("/session", **returns(Session))
 async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
     """End this browser's session."""
@@ -78,6 +86,7 @@ async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
         groups={},
         limited=False,
         by_proxy=False,
+        claim_requests=False,
     )
 
 

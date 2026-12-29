@@ -142,7 +142,7 @@ class TestFromCode:
         pytest.importorskip("mcp")
         table = gen.mcp_tools(gen.ROOT / "README.md", gen.ROOT)
         assert (
-            "| `execute_workflow(file, workflow_input, dry_run, idempotency_key)` | acts | Start a run"
+            "| `execute_workflow(file, workflow_input, dry_run, idempotency_key, claim)` | acts | Start"
             in table
         )
         assert table.count("\n| `") == 26

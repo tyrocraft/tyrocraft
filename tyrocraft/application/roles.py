@@ -39,14 +39,14 @@ _BY_ROLE: Dict[str, str] = {
         delete_lesson delete_old_lessons
         acknowledge dismiss mark_applied apply_prompt propose_recommendation
         recommendation_action show_again record_improvement_review
-        logs list_mcp_servers""",
+        logs list_mcp_servers take_over_claim""",
     ADMIN: "save_settings list_members set_role",
     SUPER_ADMIN: """
         list_users add_user disable_user enable_user remove_user login_link access_changes
         browse copy_assets copy_store export_settings import_settings""",
 }
 #: Routes that nobody needs to be logged in for: those of the login itself
-WITHOUT_LOGIN = frozenset({"whoami", "log_in", "log_out"})
+WITHOUT_LOGIN = frozenset({"whoami", "log_in", "log_out", "set_preferences"})
 #: The lowest role for each operation of ``Operations`` (``interfaces/client/protocol.py``), and
 #: for API routes with a name of their own. What isn't listed needs :data:`SUPER_ADMIN`.
 OPERATIONS: Dict[str, str] = {

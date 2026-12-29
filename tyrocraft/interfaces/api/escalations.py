@@ -53,7 +53,7 @@ async def get_escalation(escalation_id: str, ctx: Ctx) -> EscalationDetail:
 async def act_on_escalation(
     escalation_id: str, verb: str, request: Request, ctx: Ctx
 ) -> Escalation:
-    """``claim``, ``release`` or ``resolve`` an escalation."""
+    """``claim``, ``release``, ``resolve`` or ``take-over`` an escalation."""
     act = await request_model(request, EscalationActionRequest)
     return await run_in_threadpool(
         escalations_uc.act_on_escalation,
@@ -64,4 +64,5 @@ async def act_on_escalation(
         act.action,
         act.response,
         act.idempotency_key,
+        act.holder,
     )

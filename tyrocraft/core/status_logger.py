@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .agent_memory import lesson_text
-from .events import STARTER, record_event
+from .events import CLAIM, STARTER, record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
 from .workflow_exceptions import RejectedError, is_rejection, root_cause
@@ -222,14 +222,18 @@ class WorkflowStatusLogger:
         workflow_definition: Dict[str, Any],
         resumed_from: Optional[str] = None,
         started_by: Optional[Tuple[str, str]] = None,
+        claim: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
-        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user."""
+        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user;
+        ``claim``: for whom the requests of the run are claimed (``EscalationStore.may_claim``)."""
         record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
         if started_by is not None:
             record[STARTER], record["started_by"] = started_by
+        if claim is not None:
+            record[CLAIM] = claim
         with self.store.transaction():
             self.store.insert(self.runs_collection, record)
             record_event(self.store, "run", run_id, QUEUED)
@@ -256,7 +260,7 @@ class WorkflowStatusLogger:
             above = self._run(parent[0])
             inherited = above.get("tags") or []
             record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
-            record.update({k: above[k] for k in (STARTER, "started_by") if k in above})
+            record.update({k: above[k] for k in (STARTER, "started_by", CLAIM) if k in above})
         record = _flagged(record)
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):

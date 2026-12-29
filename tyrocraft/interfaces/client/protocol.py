@@ -353,13 +353,15 @@ class Operations:
         dry_run: bool = False,
         idempotency_key: Optional[str] = None,
         started_by: Optional[Literal["mcp"]] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/runs``: ``{"run_id"}`` of a run started in the background; the one
         started before (``repeated``) with an ``idempotency_key`` that was used already.
         Raises ``Unavailable``, ``NotFound``, ``Invalid``, ``Conflict`` (the key was used
-        for something else)."""
+        for something else). ``claim``: claim the run's requests for whoever starts it."""
         body = {"file": file, "input": workflow_input or {}, "dry_run": dry_run}
         body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: _start_run(ctx, body),
             models.RunAccepted,
@@ -376,12 +378,14 @@ class Operations:
         without_model: bool = False,
         idempotency_key: Optional[str] = None,
         started_by: Optional[Literal["mcp"]] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/builds``: ``{"run_id"}`` of a build from a clarified task.
         ``without_model``: it fails unless the workflow can run without a model.
         ``idempotency_key``: as for ``start_run``. Raises ``Unavailable``, ``Invalid``."""
         body = {"task": task, "dry_run": dry_run, "without_model": without_model}
         body.update(_given(idempotency_key=idempotency_key, started_by=started_by))
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: _start_build(ctx, body),
             models.RunAccepted,
@@ -464,6 +468,7 @@ class Operations:
         file: Optional[str] = None,
         from_node: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        claim: Optional[bool] = None,
     ) -> Call[models.RunResumed]:
         """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
         a new run that goes on where a failed, cancelled or abandoned one ended, with
@@ -471,6 +476,7 @@ class Operations:
         ``from_node`` (one of the plan's ``from_nodes``) and everything after it run again.
         Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
         body = _given(file=file, from_node=from_node, idempotency_key=idempotency_key)
+        body.update({} if claim is None else {"claim": claim})
         return Call(
             lambda ctx: runs_uc.resume_requested(
                 ctx, run_id, models.ResumeRequest.model_validate(body)
@@ -882,14 +888,17 @@ class Operations:
         action: str = "",
         response: Any = None,
         idempotency_key: Optional[str] = None,
+        holder: Optional[str] = None,
     ) -> Call[models.Escalation]:
-        """``POST /api/escalations/{id}/{verb}``: claim, release or resolve.
+        """``POST /api/escalations/{id}/{verb}``: claim, release, resolve or take-over
+        (from ``holder``).
         Raises ``NotFound``, ``Invalid``, ``Conflict``."""
         body = {
             "responder": responder,
             "action": action,
             "response": response,
             "idempotency_key": idempotency_key,
+            **({} if holder is None else {"holder": holder}),
         }
         return Call(
             lambda ctx: escalations_uc.act_on_escalation(
@@ -900,6 +909,7 @@ class Operations:
                 action,
                 response,
                 idempotency_key,
+                holder,
             ),
             models.Escalation,
             "POST",

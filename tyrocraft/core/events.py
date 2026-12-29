@@ -36,6 +36,8 @@ SEQ_COLLECTION = "events_seq"
 #: Internal field of runs, escalations and events: the ID of the user who started the run at the
 #: top. Runs also have the name, ``started_by``. Neither for schedules, or without a login
 STARTER = "_starter"
+#: Internal field of runs: for whom their requests are claimed, with the limits of their login
+CLAIM = "_claim"
 _starters: "OrderedDict[str, Optional[str]]" = OrderedDict()  # of the runs last seen
 _starters_guard = threading.Lock()
 

@@ -16,12 +16,16 @@ import logging
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -37,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import record_event
+from ..core.events import CLAIM, record_event
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -66,6 +70,7 @@ from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from . import run_tokens
+from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
@@ -177,6 +182,37 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+#: Whether the run being started claims its requests for its starter (:func:`claiming`)
+_claims: ContextVar[bool] = ContextVar("claims", default=False)
+
+
+@contextmanager
+def claiming(ctx: "AppContext", asked: Optional[bool]) -> Iterator[None]:
+    """A block in which a request starts a run: whether its requests are claimed for whoever
+    asks (None: their preference).
+
+    Raises:
+        Invalid: They should be, but nobody is logged in
+    """
+    if asked and caller().user_id is None:
+        raise Invalid("claim: only for somebody who is logged in")
+    token = _claims.set(claims_by_default(ctx) if asked is None else asked)
+    try:
+        yield
+    finally:
+        _claims.reset(token)
+
+
+def _may_claim(ctx: "AppContext", starter: Record) -> Optional[str]:
+    """The name of a run's starter if they can answer its requests now, else None."""
+    try:
+        person = ctx.access.person(starter["user_id"], starter["only_group"], starter["max_role"])
+        person.check("act_on_escalation", ctx.group)
+    except ApplicationError:
+        return None
+    return person.name
+
+
 def launch(
     ctx: "AppContext",
     run_id: str,
@@ -203,6 +239,7 @@ def launch(
             definition,
             resumes[0] if resumes else None,
             (started_by["user_id"], started_by["name"]) if started_by else None,
+            started_by if _claims.get() else None,
         )
         if resumes is not None:
             resumed_from, plan = resumes
@@ -719,7 +756,7 @@ def engine(
         schema_dirs=None if assets else ctx.schema_dirs,
         prompt_dirs=None if assets else ctx.prompt_dirs,
         workflows_dir=None if assets else ctx.workflows_dir,
-        escalations=EscalationStore(ctx.run_store()),
+        escalations=EscalationStore(ctx.run_store(), may_claim=partial(_may_claim, ctx)),
         mcp_servers=ctx.mcp_config(run_token),
         unattended_tools=ctx.settings.unattended_tools,
         builder_workflows=ctx.settings.builder_workflows,
@@ -812,7 +849,8 @@ def start_requested(ctx: "AppContext", asked: StartRunRequest) -> RunAccepted:
             started = start_draft_run(ctx, asked.definition or {}, asked.input, tags, run_id)
         return RunAccepted(run_id=started)
 
-    return once(ctx, asked.idempotency_key, _request("run", asked), start)
+    with claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, _request("run", asked), start)
 
 
 def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
@@ -830,17 +868,19 @@ def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
     metadata = request["task"].get("metadata")
     if isinstance(metadata, dict):
         metadata.pop("clarification_timestamp", None)
-    return once(ctx, asked.idempotency_key, request, start)
+    with claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, request, start)
 
 
 def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> RunResumed:
     """:func:`resume_run` as the request says; :func:`once` with its ``idempotency_key``."""
 
     def start(new_run_id: str) -> RunAccepted:
-        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id)
+        return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id, asked.claim)
 
     request = {"resume": run_id, **_request("resume", asked)}
-    accepted = once(ctx, asked.idempotency_key, request, start)
+    with claiming(ctx, asked.claim):
+        accepted = once(ctx, asked.idempotency_key, request, start)
     if isinstance(accepted, RunResumed):
         return accepted
     return RunResumed(run_id=accepted.run_id, repeated=True, resumed_from=run_id)
@@ -848,7 +888,10 @@ def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> Ru
 
 def _request(kind: str, asked: BaseModel) -> Record:
     """What a repeated request has to have in common with the first."""
-    return {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    request = {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    if request.get("claim") is None:  # keys from before there was the field
+        request.pop("claim", None)
+    return request
 
 
 def start_draft_run(
@@ -1131,7 +1174,7 @@ def _with_children(store: NoSQLEngine, run_id: str) -> List[str]:
     return [run_id, *(each for c in children for each in _with_children(store, c.run_id))]
 
 
-def _continue(ctx: "AppContext", run_id: str) -> bool:
+def _continue(ctx: "AppContext", run_id: str, claim: Optional[bool] = None) -> bool:
     """Let this process's worker go on with an unfinished run that no worker executes;
     False: the run has ended (or there is none).
 
@@ -1168,6 +1211,10 @@ def _continue(ctx: "AppContext", run_id: str) -> bool:
     check_model(run_engine, spec["definition"])
     if errors := run_engine.preflight(spec["definition"], spec["workflow_input"]):
         raise Invalid("The run can't go on here", errors)
+    if claim is not None:  # the run stays its starter's, its requests are for who goes on with it
+        for each in _with_children(store, run_id):
+            update = {CLAIM: run_tokens.starter(caller()) if claim else None}
+            store.update(status.runs_collection, {"run_id": each}, update)
     _work_on(ctx, run_id)
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while ctx.run_worker and time.monotonic() < deadline:
@@ -1187,11 +1234,13 @@ def resume_run(
     file: Optional[str] = None,
     from_node: Optional[str] = None,
     new_run_id: Optional[str] = None,
+    claim: Optional[bool] = None,
 ) -> RunResumed:
     """Go on with a run whose process has ended, if everything it asked is answered; else
     queue a new run that resumes a failed, cancelled or abandoned one with the same
     input: the definition it ran, or the listed workflow ``file`` (a changed version of
-    the same workflow). What had finished is restored from its checkpoints unless it
+    the same workflow). ``claim``: as asked for a run that goes on under its ID; a new one
+    follows :func:`claiming`. What had finished is restored from its checkpoints unless it
     changed (:mod:`~tyrocraft.core.resume`) or is ``from_node`` (one of the plan's
     ``from_nodes``) or after it; the timeout and token budget are
     fresh. The original run stays as it is.
@@ -1202,7 +1251,7 @@ def resume_run(
         Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
-    if file is None and from_node is None and _continue(ctx, run_id):
+    if file is None and from_node is None and _continue(ctx, run_id, claim):
         return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = new_run_id or uuid.uuid4().hex
