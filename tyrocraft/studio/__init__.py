@@ -181,7 +181,7 @@ from ..core.agent_component import ChatCompletionsClient
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
-from ..interfaces.guard import HostGuard, LoginGuard
+from ..interfaces.guard import HostGuard, LoginGuard, ProxyLogin
 from ..runtime.scheduler import Scheduler, ScheduleStore
 from .mcp import McpEndpoint
 
@@ -216,6 +216,8 @@ def create_app(
     allowed_hosts: Sequence[str] = (),
     *,
     login: bool = True,
+    trusted_proxies: Sequence[str] = (),
+    user_header: Optional[str] = None,
 ) -> FastAPI:
     """The studio as an ASGI app: the API (:mod:`tyrocraft.interfaces.api`) and the UI.
 
@@ -262,10 +264,15 @@ def create_app(
             and IP addresses, e.g. behind a reverse proxy
         login: Ask for a login (a browser's session, or a personal token). Off: whoever uses
             this machine may do everything, and requests from elsewhere are refused
+        trusted_proxies: Addresses of proxies that log people in and pass their names in
+            ``user_header``. The ASGI server must not change the address of the connection
+            (uvicorn: ``proxy_headers=False``)
+        user_header: The header with the name, e.g. ``Remote-User``
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
             names paths that don't exist, or no store is given
+        ValueError: ``trusted_proxies`` or ``user_header`` can't be used
     """
 
     ctx = AppContext.from_settings(
@@ -310,6 +317,11 @@ def create_app(
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))
     app.add_middleware(LoginGuard, ctx=ctx)
+    if trusted_proxies or user_header:
+        if not login:
+            raise ValueError("without a login, nobody would look at the user of a proxy")
+        ProxyLogin(app, trusted_proxies, user_header)  # says now what is wrong with them
+        app.add_middleware(ProxyLogin, proxies=trusted_proxies, header=user_header)
     app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

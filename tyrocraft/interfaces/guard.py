@@ -5,10 +5,11 @@ These checks keep websites out, and the token strangers.
 """
 
 import hmac
+import re
 from dataclasses import replace
 from functools import partial
-from ipaddress import ip_address
-from typing import Callable, Collection, Optional, Sequence
+from ipaddress import IPv4Address, IPv6Address, ip_address
+from typing import Callable, Collection, Optional, Sequence, Union
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -32,6 +33,8 @@ ALLOWED_ORIGINS = [
     f"http://{host}{port}" for host in ("127.0.0.1", "localhost", "[::1]") for port in ("", ":*")
 ]
 
+
+IPAddress = Union[IPv4Address, IPv6Address]
 
 _PROXY_HEADERS = ("forwarded", "via", "x-real-ip")
 
@@ -128,11 +131,81 @@ _LOGIN_PATH = "/api/session"
 
 #: In a request's scope: who sent it, as :class:`LoginGuard` found out, and how to find out again
 CALLER, FIND_CALLER = "tyrocraft.caller", "tyrocraft.find_caller"
+#: In a request's scope: the user's name, from a trusted proxy (:class:`ProxyLogin`)
+PROXY_USER = "tyrocraft.proxy_user"
 
 HOW_TO_LOG_IN = (
     "Log in to the Studio, or send a personal token as Authorization: Bearer TOKEN "
     "(tyrocraft tokens create makes one; the commands take it from TYROCRAFT_TOKEN)"
 )
+
+
+class ProxyLogin:
+    """Accepts the login of a proxy in front of the Studio: the user's name in ``header``, if the
+    connection itself comes from one of ``proxies``. From anybody else the header is refused, not
+    ignored, as is one that is there twice or in another spelling. So the server must not replace
+    the address of the connection by what ``X-Forwarded-For`` says, as uvicorn does by default.
+
+    Raises:
+        ValueError: One without the other, or something else than single addresses
+    """
+
+    def __init__(self, app: ASGIApp, proxies: Sequence[str], header: Optional[str]) -> None:
+        self.app, self.header = app, (header or "").strip().lower()
+        if bool(proxies) != bool(self.header):
+            raise ValueError("--trusted-proxy and --user-header need each other")
+        if self.header and not re.fullmatch(r"[a-z0-9-]+", self.header):
+            raise ValueError(f"--user-header: {header!r} is no name of a header")
+        if self.header in ("authorization", "cookie", "host", "origin", CONFIRM_HEADER):
+            raise ValueError(f"--user-header: {header} has another meaning")
+        self.proxies = {_single_address(proxy) for proxy in proxies}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self.header:
+            await self.app(scope, receive, send)
+            return
+        sent = [
+            (name.decode("latin-1").lower(), value)
+            for name, value in scope["headers"]
+            if name.decode("latin-1").lower().replace("_", "-") == self.header
+        ]
+        peer = scope.get("client")
+        trusted = peer is not None and _is_one_of(peer[0], self.proxies)
+        if sent and (not trusted or len(sent) > 1 or sent[0][0] != self.header):
+            error = f"The header {self.header} is only accepted from the proxy, and once"
+            await _refuse(Forbidden(error))(scope, receive, send)
+            return
+        if trusted:
+            forwarded = Headers(scope=scope).get("x-forwarded-proto", "")
+            if forwarded.strip().lower() == "https":  # for the cookie's name and flags
+                scope = {**scope, "scheme": "https"}
+            if sent and (name := sent[0][1].decode("utf-8", "replace").strip()):
+                scope = {**scope, PROXY_USER: name}
+        await self.app(scope, receive, send)
+
+
+def _single_address(text: str) -> IPAddress:
+    try:
+        address = ip_address(text.strip())
+    except ValueError:
+        raise ValueError(
+            f"--trusted-proxy: {text!r} is not the address of one computer, such as 10.0.0.5"
+        ) from None
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError(f"--trusted-proxy: {text} doesn't name one computer")
+    return _plain(address)
+
+
+def _plain(address: IPAddress) -> IPAddress:
+    """An IPv4 address that came as an IPv6 one, as IPv4."""
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _is_one_of(host: str, addresses: Collection[IPAddress]) -> bool:
+    try:
+        return _plain(ip_address(host)) in addresses
+    except ValueError:
+        return False
 
 
 class LoginGuard:
@@ -169,7 +242,7 @@ class LoginGuard:
             find = await run_in_threadpool(self._how, request, mcp)
             changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
             by_page = "origin" in request.headers or "sec-fetch-site" in request.headers
-            with_cookie = find is not None and "authorization" not in request.headers
+            with_cookie = find is not None and getattr(find, "func", None) is not bearer
             if changes and (with_cookie or (own and by_page)) and from_another_site(request):
                 error = "Another website can't change anything here"
                 await _refuse(Forbidden(error))(scope, receive, send)
@@ -182,8 +255,8 @@ class LoginGuard:
         except ConfirmationNeeded as e:
             await _refuse(e)(scope, receive, send)
             return
-        except (Unauthorized, NotFound) as e:
-            if own:
+        except (Unauthorized, NotFound, Forbidden) as e:
+            if own and not isinstance(e, Forbidden):
                 await self.app(scope, receive, send)
             else:
                 await _refuse(e)(scope, receive, send)
@@ -226,10 +299,15 @@ class LoginGuard:
 
     def _how(self, request: Request, mcp: bool) -> Optional[Callable[[], Caller]]:
         """How to find out who sent the request; None if it doesn't say."""
-        if "authorization" in request.headers:
-            return partial(bearer, self.ctx, request.headers["authorization"], mcp)
+        by_proxy = None if mcp else request.scope.get(PROXY_USER)
+        header = request.headers.get("authorization")
+        # Next to the proxy's header, another scheme than ours is the proxy's own login
+        if header is not None and (by_proxy is None or header.lower().startswith("bearer ")):
+            return partial(bearer, self.ctx, header, mcp)
         if mcp:
             return None
+        if by_proxy is not None:
+            return partial(self.ctx.access.by_name, by_proxy)
         session_id = session_cookie(request, self.ctx.access.studio_id())
         return partial(self.ctx.access.session, session_id) if session_id else None
 

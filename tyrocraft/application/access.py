@@ -185,6 +185,20 @@ class Access:
             )
         return replace(person, token_id=found["token_id"])
 
+    def by_name(self, name: str) -> Caller:
+        """The user whom a trusted proxy names, as they are now.
+
+        Raises:
+            Forbidden: There is no such user here, or they are disabled
+        """
+        try:
+            return replace(self.person(self.user(name)["user_id"]), by_proxy=True)
+        except (NotFound, Unauthorized):
+            raise Forbidden(
+                f"You are logged in as {name}, but may not use this Studio: ask an admin to add "
+                "or enable you"
+            ) from None
+
     def person(
         self, user_id: str, only_group: Optional[str] = None, max_role: Optional[str] = None
     ) -> Caller:
@@ -592,7 +606,13 @@ def whoami(ctx: "AppContext") -> models.Session:
     person = caller()
     if person.user_id is None:
         return models.Session(
-            login=ctx.login, name=None, role=None, super_admin=False, groups={}, limited=False
+            login=ctx.login,
+            name=None,
+            role=None,
+            super_admin=False,
+            groups={},
+            limited=False,
+            by_proxy=False,
         )
     return models.Session(
         login=ctx.login,
@@ -601,6 +621,7 @@ def whoami(ctx: "AppContext") -> models.Session:
         super_admin=person.super_admin and not person.limited,
         groups={g: r for g in ctx.access.groups() if (r := person.role_in(g))},
         limited=person.limited,
+        by_proxy=person.by_proxy,
     )
 
 

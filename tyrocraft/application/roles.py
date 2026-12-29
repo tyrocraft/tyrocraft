@@ -84,6 +84,7 @@ class Caller:
     token_id: Optional[str] = None
     run_id: Optional[str] = None  # a run calls, for the person who started it
     mcp: bool = False  # through the MCP server
+    by_proxy: bool = False  # a trusted proxy logged them in
     confirmed: bool = False  # proved with this very request who they are, not by a session
 
     @property

@@ -104,6 +104,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ask nobody to log in: whoever uses this machine may do everything. Only on an address "
         "of this machine, without --allowed-host",
     )
+    studio.add_argument(
+        "--trusted-proxy",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="IP address of a proxy that logs people in and passes their name in --user-header "
+        "(repeatable)",
+    )
+    studio.add_argument(
+        "--user-header",
+        metavar="NAME",
+        help="The header with the name of who is logged in, e.g. Remote-User; only accepted from "
+        "--trusted-proxy",
+    )
     _add_allowed_host(studio)
     _add_no_worker(studio)
     worker = commands.add_parser(
@@ -276,10 +290,18 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _serve_worker(parser, args)
         return
     from .application.context import MCP_URL_VARIABLE
-    from .interfaces.guard import is_loopback
+    from .interfaces.guard import ProxyLogin, is_loopback
 
     if args.no_login and (args.allowed_host or not is_loopback(args.host)):
         parser.error("--no-login: only on an address of this machine, and without --allowed-host")
+
+    if args.trusted_proxy or args.user_header:
+        if args.no_login:
+            parser.error("--no-login: not with --trusted-proxy and --user-header")
+        try:
+            ProxyLogin(lambda *_: None, args.trusted_proxy, args.user_header)  # type: ignore[arg-type]
+        except ValueError as e:
+            parser.error(str(e))
 
     # Where this studio's runs find its own MCP server (the bundled mcp.json)
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(args.host, args.host)
@@ -294,7 +316,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         url = f"http://{address}:{args.port}"
         _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
     try:
-        uvicorn.run(app, host=args.host, port=args.port)
+        # With a trusted proxy, the address of the connection itself counts
+        options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
+        uvicorn.run(app, host=args.host, port=args.port, **options)
     finally:
         stopped.set()
 
@@ -563,6 +587,8 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
             run_worker=not args.no_worker,
             allowed_hosts=args.allowed_host,
             login=not args.no_login,
+            trusted_proxies=args.trusted_proxy,
+            user_header=args.user_header,
         ),
     )
     app.state.ctx.terminal_logs = True

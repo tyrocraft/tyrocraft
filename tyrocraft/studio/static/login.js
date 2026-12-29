@@ -19,7 +19,7 @@ function showSession() {
       el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}`, title: `Logged in as ${session.name}` }, icon("human")),
       el("div", { class: "menu-items" },
         el("p", {}, "You are logged in as ", el("strong", {}, session.name)),
-        el("button", { type: "button", onclick: logOut }, "Log out"))));
+        session.by_proxy ? null : el("button", { type: "button", onclick: logOut }, "Log out"))));
   }
 }
 
@@ -74,6 +74,7 @@ async function renderLogin(code) {
   }
   show(pageHead("Log in"),
     problem ? el("p", { class: "error", role: "alert" }, problem) : null,
+    session.error ? el("p", { class: "error", role: "alert" }, session.error) : null, // the proxy's user isn't one here
     session.name ? el("p", {}, `You are logged in as ${session.name}.`) : null,
     loginForm(() => { if (location.hash.startsWith("#/login")) location.hash = "#/"; else route(); }));
 }

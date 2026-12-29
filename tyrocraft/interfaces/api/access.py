@@ -71,7 +71,13 @@ async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
         samesite="strict",
     )
     return Session(
-        login=ctx.login, name=None, role=None, super_admin=False, groups={}, limited=False
+        login=ctx.login,
+        name=None,
+        role=None,
+        super_admin=False,
+        groups={},
+        limited=False,
+        by_proxy=False,
     )
 
 
