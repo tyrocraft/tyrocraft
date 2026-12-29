@@ -118,7 +118,16 @@ class Caller:
             raise Forbidden(f"This needs the role {needed}, and {self.name}, who started it, {has}")
         if role is None:
             raise NotFound("Not found")
+        if self.limited:
+            raise TokenLimited(f"This needs the role {needed}; yours with this token is {role}")
         raise Forbidden(f"This needs the role {needed}; yours is {role}")
+
+
+class TokenLimited(Forbidden):
+    """The caller's token is limited: another one of theirs may do more."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, details={"limited": True})
 
 
 class ConfirmationNeeded(Forbidden):
@@ -138,7 +147,8 @@ def confirm() -> None:
     """
     person = caller()
     if not person.super_admin or person.limited:
-        raise Forbidden("Only a super admin can do this, with a token that isn't limited")
+        refused = TokenLimited if person.limited else Forbidden
+        raise refused("Only a super admin can do this, with a token that isn't limited")
     if not person.confirmed:
         raise ConfirmationNeeded("Enter your personal token again to do this")
 

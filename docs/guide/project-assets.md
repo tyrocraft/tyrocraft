@@ -42,6 +42,6 @@ tyrocraft studio --store sqlite:///data/project.sqlite --assets store
 tyrocraft assets export sqlite:///data/project.sqlite ./exported   # ./exported/workflows, schemas, prompts
 ```
 
-`--dry-run` only counts (an export also lists the files it would replace); `--author` records who imported. With `--server URL` instead of the store, a running Studio copies with its own store, and the directories are paths on the server (relative to its project): `tyrocraft assets export ./exported --server http://127.0.0.1:8765`. Without a store either, they work on the store of the project selected by `--settings`/`--store` (as the other commands; the directories stay relative to the working directory): `tyrocraft assets import --workflows ./workflows --settings ./studio.json`.
+`--dry-run` only counts (an export also lists the files it would replace); `--author` records who imported. With `--server URL` instead of the store, a running Studio copies with its own store, and the directories are paths on the server (relative to its project): `tyrocraft assets export ./exported --server http://127.0.0.1:8765`. That needs a [super admin's token](access.md#on-the-computer-that-runs-the-studio) in `TYROCRAFT_TOKEN`. Without a store either, they work on the store of the project selected by `--settings`/`--store` (as the other commands; the directories stay relative to the working directory): `tyrocraft assets import --workflows ./workflows --settings ./studio.json`.
 
 In Python, `copy_assets(source, target)` copies between any two backends.

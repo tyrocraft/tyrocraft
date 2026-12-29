@@ -35,11 +35,13 @@ import sys
 import textwrap
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from datetime import timedelta
 from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from queue import Empty, SimpleQueue
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 from urllib.parse import urlsplit
 
 #: Not from PyPI: tyrocraft there is another project
@@ -328,30 +330,54 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     address = f"[{host}]" if ":" in host else host
     os.environ.setdefault(MCP_URL_VARIABLE, f"http://{address}:{args.port}/mcp")
     app = _studio_app(parser, args)
-    import uvicorn
-
     print(f"Workflow Studio on http://{args.host}:{args.port}")
-    stopped = threading.Event()
-    if not args.no_login:
-        url = f"http://{address}:{args.port}"
-        _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
-    try:
+    url = f"http://{address}:{args.port}"
+    stopped = _Stopped()
+    keeper = threading.Thread(target=_keep_token, args=(app.state.ctx, url, stopped), daemon=True)
+
+    def end_token() -> None:
+        stopped.set()
+        if keeper.ident is not None:  # it was started
+            with suppress(KeyboardInterrupt):  # somebody doesn't want to wait
+                keeper.join(END_TOKEN_SECONDS)
+            if keeper.is_alive():
+                _warn(f"{_MAY_WORK.format(url)}: this takes too long")
+
+    with _cleaning_up(end_token):
+        if not args.no_login:
+            _show_login(parser, app.state.ctx, url, args.no_browser)
         # With a trusted proxy, the address of the connection itself counts
         options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
-        uvicorn.run(app, host=args.host, port=args.port, **options)
-    finally:
-        stopped.set()
+        started = (lambda: None) if args.no_login else keeper.start
+        _serve(app, started, stopped.set, host=args.host, port=args.port, **options)
 
 
-def _show_login(
-    parser: argparse.ArgumentParser,
-    ctx: Any,
-    url: str,
-    no_browser: bool,
-    stopped: threading.Event,
+def _serve(
+    app: Any, started: Callable[[], None], stopping: Callable[[], None], **options: Any
 ) -> None:
-    """Log whoever starts the Studio in: open their browser with a one-time link, or print it,
-    and keep a token for their commands until the Studio has ``stopped``."""
+    """``uvicorn.run``, which calls ``started`` once it answers at its port (not if that is taken),
+    and ``stopping`` as soon as a signal stops it: open connections can hold it up for long."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: Any = None) -> None:
+            await super().startup(sockets)
+            if self.started:
+                started()
+
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            stopping()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, **options))
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit(3)  # as uvicorn.run
+
+
+def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
     from .application.access import local_user
 
     try:
@@ -361,7 +387,6 @@ def _show_login(
         code, _ = ctx.access.add_link(user["user_id"])
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
         parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
-    threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True).start()
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -380,19 +405,62 @@ def _show_login(
     threading.Thread(target=open_browser, daemon=True).start()
 
 
-def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
-    """Keep a token for the commands of whoever started the Studio, and renew it daily."""
-    from .application.access import renew_local_token
-    from .interfaces.client.tokens import keep_token
+#: How often the token for commands is renewed; it is valid for longer
+RENEW_TOKEN_EVERY = timedelta(hours=1)
+#: How long the Studio waits at its end until the token is revoked
+END_TOKEN_SECONDS = 10.0
+_MAY_WORK = "The token for commands with --server {} may work for another day"
 
-    wait = 1.0  # if the port is taken, the Studio has stopped by then: another one has it
-    while not stopped.wait(wait):
+
+class _Stopped:
+    """Whether the Studio has stopped, for the one thread that waits for it. A signal can say so
+    while the one before does: a ``threading.Event`` would wait for itself then."""
+
+    def __init__(self) -> None:
+        self._said: SimpleQueue[None] = SimpleQueue()
+
+    def set(self) -> None:
+        self._said.put(None)
+
+    def wait(self, seconds: float) -> bool:
         try:
-            keep_token(url, renew_local_token(ctx, url))
-        except (OSError, sqlite3.Error, ValueError) as e:
-            print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {e}", file=sys.stderr)
-            return
-        wait = 24 * 3600
+            self._said.get(timeout=seconds)
+        except Empty:
+            return False
+        return True
+
+
+def _warn(text: str) -> None:
+    with suppress(OSError):  # the terminal may be gone
+        print(text, file=sys.stderr)
+
+
+def _keep_token(ctx: Any, url: str, stopped: _Stopped) -> None:
+    """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
+    has ``stopped``: then it is removed and revoked."""
+    from .application.access import now, renew_local_token, revoke_local_tokens
+    from .interfaces.client.tokens import forget_token, keep_token, kept_token
+
+    made: List[str] = []
+    due, wait, said = now(), 0.0, ""
+    while not stopped.wait(wait):
+        wait = 60.0  # by the clock: a computer that slept for a day has an expired token
+        if now() < due and (said or kept_token(url)):  # the file may be deleted meanwhile
+            continue
+        due = now() + RENEW_TOKEN_EVERY
+        try:
+            made.append(renew_local_token(ctx, url))
+            keep_token(url, made[-1])
+            said = ""
+        except Exception as e:  # also the database's own; the next time it may work again
+            before, said = said, str(e) or type(e).__name__
+            if said != before:
+                _warn(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}")
+    for end in (partial(forget_token, url, made), partial(revoke_local_tokens, ctx, made)):
+        try:
+            end()
+        except Exception as e:
+            _warn(f"{_MAY_WORK.format(url)}: {e}")
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -667,6 +735,38 @@ def _stop_on_sigterm() -> None:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
+
+
+@contextmanager
+def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
+    """A block with ``clean_up`` at its end, also if that is SIGTERM (systemd, Docker; uvicorn
+    sends it on once it has stopped) or SIGHUP (a closed terminal). They end the process as ever
+    then. One that is ignored, as with nohup, stays so."""
+
+    def clean_up_once() -> None:
+        """Another signal would start it again inside itself: a closed terminal can send two."""
+        for number in handled:
+            signal.signal(number, signal.SIG_IGN)
+        clean_up()
+
+    def end(number: int, _: Any) -> None:
+        clean_up_once()
+        signal.signal(number, signal.SIG_DFL)
+        signal.raise_signal(number)
+
+    names: Sequence[str] = ("SIGTERM", "SIGHUP")
+    if os.getpid() == 1 or threading.current_thread() is not threading.main_thread():
+        names = ()  # they don't end the first process of a container; a thread can't handle them
+    numbers = [getattr(signal, name) for name in names if hasattr(signal, name)]  # Windows
+    handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
+    for number in handled:
+        signal.signal(number, end)
+    try:
+        yield
+    finally:
+        clean_up_once()
+        for number in handled:
+            signal.signal(number, signal.SIG_DFL)
 
 
 def _exit_on_signals(close: Callable[[], None]) -> None:

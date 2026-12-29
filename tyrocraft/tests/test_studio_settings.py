@@ -145,7 +145,7 @@ def test_without_a_settings_file_settings_are_read_only(project: Path) -> None:
 
 
 def test_cli_reads_the_settings_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     settings = project / "custom.json"
     save_settings(settings, StudioSettings(workflows="flows", base_url="http://llm/v1"))
     cli.main(
@@ -242,7 +242,7 @@ def test_a_store_is_required(tmp_path: Path) -> None:
 def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.chdir(project)
     save_settings(project / "studio.json", StudioSettings(store="status.json"))
     cli.main(["studio", "--no-login"])  # studio.json in the current directory
@@ -263,7 +263,7 @@ def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
 def test_cli_without_store_or_settings_uses_the_home_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)  # no studio.json here
     cli.main(["studio", "--no-login"])
@@ -317,7 +317,7 @@ def test_switching_to_a_new_tinydb_store_creates_it(
     saved = client.put("/api/settings", json={"store": "runs.json"})
     assert saved.status_code == 200
     assert saved.json()["store_after_restart"] == str(project / "runs.json")
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.chdir(project)
     cli.main(["studio", "--no-login"])  # the restart opens it
     with TestClient(serve.call_args.args[0]) as restarted:

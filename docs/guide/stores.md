@@ -252,7 +252,7 @@ tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
 # Copied 238 documents to sqlite:///data/status.sqlite: 48 asset_snapshots, 69 workflow_node_runs, ...
 ```
 
-`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
+`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). That needs a [super admin's token](access.md#on-the-computer-that-runs-the-studio) in `TYROCRAFT_TOKEN`. Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
 
 In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
 
@@ -265,7 +265,8 @@ tyrocraft store copy --with-groups --dry-run postgresql://tyrocraft@db.example.c
 tyrocraft store copy --with-groups postgresql://tyrocraft@db.example.com/tyrocraft
 ```
 
-- Groups keep their IDs, and tokens go on working. Browsers have to log in again.
+- Groups keep their IDs, and tokens go on working. Browsers have to log in again, and the token that the Studio keeps for [commands on its computer](access.md#on-the-computer-that-runs-the-studio) isn't copied.
+- **Tokens work on both servers from then on**, and revoking one on the new server doesn't end it on the old one. Delete the old project once everything works, or revoke its tokens there.
 - **To PostgreSQL:** name the new store in `studio.json` afterwards, and start.
 - **To files**, such as `sqlcipher:///../new/studio.sqlite`: the folder has to exist and be another one than the project's. Users and groups are put beside the new store. Then write `{"assets": "store", "store": "sqlcipher:///studio.sqlite"}` into the new folder's `studio.json`.
 - Nothing may be at the targets yet. If something fails, what was made is removed again.

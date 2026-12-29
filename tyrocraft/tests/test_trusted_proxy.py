@@ -143,7 +143,7 @@ def test_https_before_the_proxy_counts_only_from_it(app: Any) -> None:
 def test_wrong_options_stop_the_start(
     tmp_path: Path, monkeypatch: Any, capsys: Any, flags: List[str]
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", lambda *args, **options: pytest.fail("it started"))
+    monkeypatch.setattr(cli, "_serve", lambda *args, **options: pytest.fail("it started"))
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(tmp_path / "s.sqlite"), *flags])
     assert re.search("--(trusted-proxy|user-header|no-login)", capsys.readouterr().err)
@@ -162,7 +162,7 @@ def test_wrong_options_stop_the_start(
 
 def test_the_server_keeps_the_address_of_the_connection(tmp_path: Path, monkeypatch: Any) -> None:
     served = Mock()
-    monkeypatch.setattr("uvicorn.run", served)
+    monkeypatch.setattr(cli, "_serve", served)
     monkeypatch.setattr(cli, "_keep_token", Mock())
     store = ["studio", "--store", str(tmp_path / "s.sqlite")]
     cli.main([*store, "--trusted-proxy", PROXY, "--user-header", "Remote-User"])

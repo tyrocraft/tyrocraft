@@ -339,7 +339,7 @@ def test_cli_serves_on_localhost(
     store_path: Path, runs: Dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = Mock()
-    monkeypatch.setattr("uvicorn.run", run)
+    monkeypatch.setattr(cli, "_serve", run)
 
     cli.main(["studio", "--no-login", "--store", str(store_path), "--workflows", str(EXAMPLES_DIR)])
 
@@ -361,7 +361,7 @@ def test_cli_tells_runs_where_its_mcp_server_is(
     args: list[str],
     url: str,
 ) -> None:
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
     monkeypatch.setattr(os, "environ", {**os.environ})
     os.environ.pop(MCP_URL_VARIABLE, None)
     monkeypatch.setattr(cli, "_keep_token", Mock())
@@ -966,7 +966,7 @@ def test_cli_passes_schema_directories(
     second.mkdir()
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
     cli.main(
         [
@@ -1066,7 +1066,7 @@ def test_cli_passes_prompt_directories(
     mine.mkdir()
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
     cli.main(["studio", "--no-login", "--store", str(store_path), "--prompts", str(mine)])
 
@@ -1308,7 +1308,7 @@ def test_cli_configures_the_model(
 ) -> None:
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setattr(cli, "_serve", serve := Mock())
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
     cli.main(
@@ -1780,7 +1780,7 @@ def test_cli_passes_the_mcp_configuration(
     config.write_text('{"mcpServers": {}}')
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
     cli.main(["studio", "--no-login", "--store", str(store_path), "--mcp", str(config)])
 
@@ -2102,7 +2102,7 @@ def test_cli_passes_the_model_registry(
     registry.write_bytes(b"")
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("tyrocraft.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(cli, "_serve", Mock())
 
     cli.main(
         ["studio", "--no-login", "--store", str(store_path), "--model-registry", str(registry)]
