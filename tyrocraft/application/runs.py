@@ -16,12 +16,16 @@ import logging
 import math
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -66,6 +70,7 @@ from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from . import run_tokens
+from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
@@ -177,6 +182,37 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+#: Whether the run being started claims its requests for its starter (:func:`_claiming`)
+_claims: ContextVar[bool] = ContextVar("claims", default=False)
+
+
+@contextmanager
+def _claiming(ctx: "AppContext", asked: Optional[bool]) -> Iterator[None]:
+    """A block in which a request starts a run: whether its requests are claimed for whoever
+    asks (None: their preference).
+
+    Raises:
+        Invalid: They should be, but nobody is logged in
+    """
+    if asked and caller().user_id is None:
+        raise Invalid("claim: only for somebody who is logged in")
+    token = _claims.set(claims_by_default(ctx) if asked is None else asked)
+    try:
+        yield
+    finally:
+        _claims.reset(token)
+
+
+def _may_claim(ctx: "AppContext", starter: Record) -> Optional[str]:
+    """The name of a run's starter if they can answer its requests now, else None."""
+    try:
+        person = ctx.access.person(starter["user_id"], starter["only_group"], starter["max_role"])
+        person.check("act_on_escalation", ctx.group)
+    except ApplicationError:
+        return None
+    return person.name
+
+
 def launch(
     ctx: "AppContext",
     run_id: str,
@@ -203,6 +239,7 @@ def launch(
             definition,
             resumes[0] if resumes else None,
             (started_by["user_id"], started_by["name"]) if started_by else None,
+            started_by if _claims.get() else None,
         )
         if resumes is not None:
             resumed_from, plan = resumes
@@ -719,7 +756,7 @@ def engine(
         schema_dirs=None if assets else ctx.schema_dirs,
         prompt_dirs=None if assets else ctx.prompt_dirs,
         workflows_dir=None if assets else ctx.workflows_dir,
-        escalations=EscalationStore(ctx.run_store()),
+        escalations=EscalationStore(ctx.run_store(), may_claim=partial(_may_claim, ctx)),
         mcp_servers=ctx.mcp_config(run_token),
         unattended_tools=ctx.settings.unattended_tools,
         builder_workflows=ctx.settings.builder_workflows,
@@ -812,7 +849,8 @@ def start_requested(ctx: "AppContext", asked: StartRunRequest) -> RunAccepted:
             started = start_draft_run(ctx, asked.definition or {}, asked.input, tags, run_id)
         return RunAccepted(run_id=started)
 
-    return once(ctx, asked.idempotency_key, _request("run", asked), start)
+    with _claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, _request("run", asked), start)
 
 
 def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
@@ -830,7 +868,8 @@ def build_requested(ctx: "AppContext", asked: StartBuildRequest) -> RunAccepted:
     metadata = request["task"].get("metadata")
     if isinstance(metadata, dict):
         metadata.pop("clarification_timestamp", None)
-    return once(ctx, asked.idempotency_key, request, start)
+    with _claiming(ctx, asked.claim):
+        return once(ctx, asked.idempotency_key, request, start)
 
 
 def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> RunResumed:
@@ -840,7 +879,8 @@ def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> Ru
         return resume_run(ctx, run_id, asked.file, asked.from_node, new_run_id)
 
     request = {"resume": run_id, **_request("resume", asked)}
-    accepted = once(ctx, asked.idempotency_key, request, start)
+    with _claiming(ctx, asked.claim):
+        accepted = once(ctx, asked.idempotency_key, request, start)
     if isinstance(accepted, RunResumed):
         return accepted
     return RunResumed(run_id=accepted.run_id, repeated=True, resumed_from=run_id)
@@ -848,7 +888,10 @@ def resume_requested(ctx: "AppContext", run_id: str, asked: ResumeRequest) -> Ru
 
 def _request(kind: str, asked: BaseModel) -> Record:
     """What a repeated request has to have in common with the first."""
-    return {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    request = {"kind": kind, **asked.model_dump(exclude={"idempotency_key"})}
+    if request.get("claim") is None:  # keys from before there was the field
+        request.pop("claim", None)
+    return request
 
 
 def start_draft_run(

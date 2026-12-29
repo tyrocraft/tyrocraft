@@ -60,6 +60,10 @@ function preferencesSection() {
     }
     setPref("notify", notify.checked);
   });
+  const claims = el("input", { type: "checkbox", ...(session.claim_requests ? { checked: "" } : {}), onchange: async () => {
+    try { await sendSession("PUT", { claim_requests: claims.checked }); } catch (error) { claims.checked = !claims.checked; fill(claimsHint, ` ${error.message}`); }
+  } });
+  const claimsHint = el("span", { class: "error" });
   const dryRunFirst = el("input", { type: "checkbox", ...(p.dryRunFirst ? { checked: "" } : {}),
     onchange: () => setPref("dryRunFirst", dryRunFirst.checked) });
   // Switched on, it lists the runs that finish from now on
@@ -84,6 +88,7 @@ function preferencesSection() {
       choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
         (v) => setPref("inboxFilter", v))),
     el("label", { class: "setting check" }, dryRunFirst, "Offer a dry run first on workflow pages"),
+    session.name ? el("label", { class: "setting check" }, claims, "Claim the requests of runs I start (kept with your user)", claimsHint) : null,
     listFinished("failed"),
     listFinished("succeeded"),
     el("label", { class: "setting check" }, notify, "Notify me of new Inbox items", notifyHint));

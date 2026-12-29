@@ -905,15 +905,17 @@ def build_server(  # noqa: C901
         workflow_input: Dict[str, Any],
         dry_run: bool = False,
         idempotency_key: Optional[str] = None,
+        claim: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Start a run of a workflow; returns its ``run_id`` at once.
 
         ``workflow_input`` must match the workflow's input schema
         (get_workflow_definition with ``type="input"``). Follow the run with
-        get_execution_status.
+        get_execution_status. ``claim``: claim what the run asks people for whoever's token
+        this is (default: their preference).
         """
         return await known_file(
-            client.start_run, file, workflow_input, dry_run, idempotency_key, RESPONDER
+            client.start_run, file, workflow_input, dry_run, idempotency_key, RESPONDER, claim
         )
 
     @tool("Get a run's status", READS)

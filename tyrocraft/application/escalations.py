@@ -22,7 +22,7 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from .errors import Conflict, Invalid, NotFound
 from .models import Escalation, EscalationDetail, EscalationList, RunSummary, dump
-from .roles import signed
+from .roles import caller, signed
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: What :func:`act_on_escalation` can do
-VERBS = ("claim", "release", "resolve")
+VERBS = ("claim", "release", "resolve", "take-over")
 
 
 def _mark_abandoned(ctx: "AppContext") -> None:
@@ -104,8 +104,10 @@ def act_on_escalation(
     action: str = "",
     response: Any = None,
     idempotency_key: Optional[str] = None,
+    holder: Optional[str] = None,
 ) -> Escalation:
-    """Claim, release or resolve an escalation; returns it as it is now.
+    """Claim, release or resolve an escalation; returns it as it is now. A creator can also
+    ``take-over`` the claim of ``holder``, who may be away.
 
     ``action``, ``response`` and ``idempotency_key`` apply to ``resolve`` only;
     repeating a resolution with the same key returns the stored one.
@@ -113,6 +115,7 @@ def act_on_escalation(
     Raises:
         NotFound: Unknown verb or escalation
         Conflict: Its state doesn't allow this (resolved, claimed by someone else, ...)
+        Forbidden: Only creators and admins take over
         Invalid: Unknown action, no responder, or a response failing the
             action's schema (``errors`` lists why)
     """
@@ -123,6 +126,9 @@ def act_on_escalation(
         with ctx.escalations() as store:
             if verb == "claim":
                 changed = store.claim(escalation_id, responder)
+            elif verb == "take-over":
+                caller().check("take_over_claim", ctx.group)
+                changed = store.take_over(escalation_id, responder, holder)
             elif verb == "release":
                 changed = store.release(escalation_id, responder)
             else:
@@ -133,7 +139,12 @@ def act_on_escalation(
         raise Conflict(str(e)) from e
     except EscalationValidationError as e:
         raise Invalid(str(e), e.errors) from e
-    did = {"claim": "claimed", "release": "released", "resolve": "answered"}[verb]
+    did = {
+        "claim": "claimed",
+        "release": "released",
+        "resolve": "answered",
+        "take-over": "taken over",
+    }[verb]
     logger.info(
         "Inbox item %s %s by %s",
         changed.title or escalation_id,

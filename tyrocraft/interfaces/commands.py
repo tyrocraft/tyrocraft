@@ -192,7 +192,8 @@ def run_file(
     )
 
 
-_VERB_ONLY = ("action", "response", "idempotency_key")
+_NO_ANSWER = ("action", "response", "idempotency_key")
+_VERB_ONLY = (*_NO_ANSWER, "holder")
 COMMANDS: Tuple[Command, ...] = (
     Command("run", None, "run_file", call=run_file),
     Command("workflows", "list", "list_workflows"),
@@ -220,7 +221,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("escalations", "get", "get_escalation"),
     Command("escalations", "claim", "act_on_escalation", {"verb": "claim"}, _VERB_ONLY),
     Command("escalations", "release", "act_on_escalation", {"verb": "release"}, _VERB_ONLY),
-    Command("escalations", "resolve", "act_on_escalation", {"verb": "resolve"}),
+    Command("escalations", "resolve", "act_on_escalation", {"verb": "resolve"}, ("holder",)),
+    Command("escalations", "take-over", "act_on_escalation", {"verb": "take-over"}, _NO_ANSWER),
     Command("schedules", "list", "list_schedules"),
     Command("schedules", "get", "get_schedule"),
     Command("schedules", "create", "create_schedule"),
@@ -349,7 +351,7 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
             parser.add_argument(param.name, **kwargs)
         else:
             option = "--" + name.replace("_", "-")
-            if not required and kind is not bool:
+            if not required and (kind is not bool or param.default is None):
                 kwargs["default"] = param.default
             if (
                 param.name == "responder"

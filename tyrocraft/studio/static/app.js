@@ -1825,7 +1825,7 @@ function runPanel(detail, params) {
       const response = await fetch("api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(file ? { file, input: workflowInput, dry_run: !real }
+        body: JSON.stringify(file ? { file, input: workflowInput, dry_run: !real, ...(session.name ? { claim: claim.checked } : {}) }
           : { definition, input: workflowInput, dry_run: true }),
       });
       const body = await response.json();
@@ -1840,6 +1840,7 @@ function runPanel(detail, params) {
     }
     cta.disabled = false;
   };
+  const claim = el("input", { type: "checkbox", ...(session.claim_requests ? { checked: "" } : {}) });
   const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
     ...(real && !run.available ? { disabled: "" } : {}) },
   icon(real ? "play" : "flask"),
@@ -1879,6 +1880,7 @@ function runPanel(detail, params) {
           ? el("button", { type: "button", onclick: () => setText(JSON.stringify(examples[0], null, 2)) }, "Example")
           : null,
       recentRuns),
+    file && real && session.name ? el("label", { class: "setting check" }, claim, "Claim its requests for me") : null,
     cta,
     message);
   return panel;
@@ -3872,7 +3874,7 @@ function escalationAction(e, message) {
     const { response, body: result } = await postJson(
       `api/escalations/${encodeURIComponent(e.escalation_id)}/${verb}`, { responder: responder(), ...body });
     if (response.ok) {
-      for (const key of [...responseDrafts.keys()]) if (key.startsWith(`${e.escalation_id}:`)) responseDrafts.delete(key);
+      if (verb === "resolve") for (const key of [...responseDrafts.keys()]) if (key.startsWith(`${e.escalation_id}:`)) responseDrafts.delete(key);
       updateInboxCount();
       route();
       return true;
@@ -3880,6 +3882,18 @@ function escalationAction(e, message) {
     showProblems(message, result, view);
     return false;
   };
+}
+
+// What the page says about a request that somebody else holds: what was typed here before they took
+// it, and for creators a way to take it over
+function heldNote(e, act) {
+  const typed = e.actions.map((a) => [a, responseDrafts.get(`${e.escalation_id}:${a.id}`)]).filter(([, draft]) => draft?.open);
+  return el("div", { class: "held" },
+    el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`),
+    typed.map(([action, draft]) => el("div", {}, el("p", {}, `What you typed for ${action.label} wasn't sent. It is still here:`),
+      valueView(draft.value, `draft:${e.escalation_id}`))),
+    ["creator", "admin", "super_admin"].includes(session.role)
+      ? el("button", { type: "button", onclick: () => act("take-over", { holder: e.claimed_by }) }, icon("claim"), "Take over") : null);
 }
 
 // An answer that fails the node can't be taken back: ask first
@@ -3963,7 +3977,7 @@ function questionCard(e, message, title, ended) {
       ? valueView(e.context, `escalation:${e.escalation_id}`) : null,
     approvedCalls(e),
     active
-      ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+      ? [heldByOther ? heldNote(e, escalationAction(e, message)) : null,
         responder() ? null : nameForm(),
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
       : ended,
@@ -4258,7 +4272,7 @@ function chatPanel(run, chat, open) {
     composer = el("div", { class: "composer" },
       approvedCalls(open),
       responder() ? null : nameForm(),
-      heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
+      heldByOther ? heldNote(open, act) : null,
       send ? box : null,
       el("div", { class: "create-actions" },
         send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,

@@ -47,7 +47,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
-from .events import STARTER, record_event, starter_of
+from .events import CLAIM, STARTER, record_event, starter_of
 from .nosql_engine import NoSQLEngine
 from .records import Escalation, EscalationEvent, Resolution
 from .schema_validator import SchemaValidator
@@ -183,7 +183,11 @@ class EscalationStore:
         redact_keys: Iterable[str] = DEFAULT_REDACT_KEYS,
         poll_seconds: float = 1.0,
         checks_collection: str = "workflow_extra_checks",
+        may_claim: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
     ):
+        #: The name under which a request is claimed for whom a run says (``events.CLAIM``); None:
+        #: they can't answer any more. Without it, every request starts open
+        self.may_claim = may_claim
         self.store = store
         self.escalations_collection = escalations_collection
         self.events_collection = events_collection
@@ -284,9 +288,22 @@ class EscalationStore:
             **({"checked_field": checked_field} if checked_field else {}),
         }
         with self.store.transaction():
+            # In one step: nobody sees it open, or is faster
+            holder = self._claimed_for(run_id)
+            if holder is not None:
+                escalation.update(status=CLAIMED, claimed_by=holder, claimed_at=created.isoformat())
+            status = escalation["status"]
             self.store.insert(self.escalations_collection, escalation)
-            self._event(escalation_id, "created", None, run_id=run_id)
+            self._event(escalation_id, "created", None, run_id=run_id, status=status)
+            if holder is not None:
+                self._event(escalation_id, "claimed", holder, run_id=run_id, status=status)
         return Escalation.model_validate(_public(escalation))
+
+    def _claimed_for(self, run_id: str) -> Optional[str]:
+        if self.may_claim is None:
+            return None
+        run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
+        return self.may_claim(run[CLAIM]) if run.get(CLAIM) else None
 
     # ------------------------------------------------------------------ read
 
@@ -383,6 +400,43 @@ class EscalationStore:
                 escalation_id, update, "released", responder, None, escalation.get("run_id")
             )
         return Escalation.model_validate({**escalation, **update})
+
+    def take_over(self, escalation_id: str, responder: str, holder: Optional[str]) -> Escalation:
+        """Claim an escalation that somebody else holds. ``holder``: who, as the caller last saw
+        it, so that of two who take over at once the second learns who has it now.
+
+        Raises:
+            EscalationConflict: If ``holder`` doesn't hold it (any more), or it is not active
+        """
+        responder = _responder(responder)
+        with self.store.transaction():
+            escalation = self._get(escalation_id)
+            if escalation["status"] not in ACTIVE or escalation["claimed_by"] != holder:
+                raise EscalationConflict(_state(escalation))
+            if holder == responder:
+                return Escalation.model_validate(_public(escalation))
+            update = {"status": CLAIMED, "claimed_by": responder, "claimed_at": _now().isoformat()}
+            event, data = ("taken_over", {"from": holder}) if holder else ("claimed", None)
+            self._update(escalation_id, update, event, responder, data, escalation.get("run_id"))
+        return Escalation.model_validate(_public({**escalation, **update}))
+
+    def release_claims(self, responder: str, by: str) -> int:
+        """Open every escalation that ``responder`` holds, who can't answer any more."""
+        with self.store.transaction():
+            held = self.store.find(
+                self.escalations_collection, {"claimed_by": responder, "status": CLAIMED}
+            )
+            for escalation in held:
+                update = {"status": OPEN, "claimed_by": None, "claimed_at": None}
+                self._update(
+                    escalation["escalation_id"],
+                    update,
+                    "released",
+                    by,
+                    {"from": responder},
+                    escalation.get("run_id"),
+                )
+        return len(held)
 
     def resolve(
         self,

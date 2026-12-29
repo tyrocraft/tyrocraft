@@ -18,9 +18,18 @@ from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
+from ..core.escalations import EscalationStore
 from ..core.nosql_engine import SQLITE_SCHEME, NoSQLEngine, open_store, store_file
 from . import models
-from .errors import BadRequest, Conflict, Forbidden, NotFound, Unauthorized, Unavailable
+from .errors import (
+    ApplicationError,
+    BadRequest,
+    Conflict,
+    Forbidden,
+    NotFound,
+    Unauthorized,
+    Unavailable,
+)
 from .roles import (
     ADMIN,
     DEFAULT_GROUP,
@@ -367,6 +376,19 @@ def _keep_a_super_admin(store: NoSQLEngine, user: Dict[str, Any]) -> None:
         raise Conflict(f"{user['name']} is the last super admin: make somebody else one first")
 
 
+def _release_claims(ctx: "AppContext", name: str) -> None:
+    """Open what a user holds in the Inbox who can't answer (any more)."""
+    try:
+        ctx.access.person(ctx.access.user(name)["user_id"]).check("act_on_escalation", ctx.group)
+        return
+    except ApplicationError:
+        pass
+    if store_file(ctx.store) != ":memory:" and Path(store_file(ctx.store)).is_file():
+        by = caller().name
+        if released := EscalationStore(ctx.run_store()).release_claims(name, by):
+            logger.info("%d requests that %s had claimed are open again", released, name)
+
+
 def _end_logins(store: NoSQLEngine, user_id: str) -> None:
     """End the user's sessions and login links, also for when they are enabled again."""
     store.delete("sessions", {"user_id": user_id})
@@ -470,6 +492,7 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
             access.note(store, f"made {user['name']} super admin")
         else:
             access.note(store, f"set the role of {user['name']} in {ctx.group} to {role or 'none'}")
+    _release_claims(ctx, user["name"])
     return _user({**user, **change})
 
 
@@ -496,6 +519,7 @@ def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
             _end_logins(store, user["user_id"])
         store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
         access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
+    _release_claims(ctx, user["name"])
     return _user({**user, "disabled": disabled})
 
 
@@ -513,6 +537,7 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
         _end_logins(store, user["user_id"])
         store.delete("users", {"user_id": user["user_id"]})
         access.note(store, f"removed the user {user['name']}")
+    _release_claims(ctx, user["name"])
     return models.Deleted(deleted=True)
 
 
@@ -601,6 +626,21 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
     return access.start_session(person, replaces, expires)
 
 
+def claims_by_default(ctx: "AppContext") -> bool:
+    """Whether the caller wants the requests of their runs claimed where they don't say."""
+    person = caller()
+    return person.user_id is not None and bool(ctx.access.user(person.name).get("claim_requests"))
+
+
+def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> models.Session:
+    """Keep what the caller wants by default. Raises ``Unauthorized`` without a login."""
+    person, store = caller(), ctx.access.store()
+    if person.user_id is None or store is None:
+        raise Unauthorized("Log in first: this is kept with your user")
+    store.update_one("users", {"user_id": person.user_id}, {"claim_requests": asked.claim_requests})
+    return whoami(ctx)
+
+
 def whoami(ctx: "AppContext") -> models.Session:
     """Who is logged in."""
     person = caller()
@@ -613,6 +653,7 @@ def whoami(ctx: "AppContext") -> models.Session:
             groups={},
             limited=False,
             by_proxy=False,
+            claim_requests=False,
         )
     return models.Session(
         login=ctx.login,
@@ -622,6 +663,7 @@ def whoami(ctx: "AppContext") -> models.Session:
         groups={g: r for g in ctx.access.groups() if (r := person.role_in(g))},
         limited=person.limited,
         by_proxy=person.by_proxy,
+        claim_requests=claims_by_default(ctx),
     )
 
 

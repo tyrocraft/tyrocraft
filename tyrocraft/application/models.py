@@ -182,7 +182,7 @@ _IDEMPOTENCY_KEY: Any = Field(
 class StartRunRequest(Model):
     """``POST /api/runs``: run a listed workflow file, or dry-run an unsaved definition."""
 
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     file: Optional[str] = Field(
         None, description="A listed workflow file (yours or prebuilt:<file>)"
@@ -193,13 +193,18 @@ class StartRunRequest(Model):
     input: Dict[str, Any] = Field(default_factory=dict, description="The workflow input")
     dry_run: bool = Field(False, description="Answer task nodes with minimal valid output")
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
+    )
     started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
 class StartBuildRequest(Model):
     """``POST /api/builds``: build a workflow from a clarified task."""
 
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     task: Dict[str, Any] = Field(description="Task clarifier output")
     dry_run: bool = False
@@ -207,6 +212,11 @@ class StartBuildRequest(Model):
         False, description="Fail unless the workflow can run without a model"
     )
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
+    )
     started_by: Optional[Literal["mcp"]] = Field(None, description="Recorded as a tag of the run")
 
 
@@ -305,11 +315,18 @@ class RunResumed(RunAccepted):
 class ResumeRequest(Model):
     """``POST /api/runs/{run_id}/resume``: an empty object, or what to do otherwise."""
 
+    model_config = ConfigDict(extra="forbid")
+
     file: Optional[str] = Field(
         None, description="A listed file with the run's workflow_id (default: what the run ran)"
     )
     from_node: Optional[str] = Field(
         None, description="One of the plan's from_nodes: runs again, with everything after it"
+    )
+    claim: Optional[bool] = Field(
+        None,
+        description="Claim the requests of the run, and of runs its nodes start, for whoever "
+        "starts it; default: their preference",
     )
     idempotency_key: Optional[str] = _IDEMPOTENCY_KEY
 
@@ -411,12 +428,17 @@ class ProposeRecommendationRequest(Model):
 
 
 class EscalationActionRequest(Model):
-    """``POST /api/escalations/{id}/claim|release|resolve``."""
+    """``POST /api/escalations/{id}/claim|release|resolve|take-over``."""
+
+    model_config = ConfigDict(extra="forbid")
 
     responder: str = ""
     action: str = Field("", description="The resolving action (resolve)")
     response: Any = Field(None, description="The response the action's schema asks for")
     idempotency_key: Optional[str] = None
+    holder: Optional[str] = Field(
+        None, description="Who holds it, as you last saw it (take-over): 409 if that changed"
+    )
 
 
 class ScheduleRequest(Model):
@@ -1644,3 +1666,12 @@ class Session(Model):
     groups: Dict[str, str] = Field(description="The role by group")
     limited: bool = Field(description="Logged in with a limited token")
     by_proxy: bool = Field(False, description="Logged in by the proxy in front of the Studio")
+    claim_requests: bool = Field(
+        False, description="Claim the requests of runs they start, unless they say otherwise"
+    )
+
+
+class PreferencesRequest(_Strict):
+    """``PUT /api/session``: what the user wants by default."""
+
+    claim_requests: bool

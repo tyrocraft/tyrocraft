@@ -151,6 +151,8 @@ class TestResponsesMatchTheirModels(ClientContract):
         http = TestClient(checking(app), headers={"origin": "http://127.0.0.1"})
         assert http.post("/api/session", json={"code": code}).json()["name"] == "alex"
         assert http.get("/api/session").json()["name"] == "alex"
+        asked = {"claim_requests": True}
+        assert http.put("/api/session", json=asked).json()["claim_requests"] is True
         assert http.delete("/api/session").json()["name"] is None
 
     @pytest.fixture

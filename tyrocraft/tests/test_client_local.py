@@ -42,6 +42,8 @@ HELPERS = {
     "digest",
     "log_in",  # a browser's, over HTTP only
     "whoami",
+    "set_preferences",
+    "claims_by_default",
     "local_user",
     "keep_settings",
     "sees_all",
