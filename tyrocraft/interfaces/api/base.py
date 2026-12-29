@@ -124,11 +124,14 @@ Ctx = Annotated[AppContext, Depends(context)]
 
 async def _sender_again(request: Request) -> None:
     person: Optional[Caller] = request.scope.get(CALLER)
-    if person is None or person.again is None:
+    ctx, name = context(request), request.scope["route"].name
+    if person is None or person.again is None or name == "log_in":  # that one begins a new login
         return
     person = replace(await run_in_threadpool(person.again), again=person.again)
-    if (name := request.scope["route"].name) not in WITHOUT_LOGIN:
-        person.check(name, context(request).group)
+    if name not in WITHOUT_LOGIN:
+        person.check(name, ctx.group)
+    if ctx.group not in await run_in_threadpool(ctx.groups.names):
+        raise NotFound("This group was deleted meanwhile")
     request.scope[CALLER] = person
     act_as(person)
 

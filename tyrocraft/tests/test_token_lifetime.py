@@ -17,7 +17,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application import access, groups  # noqa: E402
+from tyrocraft.application import access, context, groups  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
@@ -341,7 +341,7 @@ def _routes_with_a_body(ctx: AppContext) -> List[Any]:
         (method.upper(), path)
         for path, methods in paths.items()
         for method, route in methods.items()
-        if "requestBody" in route and path != "/api/session"  # that one is the login
+        if "requestBody" in route and (method, path) != ("post", "/api/session")  # the login
     ]
 
 
@@ -360,6 +360,31 @@ def test_no_route_acts_for_a_login_that_ended_before_the_body_came(
             answer = http.request(method, re.sub(r"{\w+}", "x", path), json={})
         answers[method, path] = answer.status_code
     assert {route: code for route, code in answers.items() if code != 401} == {}
+
+
+def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old session of the browser may end while the new login is on its way."""
+    old, new = (access.create_token(ctx, name, "boss") for name in ("old", "new"))
+    http = _browser(ctx, token=old.token)
+    _slowly(monkeypatch, lambda: access.revoke_token(ctx, old.token_id))
+    assert http.post("/api/session", json={"token": new.token}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("POST", "/api/users", {"name": "eve", "role": "viewer"}),
+        ("PUT", "/api/users/alex/role", {"role": "viewer"}),
+        ("PUT", "/api/settings", {}),
+    ],
+)
+def test_nothing_changes_in_a_group_that_was_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
+    assert http.request(method, f"{path}?group=sales", json=body).status_code == 404
+    assert "eve" not in [u.name for u in access.list_users(ctx).users]
 
 
 @pytest.mark.parametrize(
@@ -527,6 +552,52 @@ def test_no_save_lifts_a_limit_that_another_process_set(tmp_path: Path) -> None:
         access.add_user(ctx, "alex", "runner", 5)
         with pytest.raises(BadRequest, match="max_token_days"):
             access.create_token(ctx, "x", "alex", expires="never")
+    finally:
+        ctx.close()
+
+
+def test_a_process_with_folders_of_its_own_keeps_to_the_limit(ctx: AppContext) -> None:
+    """``--workflows`` makes it read no settings from the store."""
+    path = ctx.settings_path
+    assert path is not None
+    (folder := path.parent / "own").mkdir()
+    own = AppContext.from_settings(settings_path=path, workflows_dir=folder)
+    try:
+        assert own.settings.assets == "files"
+        _limit(ctx, 5)
+        with pytest.raises(BadRequest, match="max_token_days"):
+            access.create_token(own, "x", "alex", expires="never")
+        settings_uc.import_settings(own, {"max_jobs": 3})
+        assert json.loads(path.read_text())["max_token_days"] == 5
+    finally:
+        own.close()
+
+
+def test_taking_over_a_limit_confirms_no_server_for_the_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    # What stands in for the client: whether it got the key
+    monkeypatch.setattr(context, "_openai_client", lambda settings, send_key: send_key)
+    cli.main(["init", str(tmp_path / "f")])
+    path = tmp_path / "f" / "studio.json"
+    ctx = AppContext.from_settings(settings_path=path)
+    try:
+        access.add_user(ctx, "boss", "super_admin")
+        boss = ctx.access.authenticate(access.create_token(ctx, "t", "boss").token)
+        with acting_as(replace(boss, confirmed=True)):
+
+            def save(send_key: bool = False, **changed: Any) -> Any:
+                document = {**settings_uc.get_settings(ctx).settings.to_dict(), **changed}
+                return settings_uc.save_settings(ctx, document, send_key)
+
+            new = {"base_url": "http://new.example/v1", "model": "m"}
+            assert save(**new).api_key_withheld
+            path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": 7}))
+            assert settings_uc.import_settings(ctx, {"max_jobs": 3}).api_key_withheld
+            save(base_url="http://other.example/v1")
+            assert save(**new).api_key_withheld and ctx.llm_client is False
+            assert not save(send_key=True).api_key_withheld and ctx.llm_client is True
     finally:
         ctx.close()
 

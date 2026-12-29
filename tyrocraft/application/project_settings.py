@@ -653,9 +653,13 @@ def load_settings(path: Path) -> StudioSettings:
     return StudioSettings.from_dict(document)
 
 
-def latest_limits(settings: StudioSettings, path: Optional[Path]) -> StudioSettings:
+def latest_limits(
+    settings: StudioSettings, path: Optional[Path], store: Callable[[], NoSQLEngine]
+) -> StudioSettings:
     """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as another process may have written them to
-    the file at ``path``. Those in the store are up to date (``AppContext.refresh_settings``).
+    the file at ``path``, or to the store if the file says that they are in there: then this process
+    was started with folders of its own, or before they moved. A process that has them in the store
+    is up to date (``AppContext.refresh_settings``).
 
     Raises:
         SettingsError: The file can't be read
@@ -663,8 +667,10 @@ def latest_limits(settings: StudioSettings, path: Optional[Path]) -> StudioSetti
     if settings.assets == "store" or path is None or not path.is_file():
         return settings
     kept = load_settings(path)
-    if kept.assets == "store":  # they are in there now, which this process learns with a restart
-        return settings
+    if kept.assets == "store":
+        if (found := stored_settings(store())) is None:
+            return settings
+        kept = with_stored(settings, found)
     return replace(settings, **{name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS})
 
 

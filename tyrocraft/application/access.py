@@ -892,10 +892,12 @@ def _max_days(ctx: "AppContext") -> Optional[int]:
     project = ctx.groups.default
     try:
         project.refresh_settings(at_once=True)
-        return latest_limits(project.settings, project.settings_path).max_token_days
+        return latest_limits(
+            project.settings, project.settings_path, project.run_store
+        ).max_token_days
     except SettingsError as e:
-        logger.warning("The limit for tokens can't be read: %s", e)  # with a path, not for all
-        raise Unavailable("The server's settings can't be read: see its log") from e
+        # Not why: that names a path, which not everybody may see, nor in the log
+        raise Unavailable("The server's settings can't be read: is its settings file valid?") from e
 
 
 def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:

@@ -268,12 +268,12 @@ def _save(
     with ctx.settings_guard, ctx.run_store().transaction() if in_store else nullcontext():
         ctx.refresh_settings(at_once=True)
         try:
-            latest = latest_limits(ctx.settings, ctx.settings_path)
-        except SettingsError as e:  # saving replaces a broken file
-            logger.warning("Limits in the settings file can't be read: %s", e)
+            latest = latest_limits(ctx.settings, ctx.settings_path, ctx.run_store)
+        except SettingsError:  # saving replaces a broken file
+            logger.warning("Limits in the settings file can't be read: those known before count")
         else:
             if latest != ctx.settings:  # so that no save lifts one it doesn't know of
-                ctx.apply(latest, keep_client=True)
+                ctx.apply(latest, keep_client=True, trusted=False)
         if partial:
             document = {**ctx.settings.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces)
