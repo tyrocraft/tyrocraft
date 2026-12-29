@@ -338,7 +338,8 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     def end_token() -> None:
         stopped.set()
         if keeper.ident is not None:  # it was started
-            keeper.join(END_TOKEN_SECONDS)
+            with suppress(KeyboardInterrupt):  # somebody doesn't want to wait
+                keeper.join(END_TOKEN_SECONDS)
             if keeper.is_alive():
                 _warn(f"{_MAY_WORK.format(url)}: this takes too long")
 
@@ -436,7 +437,7 @@ def _warn(text: str) -> None:
 
 def _keep_token(ctx: Any, url: str, stopped: _Stopped) -> None:
     """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
-    has ``stopped``: then it is revoked and removed."""
+    has ``stopped``: then it is removed and revoked."""
     from .application.access import now, renew_local_token, revoke_local_tokens
     from .interfaces.client.tokens import forget_token, keep_token, kept_token
 
@@ -455,7 +456,7 @@ def _keep_token(ctx: Any, url: str, stopped: _Stopped) -> None:
             before, said = said, str(e) or type(e).__name__
             if said != before:
                 _warn(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}")
-    for end in (partial(revoke_local_tokens, ctx, made), partial(forget_token, url, made)):
+    for end in (partial(forget_token, url, made), partial(revoke_local_tokens, ctx, made)):
         try:
             end()
         except Exception as e:

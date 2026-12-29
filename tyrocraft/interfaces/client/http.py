@@ -6,6 +6,7 @@ the Studio REST API, on :mod:`httpx`."""
 import json
 import os
 import re
+from ipaddress import ip_address
 from typing import Any, Dict, Generator, Optional, Type, TypeVar
 from urllib.parse import unquote
 
@@ -110,11 +111,18 @@ def _options(
         url = _address(url)
         options["auth"] = _KeptToken(str(url))
     options["base_url"] = url
-    if url.host in ("localhost", *LOOPBACK):  # no proxy of the environment gets the token
+    if _on_this_computer(url.host):  # no proxy of the environment gets the token
         options["mounts"] = {f"all://{url.netloc.decode()}": None}
     if group is not None:
         options["params"] = {"group": group}  # sent with every request
     return options
+
+
+def _on_this_computer(host: str) -> bool:
+    try:
+        return host == "localhost" or ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _address(url: httpx.URL) -> httpx.URL:

@@ -12,6 +12,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -197,6 +198,7 @@ def test_localhost_is_the_studio_that_keeps_the_token(monkeypatch: Any) -> None:
         "http://localhost:3": "http://localhost:3",
         "http://localhost:4": "http://localhost:4",
         "https://localhost:1": "https://localhost:1",
+        "http://127.0.0.2:1": "http://127.0.0.2:1",
         "http://studio.example:1": "http://studio.example:1",
     }.items():
         with HttpClient(given) as client:
@@ -207,6 +209,32 @@ def test_localhost_is_the_studio_that_keeps_the_token(monkeypatch: Any) -> None:
     kept = [tokens.kept_token(f"http://{host}:4") for host in ("localhost", "127.0.0.1", "[::1]")]
     assert kept == ["tyro_both"] * 3
     assert tokens.kept_token("http://[::1]:1") is None
+
+
+@pytest.mark.parametrize("killed", ["localhost", "127.0.0.1"])
+def test_the_token_of_a_killed_studio_doesnt_hide_the_new_one(killed: str) -> None:
+    started = {"localhost": "127.0.0.1", "127.0.0.1": "localhost"}[killed]
+    tokens.keep_token(f"http://{killed}:1", "tyro_killed")
+    tokens.keep_token("http://[::1]:2", "tyro_other")
+    tokens.keep_token("http://studio.example:1", "tyro_other")
+    tokens.keep_token(f"http://{started}:1", "tyro_new")
+    for given in ("http://localhost:1", "http://127.0.0.1:1"):
+        with HttpClient(given) as client:
+            assert tokens.kept_token(str(client.http.base_url)) == "tyro_new"
+    tokens.forget_token(f"http://{started}:1", ["tyro_new"])
+    assert set(tokens._kept().values()) == {"tyro_other"}
+
+
+def test_a_locked_store_doesnt_keep_it_in_the_file(
+    ctx: AppContext, clock: Clock, monkeypatch: Any, capsys: Any
+) -> None:
+    def locked(*_: Any) -> None:
+        assert tokens.kept_token(URL) is None
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(access, "revoke_local_tokens", locked)
+    clock.keep_token(ctx)
+    assert "may work for another day: database is locked" in capsys.readouterr().err
 
 
 def test_a_session_ends_when_its_token_is_shortened(ctx: AppContext, clock: Clock) -> None:
@@ -373,8 +401,8 @@ def test_a_stopped_studio_leaves_no_token(tmp_path: Path, name: str, code: int) 
         login = {"Authorization": f"Bearer {token}"}
         # A request that never ends: uvicorn waits for it
         with socket.create_connection(("127.0.0.1", port)) as open_connection:
-            head = "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\n"
-            open_connection.sendall(head.encode())
+            head = "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n"
+            open_connection.sendall(f"{head}Content-Type: application/json\r\n\r\n".encode())
             assert httpx.get(f"{url}/api/runs", headers=login, trust_env=False).is_success
             studio.send_signal(getattr(signal, name))
             _wait_for(lambda: tokens.kept_token(url) is None)
@@ -408,10 +436,13 @@ def test_a_studio_whose_port_is_taken_keeps_none(tmp_path: Path, capfd: Any) -> 
         users.close()
 
 
+@pytest.mark.parametrize("impatient", [False, True])
 def test_a_token_that_cant_be_ended_in_time_is_said(
-    tmp_path: Path, monkeypatch: Any, capsys: Any
+    tmp_path: Path, monkeypatch: Any, capsys: Any, impatient: bool
 ) -> None:
     go_on = threading.Event()
+    if impatient:  # Ctrl-C while the Studio waits for it
+        monkeypatch.setattr(threading.Thread, "join", Mock(side_effect=KeyboardInterrupt))
     monkeypatch.setattr(cli, "_keep_token", lambda *_: go_on.wait(30))
     monkeypatch.setattr(cli, "_serve", lambda app, started, stop, **_: started())
     monkeypatch.setattr(cli, "END_TOKEN_SECONDS", 0.1)
@@ -444,14 +475,14 @@ def test_whether_it_stopped_can_be_said_within_itself() -> None:
     """As by a signal at any moment of the one before."""
     stopped = cli._Stopped()
     assert stopped.wait(0) is False
-    before = signal.signal(signal.SIGALRM, lambda *_: stopped.set())
-    signal.setitimer(signal.ITIMER_REAL, 0.0001, 0.0001)
+    before = signal.signal(signal.SIGVTALRM, lambda *_: stopped.set())
+    signal.setitimer(signal.ITIMER_VIRTUAL, 0.0001, 0.0001)
     try:
         for _ in range(20_000):
             stopped.set()
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, before)
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, before)
     assert stopped.wait(0) is True
 
 

@@ -30,11 +30,11 @@ def _changing() -> Iterator[None]:
         yield
 
 
-def _origin(url: str) -> str:
-    """The server that ``url`` names."""
+def _origin(url: str, host: Optional[str] = None) -> str:
+    """The server that ``url`` names, or the one at the same port of ``host``."""
     parts = urlsplit(url)
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
-    return f"{parts.scheme}://{parts.hostname}:{port}"
+    return f"{parts.scheme}://{host or parts.hostname}:{port}"
 
 
 def _kept() -> Dict[str, Any]:
@@ -49,15 +49,21 @@ def kept_token(url: str) -> Optional[str]:
     """The token that the Studio at ``url`` keeps for the commands of whoever started it: for that
     server only. One that was started with ``--host localhost`` is at both its addresses."""
     kept, server = _kept(), _origin(url)
-    if server not in kept and (host := urlsplit(url).hostname) in LOOPBACK:
-        server = server.replace(str(host), "localhost")
+    if server not in kept and urlsplit(url).hostname in LOOPBACK:
+        server = _origin(url, "localhost")
     return kept.get(server)
 
 
 def keep_token(url: str, token: str) -> None:
     """Keep the token of whoever starts the Studio at ``url``. Raises ``OSError``."""
+    host = urlsplit(url).hostname
+    others = LOOPBACK if host == "localhost" else ("localhost",) if host in LOOPBACK else ()
     with _changing():
-        write_private(_file(), json.dumps({**_kept(), _origin(url): token}, indent=2))
+        kept = _kept()
+        # Of a Studio that was killed: this one has the port now
+        for name in others:
+            kept.pop(_origin(url, name), None)
+        write_private(_file(), json.dumps({**kept, _origin(url): token}, indent=2))
 
 
 def forget_token(url: str, tokens: Collection[str]) -> None:
