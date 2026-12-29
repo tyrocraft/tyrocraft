@@ -3,7 +3,7 @@
 // pageHead, route and announce from app.js and access.js.
 "use strict";
 
-const session = { name: null };
+const session = { name: null, login: false }; // login: whether the Studio asks for one
 
 async function loadSession() {
   try { Object.assign(session, await (await plainFetch("api/session")).json()); } catch { /* offline: the page says so */ }
@@ -75,7 +75,7 @@ async function renderLogin(code) {
   show(pageHead("Log in"),
     problem ? el("p", { class: "error", role: "alert" }, problem) : null,
     session.name ? el("p", {}, `You are logged in as ${session.name}.`) : null,
-    loginForm(() => { location.hash = "#/"; }));
+    loginForm(() => { if (location.hash.startsWith("#/login")) location.hash = "#/"; else route(); }));
 }
 
 // One dialog for all requests that were refused at the same time; resolves once somebody logged in
@@ -101,7 +101,7 @@ function askForLogin() {
 const plainFetch = window.fetch.bind(window);
 window.fetch = async (url, options) => {
   const response = await plainFetch(url, options);
-  if (response.status !== 401 || location.hash.startsWith("#/login")) return response;
+  if (response.status !== 401 || !(asking || session.name)) return response; // else the page is the login
   const before = session.name;
   await askForLogin();
   // Somebody else doesn't send what the last person did

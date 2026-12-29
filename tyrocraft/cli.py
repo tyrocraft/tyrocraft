@@ -98,6 +98,12 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument(
         "--no-browser", action="store_true", help="Print the login link, but open no browser"
     )
+    studio.add_argument(
+        "--no-login",
+        action="store_true",
+        help="Ask nobody to log in: whoever uses this machine may do everything. Only on an address "
+        "of this machine, without --allowed-host",
+    )
     _add_allowed_host(studio)
     _add_no_worker(studio)
     worker = commands.add_parser(
@@ -135,8 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument(
         "--no-token",
         action="store_true",
-        help="With --http on an address other machines reach: serve without "
-        "TYROCRAFT_MCP_TOKEN, the token clients otherwise have to send. Only for networks you trust",
+        help="With --http: serve everybody who reaches the address, without a token. "
+        "Only for networks you trust",
     )
     mcp.add_argument(
         "--tools",
@@ -270,6 +276,10 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _serve_worker(parser, args)
         return
     from .application.context import MCP_URL_VARIABLE
+    from .interfaces.guard import is_loopback
+
+    if args.no_login and (args.allowed_host or not is_loopback(args.host)):
+        parser.error("--no-login: only on an address of this machine, and without --allowed-host")
 
     # Where this studio's runs find its own MCP server (the bundled mcp.json)
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(args.host, args.host)
@@ -279,21 +289,35 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     import uvicorn
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
-    _show_login(app.state.ctx, f"http://{address}:{args.port}", args.no_browser)
-    uvicorn.run(app, host=args.host, port=args.port)
+    stopped = threading.Event()
+    if not args.no_login:
+        url = f"http://{address}:{args.port}"
+        _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
+    try:
+        uvicorn.run(app, host=args.host, port=args.port)
+    finally:
+        stopped.set()
 
 
-def _show_login(ctx: Any, url: str, no_browser: bool) -> None:
-    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
+def _show_login(
+    parser: argparse.ArgumentParser,
+    ctx: Any,
+    url: str,
+    no_browser: bool,
+    stopped: threading.Event,
+) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it,
+    and keep a token for their commands until the Studio has ``stopped``."""
     from .application.access import local_user
 
     try:
-        if (user := local_user(ctx)) is None:
-            return
+        user = local_user(ctx)
+        if user is None:
+            parser.error("a Studio with a login needs a store in a file, or --no-login")
         code, _ = ctx.access.add_link(user["user_id"])
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
-        print(f"No login link: {ctx.access.location} can't be used ({e})", file=sys.stderr)
-        return
+        parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
+    threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True).start()
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -310,6 +334,21 @@ def _show_login(ctx: Any, url: str, no_browser: bool) -> None:
             time.sleep(0.1)
 
     threading.Thread(target=open_browser, daemon=True).start()
+
+
+def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
+    """Keep a token for the commands of whoever started the Studio, and renew it daily."""
+    from .application.access import renew_local_token
+    from .interfaces.client.tokens import keep_token
+
+    wait = 1.0  # if the port is taken, the Studio has stopped by then: another one has it
+    while not stopped.wait(wait):
+        try:
+            keep_token(url, renew_local_token(ctx, url))
+        except (OSError, sqlite3.Error, ValueError) as e:
+            print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {e}", file=sys.stderr)
+            return
+        wait = 24 * 3600
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -519,7 +558,12 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
     app = _from_studio_options(
         parser,
         args,
-        partial(create_app, run_worker=not args.no_worker, allowed_hosts=args.allowed_host),
+        partial(
+            create_app,
+            run_worker=not args.no_worker,
+            allowed_hosts=args.allowed_host,
+            login=not args.no_login,
+        ),
     )
     app.state.ctx.terminal_logs = True
     return app
@@ -674,14 +718,16 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         client = AsyncLocalClient(ctx)
 
     token = os.environ.get(MCP_TOKEN_VARIABLE)
-    if args.http and not is_loopback(args.host) and not token:
-        if not args.no_token:
-            parser.error(
-                f"other machines can reach {args.host}, and there is no login: set "
-                f"{MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, "
-                "or pass --no-token"
-            )
+    if args.http and args.server and not token and not args.no_token:
+        parser.error(
+            f"whoever reaches {args.host}:{args.port} would act with your token at {args.server}: "
+            f"set {MCP_TOKEN_VARIABLE} to a secret that clients send as a bearer token, or pass "
+            "--no-token"
+        )
+    if args.http and args.no_token and not token and not is_loopback(args.host):
         print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
+
+    users = None if args.server else ctx
 
     async def serve() -> None:
         async with client:
@@ -690,7 +736,15 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
                 await anyio.to_thread.run_sync(client.ctx.worker)
             server = build_server(client, args.server, lambda: offer)
             if args.http:
-                await _serve_http(server, args.host, args.port, args.allowed_host, token)
+                await _serve_http(
+                    server,
+                    args.host,
+                    args.port,
+                    args.allowed_host,
+                    token,
+                    users,
+                    args.no_token and not token,
+                )
             else:
                 await server.run_stdio_async()
 
@@ -700,7 +754,13 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
 
 async def _serve_http(
-    server: Any, host: str, port: int, names: Sequence[str], token: Optional[str]
+    server: Any,
+    host: str,
+    port: int,
+    names: Sequence[str],
+    token: Optional[str],
+    users: Any = None,
+    open_to_all: bool = False,
 ) -> None:
     """Serve the MCP ``server`` at ``/mcp``, with the checks of :mod:`.interfaces.guard`."""
     import uvicorn
@@ -713,7 +773,7 @@ async def _serve_http(
             validate_host=False, allowed_origins=ALLOWED_ORIGINS
         )
     )
-    guarded = HostGuard(TokenGuard(app, token), names)
+    guarded = HostGuard(TokenGuard(app, token, users, open_to_all), names)
     await uvicorn.Server(uvicorn.Config(guarded, host=host, port=port)).serve()
 
 

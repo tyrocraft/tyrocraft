@@ -4,7 +4,7 @@ import getpass
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, Mapping, Optional
+from typing import Any, Dict, Iterator, Mapping, Optional
 
 from .errors import Forbidden, NotFound
 
@@ -83,6 +83,7 @@ class Caller:
     max_role: Optional[str] = None
     token_id: Optional[str] = None
     run_id: Optional[str] = None  # a run calls, for the person who started it
+    mcp: bool = False  # through the MCP server
 
     @property
     def limited(self) -> bool:
@@ -115,6 +116,25 @@ class Caller:
         if role is None:
             raise NotFound("Not found")
         raise Forbidden(f"This needs the role {needed}; yours is {role}")
+
+
+def signed(name: Any, proposal: bool = False) -> Any:
+    """Under which name something is recorded: that of the login. ``name`` is what the request
+    says; without a login that counts. A ``proposal`` by way of the MCP server keeps the name of
+    the assistant (``mcp``, ``mcp:...``), which its record is about.
+
+    Raises:
+        Forbidden: The request names somebody else
+    """
+    person = caller()
+    if person.user_id is None:
+        return name
+    if isinstance(name, str) and (given := name.strip()):
+        if person.mcp and (given == "mcp" or given.startswith("mcp:")):
+            return given if proposal else person.name
+        if given.lower() != person.name:
+            raise Forbidden(f"You are logged in as {person.name} and can't act as {given}")
+    return person.name
 
 
 _caller: ContextVar[Optional[Caller]] = ContextVar("tyrocraft_caller", default=None)

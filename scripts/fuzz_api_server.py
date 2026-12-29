@@ -32,7 +32,7 @@ for name in ("single_task_summary.json", "expense_approval.json"):
     definition = json.loads((templates / name).read_text(encoding="utf-8"))
     examples[name] = definition["workflow_input"]["examples"][0]
 save_settings(folder / "studio.json", StudioSettings(store="s.sqlite", workflows="workflows"))
-app = create_app(settings_path=folder / "studio.json", llm_client=DryRunClient())  # type: ignore[arg-type]
+app = create_app(settings_path=folder / "studio.json", llm_client=DryRunClient(), login=False)  # type: ignore[arg-type]
 ctx = app.state.ctx
 runs.start_run(ctx, "single_task_summary.json", examples["single_task_summary.json"], dry_run=True)
 waiting = str(runs.start_run(ctx, "expense_approval.json", examples["expense_approval.json"]))

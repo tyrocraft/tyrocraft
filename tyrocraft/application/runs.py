@@ -90,7 +90,7 @@ from .models import (
     ToolCall,
     dump,
 )
-from .roles import caller
+from .roles import caller, signed
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -1333,6 +1333,7 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
         NotFound: No such run
         Conflict: The run is no longer queued, running or suspended
     """
+    responder = signed(responder)
     if not isinstance(responder, str) or not responder.strip():
         raise Invalid("A responder name is required")
     with ctx.escalations() as store:

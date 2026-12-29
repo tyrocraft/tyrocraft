@@ -1631,6 +1631,7 @@ class LoginRequest(_Strict):
 class Session(Model):
     """``GET /api/session``: who is logged in; ``name`` is null if nobody is."""
 
+    login: bool = Field(description="Whether this Studio asks for a login")
     name: Optional[str]
     role: Optional[str] = Field(description="In this group, with the limits of the login")
     super_admin: bool

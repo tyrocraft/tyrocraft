@@ -27,6 +27,7 @@ from ..core.nosql_engine import (
 from ..core.nosql_engine import copy_store as _copy_store
 from .errors import BadRequest, Invalid
 from .models import AssetsCopied, StoreCopied
+from .roles import signed
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ def copy_assets(
             if exporting:  # all three, so the settings can name them
                 for kind_folders in folders.values():
                     kind_folders[0].mkdir(parents=True, exist_ok=True)
-            copied = _copy(source, target, kinds, author=None if exporting else author)
+            copied = _copy(source, target, kinds, author=None if exporting else signed(author))
     except AssetError as e:
         raise BadRequest(str(e)) from e
     if not dry_run:

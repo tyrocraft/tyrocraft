@@ -13,6 +13,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import context as context_module  # noqa: E402
+from tyrocraft.application.access import add_user  # noqa: E402
 from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
@@ -44,18 +45,30 @@ def settings_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def app(keys: List[Any], settings_file: Path) -> Any:
-    return create_app(settings_path=settings_file, run_worker=False)
+    return create_app(settings_path=settings_file, run_worker=False, login=True)
+
+
+def _logged_in(app: Any) -> Dict[str, str]:
+    """The headers of a super admin."""
+    access = app.state.ctx.access
+    name = f"boss{len(access.users())}"
+    return {"authorization": f"Bearer {add_user(app.state.ctx, name, 'super_admin').token.token}"}
 
 
 @pytest.fixture
 def local(app: Any) -> Iterator[TestClient]:
-    with TestClient(app) as client:
+    with TestClient(app, headers=_logged_in(app)) as client:
         yield client
 
 
 @pytest.fixture
 def remote(app: Any) -> TestClient:
-    return TestClient(app, base_url="http://192.168.1.5:8765", client=("192.168.1.9", 5000))
+    return TestClient(
+        app,
+        base_url="http://192.168.1.5:8765",
+        client=("192.168.1.9", 5000),
+        headers=_logged_in(app),
+    )
 
 
 def _put(client: TestClient, query: str = "", headers: Any = None, **changes: Any) -> Any:
@@ -123,8 +136,10 @@ def test_a_new_server_gets_the_key_only_once_confirmed(
 
 def test_a_studio_with_a_name_may_be_behind_a_proxy(settings_file: Path) -> None:
     """A proxy on the machine may pass requests on without saying so."""
-    app = create_app(settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"])
-    client = TestClient(app)
+    app = create_app(
+        settings_path=settings_file, run_worker=False, allowed_hosts=["studio.lan"], login=True
+    )
+    client = TestClient(app, headers=_logged_in(app))
     assert client.get("/", headers={"host": "studio.lan:80"}).status_code == 200
     assert _put(client, unattended_tools=["ledger/book"]).status_code == 422
 
@@ -175,7 +190,14 @@ def test_mcp_over_http_asks_for_the_token() -> None:
 
 
 @pytest.mark.parametrize(
-    "flags, token, starts", [([], None, False), (["--no-token"], None, True), ([], "t", True)]
+    "flags, token, starts",
+    [
+        ([], None, True),  # personal tokens
+        (["--no-token"], None, True),
+        (["--no-token"], "t", True),
+        ([], "t", True),
+        (["--server", "http://127.0.0.1:1"], None, False),
+    ],
 )
 def test_mcp_on_a_public_address_needs_a_token(
     tmp_path: Path,
@@ -196,8 +218,10 @@ def test_mcp_on_a_public_address_needs_a_token(
     command = ["mcp", "--store", str(tmp_path / "s.json"), "--http", "--host", "0.0.0.0", *flags]
     if starts:
         cli.main(command)
-        assert served == [("0.0.0.0", 8766, [], token)]
-        assert ("Warning" in capsys.readouterr().err) == (token is None)
+        [(*address, ctx, open_to_all)] = served
+        assert address == ["0.0.0.0", 8766, [], token]
+        assert ctx is not None and open_to_all == (flags == ["--no-token"] and not token)
+        assert ("Warning" in capsys.readouterr().err) == open_to_all
     else:
         with pytest.raises(SystemExit):
             cli.main(command)
@@ -219,7 +243,7 @@ def test_mcp_over_http_refuses_foreign_pages_on_every_address(
         apps.append(self.config.app)
 
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
-    anyio.run(cli._serve_http, build_server(Mock()), host, 8766, (), None)
+    anyio.run(cli._serve_http, build_server(Mock()), host, 8766, (), None, None, True)
     body = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
     headers = {"accept": "application/json, text/event-stream"}
     with TestClient(apps[0]) as client:

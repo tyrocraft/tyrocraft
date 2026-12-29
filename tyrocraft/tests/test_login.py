@@ -26,7 +26,7 @@ SAME = {"origin": "http://127.0.0.1"}
 
 @pytest.fixture
 def http(tmp_path: Path) -> Iterator[TestClient]:
-    client = TestClient(create_app(tmp_path / "s.sqlite"))
+    client = TestClient(create_app(tmp_path / "s.sqlite", login=True))
     uc.add_user(_ctx(client), "boss", "super_admin")
     uc.add_user(_ctx(client), "alex", "runner")
     yield client
@@ -60,6 +60,7 @@ def test_the_cookie_and_the_headers(http: TestClient) -> None:
     _log_in(http, max_role="viewer")
     answer = http.get("/api/session")
     assert answer.json() == {
+        "login": True,
         "name": "alex",
         "role": "viewer",
         "super_admin": False,
@@ -132,7 +133,7 @@ def test_what_ends_a_session(http: TestClient) -> None:
 def test_a_session_survives_a_restart(http: TestClient, tmp_path: Path) -> None:
     _log_in(http)
     _ctx(http).close()
-    again = TestClient(create_app(tmp_path / "s.sqlite"), cookies=http.cookies)
+    again = TestClient(create_app(tmp_path / "s.sqlite", login=True), cookies=http.cookies)
     assert _who(again) == "alex"
 
 
@@ -170,7 +171,7 @@ def test_other_websites_change_nothing(http: TestClient) -> None:
     evil = {"origin": "http://evil.example"}  # logging the visitor in as somebody else
     assert http.post("/api/session", json={"token": "x"}, headers=evil).status_code == 403
     http.cookies.clear()
-    assert cancel() == 404  # without a session as before
+    assert cancel(origin="http://127.0.0.1") == 401
 
 
 def test_who_is_logged_in_starts_the_run(http: TestClient) -> None:
@@ -203,7 +204,7 @@ def test_starting_the_studio_logs_its_user_in(
 
 @contextmanager
 def _two_studios(tmp_path: Path) -> Iterator[Any]:
-    apps = [create_app(tmp_path / name / "s.sqlite") for name in "ab"]
+    apps = [create_app(tmp_path / name / "s.sqlite", login=True) for name in "ab"]
     links = []
     for app in apps:
         uc.add_user(app.state.ctx, "alex", "super_admin")
@@ -296,12 +297,38 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
     assert found["elsewhere"] == 200
 
 
-def test_the_studio_starts_without_a_place_for_users(
-    tmp_path: Path, monkeypatch: Any, capsys: Any
-) -> None:
+def test_the_studio_needs_a_place_for_users(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
     served = Mock()
     monkeypatch.setattr("uvicorn.run", served)
     (tmp_path / "access.sqlite").mkdir()
-    cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
-    assert served.called and "No login link" in capsys.readouterr().err
-    served.call_args.args[0].state.ctx.close()
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
+    assert not served.called and "users can't be kept" in capsys.readouterr().err
+
+
+@needs_browser
+def test_every_page_asks_for_the_login_first(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "s.sqlite", login=True)
+    token = uc.add_user(app.state.ctx, "vera", "viewer").token.token
+    with _serving(app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open("#/workflows");
+            await page.getByRole("heading", {{ name: "Log in" }}).waitFor();
+            const field = page.getByLabel("Personal token");
+            await field.fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            await page.getByRole("heading", {{ name: "Workflows" }}).waitFor(); // the page asked for
+            const pages = {{}};
+            for (const hash of ["/", "/workflows", "/schedules", "/analytics", "/inbox", "/schemas", "/settings", "/settings/project", "/logs"]) {{
+                await open(`#${{hash}}`);
+                await page.reload();
+                await page.locator("main h1").first().waitFor();
+                pages[hash] = await page.locator("main").innerText();
+            }}
+            return pages;
+            """,
+        )
+    broken = [hash for hash, text in found.items() if "This page can't be shown" in text]
+    assert broken == ["/logs"] and "needs the role creator" in found["/logs"]

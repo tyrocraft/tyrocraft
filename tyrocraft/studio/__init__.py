@@ -214,6 +214,8 @@ def create_app(
     schedule_interval_seconds: Optional[float] = SCHEDULE_INTERVAL_SECONDS,
     run_worker: bool = True,
     allowed_hosts: Sequence[str] = (),
+    *,
+    login: bool = True,
 ) -> FastAPI:
     """The studio as an ASGI app: the API (:mod:`tyrocraft.interfaces.api`) and the UI.
 
@@ -258,6 +260,8 @@ def create_app(
             wait for ``tyrocraft worker`` processes on the same store
         allowed_hosts: Host names the Studio may be opened under, besides ``localhost``
             and IP addresses, e.g. behind a reverse proxy
+        login: Ask for a login (a browser's session, or a personal token). Off: whoever uses
+            this machine may do everything, and requests from elsewhere are refused
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
@@ -278,6 +282,7 @@ def create_app(
         assets,
     )
     ctx.run_worker = run_worker
+    ctx.login = login
     mcp = McpEndpoint(ctx)
 
     @asynccontextmanager
@@ -304,7 +309,7 @@ def create_app(
 
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))
-    app.add_middleware(LoginGuard, access=ctx.access)
+    app.add_middleware(LoginGuard, ctx=ctx)
     app.add_middleware(HostGuard, names=allowed_hosts, exempt={"/mcp"})  # it checks Origin
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

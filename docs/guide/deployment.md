@@ -2,7 +2,7 @@
 
 How to run the Studio and its workers for a team or all the time, who can reach them, and how to back up, upgrade and go back.
 
-> **There is no login.** Whoever reaches the Studio can run workflows on your model, answer requests and change settings. Keep it on `127.0.0.1`, or behind a proxy that asks for one, until it has its own (see the [roadmap](../ROADMAP.md)).
+The Studio asks everybody to [log in](access.md). Other machines should reach it over HTTPS only, through a proxy, as tokens and sessions could be read on the way otherwise.
 
 ## Container
 
@@ -11,6 +11,8 @@ docker build -t tyrocraft .
 docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
   -e OPENAI_API_KEY tyrocraft
 ```
+
+The log (`docker logs`) shows a link that logs you in once, as super admin; `docker exec CONTAINER tyrocraft users link NAME --store sqlite:////data/studio.sqlite` makes another. Then add users with `tyrocraft users add` in the same way.
 
 The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows and prompts, and `studio.json` with the settings. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
 

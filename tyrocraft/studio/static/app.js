@@ -4405,7 +4405,10 @@ async function route() {
     more.open = false;
   }
   let page;
-  if (helpMatch) {
+  if (/^\/login(\/|$)/.test(hash) || (session.login && !session.name)) { // any page asks for the login first
+    const code = hash.startsWith("/login/") ? decodeURIComponent(hash.split("/")[2]) : "";
+    page = { url: hash, load: async () => null, render: () => renderLogin(code), title: () => "Log in", interval: () => null };
+  } else if (helpMatch) {
     const name = helpMatch[1] ?? HELP_PAGES[0][0];
     const at = new URLSearchParams(helpMatch[2] || "").get("section");
     page = { url: `guide/${name}.md`, load: fetchGuide, render: (text) => renderHelp(text, name, at), interval: () => null };
@@ -4467,9 +4470,6 @@ async function route() {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
-  } else if (/^\/login(\/|$)/.test(hash)) {
-    const code = decodeURIComponent(hash.split("/")[2] ?? "");
-    page = { url: hash, load: async () => null, render: () => renderLogin(code), title: () => "Log in", interval: () => null };
   } else if (hash === "/settings" || hash === "/settings/project") {
     const project = hash === "/settings/project";
     page = { url: "api/settings", render: (data) => renderSettings(data, project), interval: () => null }; // a form: rendered once

@@ -114,7 +114,7 @@ def test_websites_are_refused_and_the_setting_switches_it_off(
             return httpx.post(f"{url}/mcp", json=INITIALIZE, headers=sent).status_code
 
         assert status() == 200
-        assert status(host="studio:8765") == 200  # a worker or client on another machine
+        assert status(host="studio:8765") == 403  # without a login only this machine
         assert status(origin="http://localhost:6274") == 200
         assert status(origin="http://evil.example") == 403
         assert status(origin="http://evil.example:8765", host="evil.example:8765") == 403
