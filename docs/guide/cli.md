@@ -32,6 +32,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft assets import` | `[store]` `--author AUTHOR` `--dry-run` | all but `--assets`, `--base-url`, `--model`, `--mcp`, `--model-registry`, `--json` | Save the files of the directories given in the store, as new versions |
 | `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
 | `tyrocraft store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
+| `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
 | `tyrocraft init` | `[directory]` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
 | `tyrocraft run` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | Run a workflow file, wait for it and print the result |
 | `tyrocraft workflows list` |  | all | List the workflows: yours, and those of the package |

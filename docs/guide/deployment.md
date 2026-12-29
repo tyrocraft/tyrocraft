@@ -46,7 +46,7 @@ volumes:
 
 ## Backup, upgrade, and going back
 
-- **Back up** the store while it is in use with `sqlite3 studio.sqlite ".backup backup.sqlite"`; a copy of the file alone can miss the newest changes. Keep `studio.json` with it. To restore, stop everything and put both back.
+- **Back up** the store while it is in use with `tyrocraft store backup backup.sqlite` ([details](stores.md#backup)), and `access.sqlite` the same way if there is one. Keep `studio.json` with them. To restore, stop everything and put them back.
 - **Upgrade:** back up, stop the Studio and all workers, start the new version. It upgrades the store if its [format](stores.md#format-version) changed.
 - **Going back:** an older version refuses a store of a newer format. Restore the backup.
 - Without a container, run the same two commands (`tyrocraft studio --no-worker`, `tyrocraft worker`) as services of your system, with the same `--store`.

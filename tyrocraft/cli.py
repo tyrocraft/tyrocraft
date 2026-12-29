@@ -192,6 +192,16 @@ def build_parser() -> argparse.ArgumentParser:
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
     _add_store_options(copying)
+    backing_up = store_actions.add_parser(
+        "backup",
+        help="Copy a SQLite store to a new file while it is in use, encrypted with the same key "
+        "if it is",
+    )
+    backing_up.add_argument(
+        "source", nargs="?", help="The store (a file or location); default: the project's"
+    )
+    backing_up.add_argument("target", type=Path, help="The new file")
+    _add_project_choice(backing_up)
     init = commands.add_parser(
         "init", help="Start a project: a folder with a workflow, an example input and settings"
     )
@@ -242,7 +252,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _assets(parser, args)
         return
     if args.command == "store":
-        _copy_store(parser, args)
+        {"copy": _copy_store, "backup": _back_up_store}[args.action](parser, args)
         return
 
     if args.command == "mcp":
@@ -406,6 +416,11 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
     """``assets``/``store``: the project (``--store``, ``--settings``, as the other commands;
     not the studio's ``--workflows/--schemas/--prompts``, which ``assets import`` reads)
     or ``--server``."""
+    _add_project_choice(parser)
+    _add_server_option(parser, _ON_SERVER)
+
+
+def _add_project_choice(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--store", help="The project's store (default: the settings' store); not with a store"
     )
@@ -415,7 +430,6 @@ def _add_store_options(parser: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help="The project's settings file (found as for the other commands); not with a store",
     )
-    _add_server_option(parser, _ON_SERVER)
 
 
 def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[str] = None) -> None:
@@ -744,6 +758,31 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
     verb = "Would copy" if args.dry_run else "Copied"
     print(f"{verb} {total} documents to {args.target}" + (f": {detail}" if detail else ""))
+
+
+def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``store backup``: a copy of a store in use, page by page."""
+    from .core.nosql_engine import SQLiteEngine, StoreFormatError, open_engine, store_problem
+
+    args.server = None
+    client = _store_client(parser, args, args.source, "the source store")
+    try:
+        location = args.source or client.ctx.store
+        if problem := store_problem(location):
+            parser.error(f"source: {problem}")
+        with open_engine(location, auto_create_dir=False) as store:
+            if not isinstance(store, SQLiteEngine):
+                parser.error("this store isn't SQLite: use tyrocraft store copy")
+            store.backup(args.target)
+    except StoreFormatError as e:
+        parser.error(f"source: {e}")
+    except FileExistsError:
+        parser.error(f"{args.target} exists: a backup is always a new file")
+    except OSError as e:
+        parser.error(f"target: {e}")
+    finally:
+        client.close()
+    print(f"Backed up {location} to {args.target}")
 
 
 def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
