@@ -41,7 +41,7 @@ def home(tmp_path: Path, monkeypatch: Any) -> Iterator[Path]:
 
 
 def _studio(monkeypatch: Any, *flags: str) -> TestClient:
-    monkeypatch.setattr("uvicorn.run", served := Mock())
+    monkeypatch.setattr(cli, "_serve", served := Mock())
     cli.main(["studio", *flags])
     return TestClient(served.call_args.args[0])
 

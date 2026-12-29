@@ -155,6 +155,37 @@ def test_a_login_in_the_address_is_sent_as_before() -> None:
     assert sent == ["Basic YW5uOnB3", "Bearer tyro_kept", None]
 
 
+def test_localhost_is_the_studio_that_keeps_the_token(monkeypatch: Any) -> None:
+    """At the other address of that name, somebody else may listen."""
+    monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
+    tokens.keep_token("http://127.0.0.1:1", "tyro_four")
+    tokens.keep_token("http://[::1]:2", "tyro_six")
+    for given, connected in {
+        "http://localhost:1": "http://127.0.0.1:1",
+        "http://localhost:2": "http://[::1]:2",
+        "http://localhost:3": "http://localhost:3",
+        "https://localhost:1": "https://localhost:1",
+        "http://studio.example:1": "http://studio.example:1",
+    }.items():
+        with HttpClient(given) as client:
+            url = client.http.base_url
+            assert str(url) == connected
+            by_proxy = client.http._transport_for_url(url) is not client.http._transport
+            assert by_proxy is ("studio.example" in given)
+    assert tokens.token_for("http://[::1]:1") is None
+
+
+def test_a_session_ends_when_its_token_is_shortened(ctx: AppContext, clock: Clock) -> None:
+    person = ctx.access.authenticate(access.renew_local_token(ctx, URL))
+    [stored] = _stored(ctx)
+    session = ctx.access.start_session(person, None, stored["expires_at"])
+    access.renew_local_token(ctx, URL)
+    assert ctx.access.session(session).max_role == "admin"
+    clock.later(hours=2)
+    with pytest.raises(Unauthorized, match="ended"):
+        ctx.access.session(session)
+
+
 def test_it_is_renewed_and_ends_with_the_studio(
     ctx: AppContext, clock: Clock, config: Path
 ) -> None:
@@ -182,6 +213,7 @@ def test_it_is_renewed_and_ends_with_the_studio(
     assert len(set(kept)) == 3
     assert _stored(ctx) == []  # also the one from before the last
     assert json.loads((config / "tokens.json").read_text()) == {"http://127.0.0.1:1": "tyro_other"}
+    assert all(file.stat().st_mode & 0o077 == 0 for file in (config, *config.iterdir()))
 
 
 def test_it_lasts_a_day_if_the_studio_is_killed(ctx: AppContext) -> None:
@@ -283,10 +315,7 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="signals")
-@pytest.mark.parametrize(
-    ("name", "code"), [("SIGTERM", -15), ("SIGHUP", -1), ("SIGINT", 0)], ids=lambda x: str(x)
-)
+@pytest.mark.parametrize(("name", "code"), [("SIGTERM", -15), ("SIGHUP", -1), ("SIGINT", 0)])
 def test_a_stopped_studio_leaves_no_token(tmp_path: Path, name: str, code: int) -> None:
     port = _free_port()
     url = f"http://127.0.0.1:{port}"
@@ -306,13 +335,18 @@ def test_a_stopped_studio_leaves_no_token(tmp_path: Path, name: str, code: int) 
     try:
         _wait_for(answers)
         token = _wait_for(lambda: tokens.kept_token(url))
-        assert start().wait(30) != 0  # the port is taken
-        assert _wait_for(lambda: tokens.kept_token(url)) == token
-        studio.send_signal(getattr(signal, name))
+        login = {"Authorization": f"Bearer {token}"}
+        # A request that never ends: uvicorn waits for it
+        with socket.create_connection(("127.0.0.1", port)) as open_connection:
+            head = "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\n"
+            open_connection.sendall(head.encode())
+            assert httpx.get(f"{url}/api/runs", headers=login, trust_env=False).is_success
+            studio.send_signal(getattr(signal, name))
+            _wait_for(lambda: tokens.kept_token(url) is None)
+            assert name == "SIGHUP" or studio.poll() is None  # it still waits
         assert studio.wait(30) == code
     finally:
         studio.kill()
-    assert tokens.kept_token(url) is None
     users = access.Access(f"sqlite:///{tmp_path / 'access.sqlite'}")
     try:
         with pytest.raises(Unauthorized, match="revoked"):
@@ -321,13 +355,43 @@ def test_a_stopped_studio_leaves_no_token(tmp_path: Path, name: str, code: int) 
         users.close()
 
 
+def test_a_studio_whose_port_is_taken_keeps_none(tmp_path: Path, capfd: Any) -> None:
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        tokens.keep_token(f"http://127.0.0.1:{port}", "tyro_first")
+        options = ["--store", str(tmp_path / "s.sqlite"), "--port", str(port)]
+        with pytest.raises(SystemExit) as ended:
+            cli.main(["studio", "--no-browser", "--no-worker", *options])
+    assert ended.value.code and "address already in use" in capfd.readouterr().err
+    assert tokens.kept_token(f"http://127.0.0.1:{port}") == "tyro_first"
+    users = access.Access(f"sqlite:///{tmp_path / 'access.sqlite'}")
+    try:
+        assert (store := users.store()) is not None and store.find("tokens") == []
+    finally:
+        users.close()
+
+
+def test_a_token_that_cant_be_ended_in_time_is_said(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    go_on = threading.Event()
+    monkeypatch.setattr(cli, "_keep_token", lambda *_: go_on.wait(30))
+    monkeypatch.setattr(cli, "_serve", lambda app, started, stop, **_: started())
+    monkeypatch.setattr(cli, "END_TOKEN_SECONDS", 0.1)
+    cli.main(["studio", "--no-browser", "--store", str(tmp_path / "s.sqlite")])
+    go_on.set()
+    assert "may work for another day" in capsys.readouterr().err
+
+
 def _no_ignored() -> None:
     """As in a terminal, whatever runs the tests."""
     for name in ("SIGTERM", "SIGHUP", "SIGINT"):
         signal.signal(getattr(signal, name), signal.SIG_DFL)
 
 
-def test_a_signal_that_is_ignored_stays_so() -> None:
+def test_a_signal_that_is_ignored_stays_so(monkeypatch: Any) -> None:
     before = {n: signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP)}
     try:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # nohup
@@ -338,6 +402,9 @@ def test_a_signal_that_is_ignored_stays_so() -> None:
             assert signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
         assert done == [1]
         assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        monkeypatch.setattr(os, "getpid", lambda: 1)  # which they don't end
+        with cli._cleaning_up(lambda: None):
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
@@ -347,7 +414,7 @@ def test_a_copied_server_doesnt_know_it(ctx: AppContext, tmp_path: Path) -> None
     local = access.renew_local_token(ctx, URL)
     user = access.local_user(ctx)["name"]  # type: ignore[index]
     own = access.create_token(ctx, "laptop", user).token
-    named = access.create_token(ctx, f"{access.LOCAL_TOKEN} my laptop", user).token
+    named = access.create_token(ctx, f"{access.LOCAL_TOKEN} {URL}", user).token
     (tmp_path / "new").mkdir()
     target = f"sqlite:///{tmp_path / 'new' / 's.sqlite'}"
     assert groups.copy_server(ctx, target, dry_run=True).users["tokens"] == 2  # type: ignore[index]

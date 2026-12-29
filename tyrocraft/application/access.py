@@ -355,13 +355,12 @@ class Access:
         """
         store = self.store()
         found = store.find_one("sessions", {"hash": digest(session_id)}) if store else None
-        if (
-            store is None
-            or found is None
-            or _session_over(found)
-            or (found["token_id"] and not store.find_one("tokens", {"token_id": found["token_id"]}))
-        ):
+        if store is None or found is None or _session_over(found):
             raise Unauthorized("Your session has ended: log in again")
+        if found["token_id"]:
+            token = store.find_one("tokens", {"token_id": found["token_id"]})
+            if token is None or _is_past(token["expires_at"]):  # it may end earlier than it did
+                raise Unauthorized("Your session has ended: log in again")
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         if not store.find_one("sessions", {"hash": found["hash"]}):  # as with tokens
             raise Unauthorized("Your session has ended: log in again")
@@ -422,8 +421,10 @@ class Access:
         expires_at: Optional[datetime],
         only_group: Optional[str] = None,
         max_role: Optional[str] = None,
+        local: bool = False,
     ) -> models.NewToken:
-        """Store a new token; the only time that it is known."""
+        """Store a new token; the only time that it is known. ``local``: for the commands on the
+        server (:func:`renew_local_token`)."""
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         document = {
             "token_id": uuid.uuid4().hex[:12],
@@ -436,6 +437,7 @@ class Access:
             "expires_at": expires_at and expires_at.isoformat(),
             "only_group": only_group,
             "max_role": max_role,
+            "local": local,
         }
         store.insert("tokens", document)
         return models.NewToken(token=token, **_token(document, {}).model_dump())
@@ -683,7 +685,7 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
     store = ctx.access.store(create=True)
     assert user is not None and store is not None
     with store.transaction():
-        old = {"user_id": user["user_id"], "name": f"{LOCAL_TOKEN} {url}"}
+        old = {"user_id": user["user_id"], "name": f"{LOCAL_TOKEN} {url}", "local": True}
         for token in store.find("tokens", old):
             if token["expires_at"] is None or not _is_past(token["expires_at"]):
                 soon = min(token["expires_at"] or "9", (now() + timedelta(hours=1)).isoformat())
@@ -691,20 +693,20 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
             else:
                 store.delete("tokens", {"token_id": token["token_id"]})
         expires = now() + LOCAL_TOKEN_LASTS
-        return ctx.access.add_token(store, user, old["name"], expires, max_role=ADMIN).token
-
-
-def is_local_token(token: Dict[str, Any]) -> bool:
-    """Whether :func:`renew_local_token` made the stored ``token``."""
-    return str(token["name"]).startswith(f"{LOCAL_TOKEN} http")
+        made = ctx.access.add_token(store, user, old["name"], expires, max_role=ADMIN, local=True)
+        return made.token
 
 
 def revoke_local_tokens(ctx: "AppContext", tokens: Iterable[str]) -> None:
     """End ``tokens`` of :func:`renew_local_token`, as the Studio that made them stops."""
-    if store := ctx.access.store():
-        with store.transaction():
-            for token in tokens:
-                store.delete("tokens", {"hash": digest(token)})
+    access = Access(ctx.access.location)  # its own: the Studio closes ``ctx`` meanwhile
+    try:
+        if store := access.store():
+            with store.transaction():
+                for token in tokens:
+                    store.delete("tokens", {"hash": digest(token)})
+    finally:
+        access.close()
 
 
 def login_link(ctx: "AppContext", name: str) -> models.LoginLink:

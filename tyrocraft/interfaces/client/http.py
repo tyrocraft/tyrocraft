@@ -35,6 +35,8 @@ ERRORS: Dict[int, Type[ApplicationError]] = {
     422: Invalid,
 }
 
+#: The addresses of ``localhost``
+LOOPBACK = ("127.0.0.1", "::1")
 #: What to do if the token that the Studio keeps for commands isn't enough
 KEPT_IS_LIMITED = (
     ". The token that tyrocraft studio keeps for your commands is an admin's at most: run the "
@@ -101,14 +103,27 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
 def _options(
     base_url: str, timeout: float, token: Optional[str], group: Optional[str]
 ) -> Dict[str, Any]:
-    options: Dict[str, Any] = {"base_url": base_url, "timeout": timeout}
+    url = _address(httpx.URL(base_url))
+    options: Dict[str, Any] = {"base_url": url, "timeout": timeout}
     if token:
         options["headers"] = {"Authorization": f"Bearer {token}"}
-    elif not httpx.URL(base_url).userinfo:  # else httpx sends that
-        options["auth"] = _TokenFor(base_url)
+    elif not url.userinfo:  # else httpx sends that
+        options["auth"] = _TokenFor(str(url))
+    if url.host in ("localhost", *LOOPBACK):  # no proxy of the environment gets the token
+        options["mounts"] = {f"all://{url.netloc.decode()}": None}
     if group is not None:
         options["params"] = {"group": group}  # sent with every request
     return options
+
+
+def _address(url: httpx.URL) -> httpx.URL:
+    """``url``, with the address of the Studio that keeps a token instead of ``localhost``: at the
+    other address of that name, a program of somebody else may listen."""
+    if url.host == "localhost":
+        for host in LOOPBACK:
+            if kept_token(str(there := url.copy_with(host=host))):
+                return there
+    return url
 
 
 class _TokenFor(httpx.Auth):

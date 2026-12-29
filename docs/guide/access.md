@@ -55,7 +55,7 @@ Without a login, requests get 401, or 403 if the role is too low.
 Commands need no token there: `tyrocraft studio` keeps one for the super admin who started it in `~/.config/tyrocraft/tokens.json` (`$XDG_CONFIG_HOME`), readable by your account only. `--server` sends it to that Studio only.
 
 - **It may do what an admin may, in every group.** For users, tokens, groups, copies and the settings of super admins, run the command on the project itself, without `--server`, or set `TYROCRAFT_TOKEN` to a token without limits.
-- **It ends with the Studio**, which removes it from the file. The Studio renews it every hour. If it is killed, the last one is valid for up to 24 hours.
+- **It ends with the Studio**, which removes it from the file. The Studio renews it every hour. If it is killed, the last one is valid for up to 24 hours. What was started with it goes on, such as runs and schedules.
 
 ## Without a login
 

@@ -329,35 +329,57 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     address = f"[{host}]" if ":" in host else host
     os.environ.setdefault(MCP_URL_VARIABLE, f"http://{address}:{args.port}/mcp")
     app = _studio_app(parser, args)
-    import uvicorn
-
     print(f"Workflow Studio on http://{args.host}:{args.port}")
+    url = f"http://{address}:{args.port}"
     stopped = threading.Event()
-    keeper: Optional[threading.Thread] = None
+    keeper = threading.Thread(target=_keep_token, args=(app.state.ctx, url, stopped), daemon=True)
+
+    def stop() -> None:
+        if not stopped.is_set():  # a second signal may come while this thread sets it
+            stopped.set()
 
     def end_token() -> None:
-        stopped.set()
-        if keeper is not None:
-            keeper.join(10)
+        stop()
+        if keeper.ident is not None:  # it was started
+            keeper.join(END_TOKEN_SECONDS)
+            if keeper.is_alive():
+                print(f"{_MAY_WORK.format(url)}: this takes too long", file=sys.stderr)
 
     with _cleaning_up(end_token):
         if not args.no_login:
-            url = f"http://{address}:{args.port}"
-            keeper = _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
+            _show_login(parser, app.state.ctx, url, args.no_browser)
         # With a trusted proxy, the address of the connection itself counts
         options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
-        uvicorn.run(app, host=args.host, port=args.port, **options)
+        started = (lambda: None) if args.no_login else keeper.start
+        _serve(app, started, stop, host=args.host, port=args.port, **options)
 
 
-def _show_login(
-    parser: argparse.ArgumentParser,
-    ctx: Any,
-    url: str,
-    no_browser: bool,
-    stopped: threading.Event,
-) -> threading.Thread:
-    """Log whoever starts the Studio in: open their browser with a one-time link, or print it,
-    and keep a token for their commands until the Studio has ``stopped``: the thread that does."""
+def _serve(
+    app: Any, started: Callable[[], None], stopping: Callable[[], None], **options: Any
+) -> None:
+    """``uvicorn.run``, which calls ``started`` once it answers at its port (not if that is taken),
+    and ``stopping`` as soon as a signal stops it: open connections can hold it up for long."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets: Any = None) -> None:
+            await super().startup(sockets)
+            if self.started:
+                started()
+
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            stopping()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, **options))
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit(3)  # as uvicorn.run
+
+
+def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
     from .application.access import local_user
 
     try:
@@ -367,12 +389,10 @@ def _show_login(
         code, _ = ctx.access.add_link(user["user_id"])
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
         parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
-    keeper = threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True)
-    keeper.start()
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return keeper  # a service, a container, a script
+        return  # a service, a container, a script
 
     def open_browser() -> None:
         import webbrowser
@@ -385,26 +405,26 @@ def _show_login(
             time.sleep(0.1)
 
     threading.Thread(target=open_browser, daemon=True).start()
-    return keeper
 
 
 #: How often the token for commands is renewed; it is valid for longer
 RENEW_TOKEN_EVERY = timedelta(hours=1)
+#: How long the Studio waits at its end until the token is revoked
+END_TOKEN_SECONDS = 10.0
+_MAY_WORK = "The token for commands with --server {} may work for another day"
 
 
 def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
     """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
-    has ``stopped``: then it is removed and revoked."""
+    has ``stopped``: then it is revoked and removed."""
     from .application.access import now, renew_local_token, revoke_local_tokens
     from .interfaces.client.tokens import forget_token, keep_token, kept_token
 
     made: List[str] = []
-    due, wait, said = now(), 1.0, ""
-    # If the port is taken, the Studio has stopped after that second: another one has it
+    due, wait, said = now(), 0.0, ""
     while not stopped.wait(wait):
         wait = 60.0  # by the clock: a computer that slept for a day has an expired token
-        # Without one: a Studio that was started with the same port, and stopped, removed its own
-        if now() < due and (said or kept_token(url)):
+        if now() < due and (said or kept_token(url)):  # the file may be deleted meanwhile
             continue
         due = now() + RENEW_TOKEN_EVERY
         try:
@@ -415,14 +435,11 @@ def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
             before, said = said, str(e) or type(e).__name__
             if said != before:
                 print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}", file=sys.stderr)
-    if not made:
-        return
-    for end in (partial(forget_token, url, made), partial(revoke_local_tokens, ctx, made)):
+    for end in (partial(revoke_local_tokens, ctx, made), partial(forget_token, url, made)):
         try:
             end()
         except Exception as e:
-            print(f"The token for --server {url} may work for another day: {e}", file=sys.stderr)
-    ctx.access.close()
+            print(f"{_MAY_WORK.format(url)}: {e}", file=sys.stderr)
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -711,6 +728,8 @@ def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
         signal.raise_signal(number)
 
     numbers = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]  # Windows
+    if os.getpid() == 1:  # in a container: they don't end it
+        numbers = []
     handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
     for number in handled:
         signal.signal(number, end)

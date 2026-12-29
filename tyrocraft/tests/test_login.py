@@ -306,7 +306,7 @@ def test_starting_the_studio_logs_its_user_in(
     tmp_path: Path, monkeypatch: Any, capsys: Any
 ) -> None:
     served = Mock()
-    monkeypatch.setattr("uvicorn.run", served)
+    monkeypatch.setattr(cli, "_serve", served)
     monkeypatch.setattr("getpass.getuser", lambda: "Jo Doe")
     names = []
     for _ in range(2):
@@ -418,7 +418,7 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
 
 def test_the_studio_needs_a_place_for_users(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
     served = Mock()
-    monkeypatch.setattr("uvicorn.run", served)
+    monkeypatch.setattr(cli, "_serve", served)
     (tmp_path / "access.sqlite").mkdir()
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])

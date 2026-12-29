@@ -3,8 +3,9 @@ the one that ``tyrocraft studio`` keeps for whoever started it, in a file only t
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Collection, Dict, Optional
+from typing import Any, Collection, Dict, Iterator, Optional
 from urllib.parse import urlsplit
 
 from tyrocraft.core.user_folder import config_folder, only_one_process, write_private
@@ -17,16 +18,21 @@ def _file() -> Path:
     return config_folder() / "tokens.json"
 
 
-def _lock() -> Path:
-    return _file().with_name(".tokens.json.lock")
+@contextmanager
+def _changing() -> Iterator[None]:
+    """A block that changes the file: each Studio of this account does."""
+    lock = _file().with_name(".tokens.json.lock")
+    lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.close(os.open(lock, os.O_CREAT, 0o600))  # whoever can open it can hold it
+    with only_one_process(lock):
+        yield
 
 
 def _origin(url: str) -> str:
-    """The server that ``url`` names; the names of this machine are one."""
+    """The server that ``url`` names."""
     parts = urlsplit(url)
-    host = "127.0.0.1" if parts.hostname in ("localhost", "::1") else parts.hostname
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
-    return f"{parts.scheme}://{host}:{port}"
+    return f"{parts.scheme}://{parts.hostname}:{port}"
 
 
 def _kept() -> Dict[str, Any]:
@@ -49,8 +55,7 @@ def kept_token(url: str) -> Optional[str]:
 
 def keep_token(url: str, token: str) -> None:
     """Keep the token of whoever starts the Studio at ``url``. Raises ``OSError``."""
-    _file().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with only_one_process(_lock()):  # each Studio of this account writes to the file
+    with _changing():
         write_private(_file(), json.dumps({**_kept(), _origin(url): token}, indent=2))
 
 
@@ -59,7 +64,7 @@ def forget_token(url: str, tokens: Collection[str]) -> None:
     have kept its own there meanwhile. Raises ``OSError``."""
     if kept_token(url) not in tokens:
         return
-    with only_one_process(_lock()):
+    with _changing():
         kept = _kept()
         if kept.get(_origin(url)) in tokens:
             del kept[_origin(url)]

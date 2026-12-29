@@ -202,7 +202,7 @@ def test_names_come_from_the_login(app: Any) -> None:
     ],
 )
 def test_a_wrong_no_login_starts_nothing(tmp_path: Path, monkeypatch: Any, flags: Any) -> None:
-    monkeypatch.setattr("uvicorn.run", lambda *args, **options: pytest.fail("it started"))
+    monkeypatch.setattr(cli, "_serve", lambda *args, **options: pytest.fail("it started"))
     with pytest.raises(SystemExit) as ended:
         cli.main(["studio", "--store", str(tmp_path / "s.sqlite"), *flags])
     assert ended.value.code == 2
