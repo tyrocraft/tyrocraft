@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -14,16 +15,20 @@ from typing import Any, Callable, Dict, Iterator, List
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.testclient import TestClient
 
 from tyrocraft import cli
 from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import runs as runs_uc
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict
+from tyrocraft.core.mcp_tools import MCPToolManager
 from tyrocraft.interfaces import commands
 from tyrocraft.interfaces.client import LocalClient
-from tyrocraft.runtime.worker import JOBS_COLLECTION
+from tyrocraft.runtime.worker import JOBS_COLLECTION, JobQueue
+from tyrocraft.studio import create_app
 from tyrocraft.tests.test_example_workflows import EXAMPLES_DIR
+from tyrocraft.tests.test_mcp_tools import _workflow
 
 FLOW = "expense_approval.json"
 MAIN = "from tyrocraft.cli import main; main()"
@@ -208,6 +213,183 @@ def test_a_worker_hands_its_runs_back_on_sigterm(
     store.refresh()
     assert (store.find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"] == "queued"
     assert runs_uc.get_run(ctx, run_id).status == "suspended"
+
+
+OPEN_PAGE = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+UNFINISHED = (  # the Studio asks for the body, which never comes
+    "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+    "Content-Length: 9\r\nExpect: 100-continue\r\n\r\n"
+)
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+@pytest.mark.parametrize(
+    "request_, answer, cut_off",
+    [(OPEN_PAGE, b"200 OK", False), (UNFINISHED, b"100 Continue", True)],
+    ids=["page", "unfinished"],
+)
+def test_a_studio_hands_its_runs_back_while_connections_are_open(
+    project: Path,
+    contexts: Callable[[], AppContext],
+    request_: str,
+    answer: bytes,
+    cut_off: bool,
+    name: str,
+) -> None:
+    """Docker kills it 10 seconds after SIGTERM."""
+    ctx = contexts()
+    ctx.run_worker = False
+    run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+    log = project / "log"
+
+    def works() -> bool:
+        assert process.poll() is None, log.read_text()
+        return runs_uc.get_run(ctx, run_id).status == "suspended"
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    options = ["--no-browser", "--no-login", "--store", str(project / "s.sqlite")]
+    with log.open("w") as stderr:
+        process = subprocess.Popen(
+            [sys.executable, "-c", MAIN, "studio", *options, "--port", str(port)],
+            cwd=project,
+            stderr=stderr,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
+        )
+    try:
+        _wait_for(works, 90)  # a Studio starts slowly on a busy machine
+        with _wait_for(lambda: _connection(port)) as connection:
+            connection.sendall(request_.encode())
+            assert answer in connection.recv(100)
+            process.send_signal(getattr(signal, name))
+            process.wait(20)  # less than a page stays open
+    finally:
+        process.kill()
+        process.wait()
+    store = ctx.run_store()
+    store.refresh()
+    assert (store.find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"] == "queued"
+    assert ("Traceback" in log.read_text()) is cut_off  # an open page is nothing unusual
+
+
+def test_no_worker_takes_what_a_stopping_studio_handed_back(
+    contexts: Callable[[], AppContext],
+) -> None:
+    ctx = contexts()
+    ids = [_suspended(ctx)]
+    ctx.hand_back()
+    began = time.monotonic()
+    ids.append(str(runs_uc.start_run(ctx, FLOW, _input())))  # by a request that is still open
+    assert time.monotonic() - began < 5  # it doesn't wait for a worker
+    time.sleep(0.5)
+    jobs = ctx.run_store().find(JOBS_COLLECTION)
+    assert {job["run_id"]: job["status"] for job in jobs} == dict.fromkeys(ids, "queued")
+
+
+def test_a_request_that_waits_for_a_worker_ends_when_the_studio_stops(
+    contexts: Callable[[], AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = contexts()
+    monkeypatch.setattr(JobQueue, "claim", lambda *_: None)  # the worker is slow
+    ctx.worker()
+    request = threading.Thread(target=runs_uc.start_run, args=(ctx, FLOW, _input()))
+    request.start()
+    request.join(1)
+    assert request.is_alive()
+    ctx.hand_back()
+    request.join(5)
+    assert not request.is_alive()
+
+
+@pytest.mark.parametrize("handling", [{"strategy": "fail"}, {"max_retries": 1}])
+def test_a_run_whose_mcp_server_is_starting_is_handed_back(
+    project: Path, contexts: Callable[[], AppContext], handling: Dict[str, Any]
+) -> None:
+    """That its run is cancelled isn't a failure of the server."""
+    node = {
+        "node_id": "call",
+        "node_type": "tool",
+        "dependencies": [],
+        "tool_config": {"server": "slow", "tool": "any"},
+        "input_mapping": {},
+        "error_handling": {"strategy": "retry", **handling},
+    }
+    (project / "workflows" / "call.json").write_text(json.dumps(_workflow(node)))
+    ctx = contexts()
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    ctx.mcp_servers = {"slow": {"command": slow[0], "args": slow[1:]}}
+    run_id = str(runs_uc.start_run(ctx, "call.json", {}))
+    _wait_for(lambda: [n for n in runs_uc.get_run(ctx, run_id).nodes if n.status == "running"])
+    time.sleep(1)  # it waits for the server
+    began = time.monotonic()
+    ctx.hand_back()
+    ctx.close()
+    assert time.monotonic() - began < 6  # nor does it wait for the server any more
+
+    (after := contexts()).run_worker = False
+    run = runs_uc.get_run(after, run_id)
+    assert (run.status, run.error) == ("running", None)
+    [job] = after.run_store().find(JOBS_COLLECTION)
+    assert job["status"] == "queued"
+
+
+def test_a_stop_right_after_a_run_was_cancelled_leaves_no_mcp_server(
+    project: Path, contexts: Callable[[], AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop cancels the run while it still ends its server."""
+    node = {
+        "node_id": "call",
+        "node_type": "tool",
+        "dependencies": [],
+        "tool_config": {"server": "slow", "tool": "any"},
+        "input_mapping": {},
+    }
+    (project / "workflows" / "call.json").write_text(json.dumps(_workflow(node)))
+    pid = project / "pid"
+    script = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    closing, aclose = threading.Event(), MCPToolManager.aclose
+
+    async def closes(self: MCPToolManager) -> None:
+        closing.set()
+        await aclose(self)
+
+    monkeypatch.setattr(MCPToolManager, "aclose", closes)
+    ctx = contexts()
+    ctx.mcp_servers = {"slow": {"command": sys.executable, "args": ["-c", script]}}
+    run_id = str(runs_uc.start_run(ctx, "call.json", {}))
+    _wait_for(lambda: pid.exists() and pid.read_text())
+    runs_uc.cancel_run(ctx, run_id, "kim")
+    assert closing.wait(20)
+    time.sleep(0.2)
+    began = time.monotonic()
+    ctx.hand_back()
+    ctx.close()
+    assert time.monotonic() - began < 7  # the server has 2 seconds to end by itself
+    _wait_for(lambda: not Path(f"/proc/{pid.read_text()}").exists(), 5)
+
+
+@pytest.mark.parametrize("run_worker", [True, False])
+def test_an_app_that_starts_again_works_again(project: Path, run_worker: bool) -> None:
+    app = create_app(
+        project / "s.sqlite", workflows_dir=project / "workflows", run_worker=run_worker
+    )
+    ctx: AppContext = app.state.ctx
+    with TestClient(app):
+        ctx.hand_back()
+        app.state.stopping = True
+    with TestClient(app):
+        assert (ctx.run_worker, app.state.stopping) == (run_worker, False)
+        run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+        status = "suspended" if run_worker else "queued"
+        _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == status)
+
+
+def _connection(port: int) -> Any:
+    try:
+        return socket.create_connection(("127.0.0.1", port), timeout=5)
+    except ConnectionRefusedError:
+        return None
 
 
 @pytest.mark.parametrize("flags, works", [([], True), (["--no-worker"], False)])

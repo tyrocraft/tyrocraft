@@ -25,6 +25,7 @@ tyrocraft worker --store status.sqlite                      # execute queued run
 """
 
 import argparse
+import asyncio
 import json
 import os
 import shlex
@@ -356,7 +357,8 @@ def _serve(
     app: Any, started: Callable[[], None], stopping: Callable[[], None], **options: Any
 ) -> None:
     """``uvicorn.run``, which calls ``started`` once it answers at its port (not if that is taken),
-    and ``stopping`` as soon as a signal stops it: open connections can hold it up for long."""
+    and ``stopping`` as soon as a signal stops it: open connections can hold it up for
+    ``STOP_SECONDS``."""
     import uvicorn
 
     class Server(uvicorn.Server):
@@ -365,11 +367,17 @@ def _serve(
             if self.started:
                 started()
 
+        async def shutdown(self, sockets: Any = None) -> None:
+            # First the runs, which may call this server, then its requests
+            await asyncio.to_thread(app.state.ctx.hand_back)
+            await super().shutdown(sockets)
+
         def handle_exit(self, sig: int, frame: Any) -> None:
             stopping()
+            app.state.stopping = True  # ends the event streams of open pages
             super().handle_exit(sig, frame)
 
-    server = Server(uvicorn.Config(app, **options))
+    server = Server(uvicorn.Config(app, timeout_graceful_shutdown=STOP_SECONDS, **options))
     with suppress(KeyboardInterrupt):
         server.run()
     if not server.started:
@@ -409,6 +417,8 @@ def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser:
 RENEW_TOKEN_EVERY = timedelta(hours=1)
 #: How long the Studio waits at its end until the token is revoked
 END_TOKEN_SECONDS = 10.0
+#: How long it waits for open requests, once its runs are handed back: Docker kills it after 10
+STOP_SECONDS = 3
 _MAY_WORK = "The token for commands with --server {} may work for another day"
 
 

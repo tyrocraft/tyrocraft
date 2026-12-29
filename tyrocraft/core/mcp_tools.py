@@ -538,10 +538,17 @@ class _Connection:
 
     async def close(self) -> None:
         self._stop.set()
+        if self._ready.cancel():  # it is still starting, and nobody waits for that any more
+            self._task.cancel()
         try:
             await asyncio.wait_for(self._task, 10)
         except Exception:  # noqa: BLE001 - best effort, includes TimeoutError
             self._task.cancel()
+
+
+def _not_in_time(references: List[Dict[str, Any]]) -> ToolConnectionError:
+    servers = ", ".join(sorted({f"'{reference['server']}'" for reference in references}))
+    return ToolConnectionError(f"Cannot connect to MCP server {servers} in time")
 
 
 def _config_error(error: BaseException) -> Optional[MCPConfigError]:
@@ -641,6 +648,9 @@ class MCPToolManager:
             except MCPConfigError:
                 raise
             except BaseException as e:
+                task = asyncio.current_task()
+                if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
+                    raise  # who waits for the server was cancelled: that isn't its failure
                 self._connections.pop(server, None)
                 if (wrong := _config_error(e)) is not None:
                     raise wrong from e
@@ -661,11 +671,17 @@ class MCPToolManager:
             MCPConfigError: Unknown server or tool
             ToolConnectionError: A server cannot be reached
         """
-        return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:
+            raise _not_in_time(references) from e
 
     async def resolve_async(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
         """:meth:`resolve`, awaited."""
-        return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:  # e.g. another node's attempt took most of the time
+            raise _not_in_time(references) from e
 
     def _resolving(self, references: List[Dict[str, Any]]) -> Tuple[Any, float]:
         """The coroutine resolving ``references`` and its time limit."""

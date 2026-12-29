@@ -493,6 +493,19 @@ class AppContext:
         """:meth:`close` this project, and the others of the server if it is one of its groups."""
         (self._groups.default if self._groups is not None else self).close()
 
+    def hand_back(self) -> None:
+        """Give the runs in progress of all groups back to the queue at once: the server is about
+        to stop, and would refuse their calls to it. No worker starts from now on."""
+        stops = []
+        for project in self.groups.opened():
+            project.run_worker = False
+            if (worker := project._worker) is not None:
+                stops.append(threading.Thread(target=worker.stop, args=(True,), daemon=True))
+        for stop in stops:
+            stop.start()
+        for stop in stops:
+            stop.join()
+
     def close(self) -> None:
         """Stop the worker and the logs, and close the run store; they start again on next use.
         Runs in progress go back to the queue: the next worker goes on with them."""

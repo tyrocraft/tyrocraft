@@ -3,8 +3,8 @@
 Each event is sent as ``id: <seq>``, ``event: <kind>`` and ``data: <event JSON>``.
 A client resumes where it left off with the ``Last-Event-ID`` header (browsers'
 ``EventSource`` sends it when it reconnects) or ``?after=<seq>``. A stream ends
-after ``STREAM_SECONDS`` (``EventSource`` reconnects by itself) and a run's
-stream once the run and its chained build (if any) have finished.
+after ``STREAM_SECONDS`` (``EventSource`` reconnects by itself) or when the server
+stops, and a run's stream once the run and its chained build (if any) have finished.
 """
 
 import asyncio
@@ -84,7 +84,9 @@ async def _stream(
             if run_id and (kind == "build" or (kind == "run" and status in events_uc.FINISHED)):
                 check = True
                 check = True
-        if finished or time.monotonic() >= deadline or await request.is_disconnected():
+        if finished or request.app.state.stopping or time.monotonic() >= deadline:
+            return
+        if await request.is_disconnected():
             return
         if not check:
             await asyncio.sleep(POLL_SECONDS)

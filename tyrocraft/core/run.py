@@ -15,6 +15,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Coroutine,
     Dict,
     List,
     Optional,
@@ -67,6 +68,16 @@ T = TypeVar("T")
 
 #: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
 CANCEL_POLL_SECONDS = 1.0
+
+
+async def _to_its_end(coroutine: Coroutine[Any, Any, None]) -> None:
+    """Await ``coroutine`` to its end, also if this task is cancelled meanwhile."""
+    task = asyncio.ensure_future(coroutine)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 @dataclass
@@ -196,12 +207,7 @@ class Run:
             raise
         result.metadata["run_id"] = run_id
         # The run has ended, whatever happens to its task: half recorded, it would run again
-        end = asyncio.ensure_future(self._record_end(result, capture))
-        try:
-            await asyncio.shield(end)
-        except asyncio.CancelledError:
-            await end
-            raise
+        await _to_its_end(self._record_end(result, capture))
         return result
 
     async def _record_end(self, result: WorkflowExecutionResult, capture: bool) -> None:
@@ -453,7 +459,7 @@ class Run:
                 # Its callbacks refer to this run: free both now, not when gc finds the cycle
                 del self._executor
             if self._mcp_tools is not None:
-                await self._mcp_tools.aclose()
+                await _to_its_end(self._mcp_tools.aclose())  # else its servers go on
 
     async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
         """Call a lifecycle hook if the workflow has it (see call_hook)."""

@@ -280,7 +280,7 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
         return None
     worker, status = ctx.worker(), WorkflowStatusLogger(store=ctx.run_store())
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
+    while ctx.run_worker and time.monotonic() < deadline:  # not once the server stops
         run = status.get_run(run_id, include_nodes=False)
         if run is not None and run.status != QUEUED:
             return run
