@@ -84,7 +84,7 @@ COMMAND_HELP: Dict[str, str] = {
     "schedules delete": "Delete a schedule",
     "schedules check": "Check a cron expression and show the next times",
     "settings get": "Show the project's settings",
-    "settings set": "Replace the project's settings; those left out get their default",
+    "settings set": "Replace the project's settings; those left out get their default, except max_token_days, which stays",
     "settings export": "Print the settings to take to another project, with the MCP configuration",
     "settings import": "Take over exported settings; those left out stay as they are",
     "recommendations list": "List the recommendations of all workflows",

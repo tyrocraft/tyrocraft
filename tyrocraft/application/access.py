@@ -14,12 +14,13 @@ import secrets
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -45,12 +46,14 @@ from .errors import (
     Unauthorized,
     Unavailable,
 )
+from .project_settings import SettingsError, load_settings
 from .roles import (
     ADMIN,
     GROUP_ROLES,
     SUPER_ADMIN,
     Caller,
     TokenLimited,
+    acting_as,
     at_least,
     caller,
     confirm,
@@ -467,11 +470,21 @@ def _unlimited() -> Caller:
     return person
 
 
-def _confirm_for(super_admin: bool) -> None:
-    """Ask for a token before somebody else gets the rights of a super admin, or a way to log in as
-    one: else a session that somebody got hold of could confirm its own changes."""
-    if super_admin:
-        confirm()
+@contextmanager
+def _changing(ctx: "AppContext", store: NoSQLEngine, operation: str) -> Iterator[Caller]:
+    """A transaction for ``operation``, called by the caller as they are in it. Since the request
+    came in, their login may have ended or their role changed.
+
+    Raises:
+        ApplicationError: They may not do it any more
+    """
+    with store.transaction():
+        person = caller()
+        if person.again is not None:
+            person = person.again()
+            person.check(operation, ctx.group)
+        with acting_as(person):
+            yield _unlimited()
 
 
 def _role(role: Any) -> str:
@@ -571,7 +584,6 @@ def add_user(
             "or digit"
         )
     role, expires_at = role if role is None else _role(role), _expiry(expires, _max_days(ctx))
-    confirm()
     if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
         raise Conflict(
             "A project with files is for one person. For several, move it to a served one: see "
@@ -580,7 +592,8 @@ def add_user(
     access = ctx.access
     store = access.store(create=True)
     assert store is not None
-    with store.transaction():
+    with _changing(ctx, store, "add_user"):
+        confirm()
         if store.find_one("users", {"name": name}):
             raise Conflict(f"There is a user {name} already")
         user = _new_user(name, role, ctx.group)
@@ -609,17 +622,23 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
     user = access.user(name)
     store = access.store(create=True)
     assert store is not None
-    with store.transaction():
+    with _changing(ctx, store, "set_role") as person:
         user = access.user(name)  # as it is now
         if (role == SUPER_ADMIN or user["super_admin"]) and not person.super_admin:
             raise Forbidden("Only a super admin can make or change a super admin")
-        _confirm_for(role == SUPER_ADMIN)
         if role == SUPER_ADMIN:
+            confirm()
             change: Dict[str, Any] = {"super_admin": True, "groups": {}}
             if not user["super_admin"]:
-                # A session alone was enough to make them a token, or to be given one
-                unlimited = {"only_group": None, "max_role": None}  # others never count as one
-                store.delete("tokens", {"user_id": user["user_id"], **unlimited})
+                # Who has one of those may not be meant to get these rights. Tokens with limits
+                # never count as a super admin's, and stay unless they were made with such a one
+                unlimited = {
+                    "user_id": user["user_id"],
+                    "only_group": None,
+                    "max_role": None,
+                }
+                ending = [t["token_id"] for t in store.find("tokens", unlimited)]
+                _end_tokens(store, user["user_id"], ending)
                 _end_logins(store, user["user_id"])
         else:
             if user["super_admin"]:
@@ -656,13 +675,13 @@ def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
     access.user(name)
     store = access.store(create=True)
     assert store is not None
-    with store.transaction():
+    with _changing(ctx, store, "disable_user" if disabled else "enable_user"):
         user = access.user(name)
         if disabled:
             _keep_a_super_admin(store, user)
             _end_logins(store, user["user_id"])
         else:
-            _confirm_for(user["super_admin"])
+            confirm()  # their tokens work again
         store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
         access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
     _release_claims(ctx, user["name"])
@@ -676,7 +695,7 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
     access.user(name)
     store = access.store(create=True)
     assert store is not None
-    with store.transaction():
+    with _changing(ctx, store, "remove_user"):
         user = access.user(name)
         _keep_a_super_admin(store, user)
         store.delete("tokens", {"user_id": user["user_id"]})
@@ -736,17 +755,20 @@ def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
         Forbidden: The caller isn't super admin, or has to confirm it: whoever follows the link can
             create tokens
     """
-    person = _unlimited()
+    _unlimited()
     ctx.access.user(name)
-    confirm()
     store = ctx.access.store(create=True)
     assert store is not None
-    with store.transaction():  # or they become super admin in between
+    with _changing(ctx, store, "login_link"):  # or they become super admin in between
+        confirm()
         user = ctx.access.user(name)
-        made_with = person.token_id if person.user_id == user["user_id"] else None
+        login = _own_login(store, user)
+        made_with = login["token_id"] if login else None
         code, until = ctx.access.add_link(user["user_id"], made_with)
         ctx.access.note(store, f"made a login link for {user['name']}")
-    return models.LoginLink(user=user["name"], path=f"#/login/{code}", expires_at=until)
+    return models.LoginLink(
+        user=user["name"], path=f"#/login/{code}", expires_at=until, made_with=made_with
+    )
 
 
 def local_user(ctx: "AppContext") -> Optional[Dict[str, Any]]:
@@ -865,9 +887,16 @@ def whoami(ctx: "AppContext") -> models.Session:
 
 
 def _max_days(ctx: "AppContext") -> Optional[int]:
-    """The setting ``max_token_days``: that of the server's own project counts, for every group."""
+    """The setting ``max_token_days``: that of the server's own project counts, for every group,
+    as it is kept now. Raises ``Unavailable`` if it can't be read."""
     project = ctx.groups.default
-    project.refresh_settings(at_once=True)
+    try:
+        if project.settings.assets != "store" and project.settings_path is not None:
+            if project.settings_path.is_file():  # another process may have written it
+                return load_settings(project.settings_path).max_token_days
+        project.refresh_settings(at_once=True)
+    except SettingsError as e:
+        raise Unavailable(f"The server's settings can't be read: {e}") from e
     return project.settings.max_token_days
 
 
@@ -896,29 +925,39 @@ def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[dat
 def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The token that ``owner`` is logged in with, if they are the caller: what they make for
     themselves ends with it, so that whoever got hold of it can't stay for longer. None for a login
-    without one (a link, a proxy).
+    without one (a link, a proxy), unless they confirmed the request with one. With both, the one
+    that ends first.
 
     Raises:
         Unauthorized: It was revoked, or has expired, since the request came in
     """
     person = caller()
-    if store is None or person.token_id is None or person.user_id != owner["user_id"]:
+    if store is None or person.user_id != owner["user_id"]:
         return None
-    found = store.find_one("tokens", {"token_id": person.token_id})
-    if found is None or _is_past(found["expires_at"]):
-        raise Unauthorized("The token you are logged in with has ended: log in again")
-    return found
+    used = []
+    for token_id in filter(None, (person.token_id, person.confirmed_with)):
+        found = store.find_one("tokens", {"token_id": token_id})
+        if found is None or _is_past(found["expires_at"]):
+            raise Unauthorized("The token you are logged in with has ended: log in again")
+        used.append(found)
+    return min(used, key=lambda t: t["expires_at"] or "9", default=None)
 
 
-def _end_token(store: NoSQLEngine, token_id: str) -> int:
-    """End a token and what was made with it, step by step; how many tokens that were."""
-    ended, ending = 0, [token_id]
-    while ending:
-        one = ending.pop()
-        ending += [t["token_id"] for t in store.find("tokens", {"made_with": one})]
-        ended += store.delete("tokens", {"token_id": one})
-        store.delete("links", {"made_with": one})
-    return ended
+def _end_tokens(store: NoSQLEngine, user_id: str, ending: List[str]) -> int:
+    """End tokens of the user and all that was made with them; how many tokens that were."""
+    made: Dict[str, List[str]] = {}
+    for token in store.find("tokens", {"user_id": user_id}):
+        if made_with := token.get("made_with"):
+            made.setdefault(made_with, []).append(token["token_id"])
+    ended, left = [], list(ending)
+    while left:
+        ended.append(one := left.pop())
+        left += made.pop(one, [])
+    for i in range(0, len(ended), 500):  # a store may take only so many values at a time
+        some = {"$in": ended[i : i + 500]}
+        store.delete("tokens", {"token_id": some})
+        store.delete("links", {"made_with": some})
+    return len(set(ended))
 
 
 def _token(document: Dict[str, Any], names: Dict[str, str]) -> models.Token:
@@ -948,9 +987,14 @@ def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenLi
         owner = _own_or_any(ctx, user)
         query, login = {"user_id": owner["user_id"]}, _own_login(store, owner)
     found = store.find("tokens", query) if store else []
+    try:
+        most = _max_days(ctx)
+    except Unavailable as e:  # they must be able to revoke one all the same
+        logger.warning("%s", e)
+        most = None
     return models.TokenList(
         tokens=[_token(t, ctx.groups.names()) for t in found],
-        max_days=_max_days(ctx),
+        max_days=most,
         login_ends_at=login["expires_at"] if login else None,
     )
 
@@ -994,8 +1038,8 @@ def create_token(
             raise BadRequest(f"There is no group {only_group!r}") from None
     store = ctx.access.store(create=True)
     assert store is not None
-    with store.transaction():
-        owner = ctx.access.user(owner["name"])
+    with _changing(ctx, store, "create_token"):
+        owner = _own_or_any(ctx, user)
         own = Caller(owner["name"], super_admin=owner["super_admin"], groups=owner["groups"])
         roles = [own.role_in(g) for g in ([group_id] if group_id else ctx.groups.names())]
         if only_group is not None and roles == [None]:
@@ -1030,8 +1074,8 @@ def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:
         raise NotFound(f"There is no token {token_id!r}")
     if not person.super_admin and found["user_id"] != person.user_id:
         raise NotFound(f"There is no token {token_id!r}")
-    with store.transaction():
-        more = _end_token(store, token_id) - 1
+    with _changing(ctx, store, "revoke_token"):
+        more = _end_tokens(store, found["user_id"], [token_id]) - 1
         also = f", and {more} made with it" if more > 0 else ""
         ctx.access.note(store, f"revoked the token {token_id} of {found['user']}{also}")
     return models.Deleted(deleted=True)

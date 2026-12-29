@@ -4,7 +4,7 @@ import getpass
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional
 
 from .errors import Forbidden, NotFound
 
@@ -87,6 +87,9 @@ class Caller:
     mcp: bool = False  # through the MCP server
     by_proxy: bool = False  # a trusted proxy logged them in
     confirmed: bool = False  # proved with this very request who they are, not by a session
+    confirmed_with: Optional[str] = None  # the ID of the token that they sent for that
+    #: Finds them once more, as they are now: a request can take as long as its sender wants
+    again: Optional[Callable[[], "Caller"]] = field(default=None, compare=False, repr=False)
 
     @property
     def limited(self) -> bool:

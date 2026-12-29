@@ -243,7 +243,8 @@ def save_settings(
     An admin of the group changes :data:`~.project_settings.ADMIN_SETTINGS`; what they don't see
     stays as it is. The others need a super admin who confirms it (:func:`~.roles.confirm`). A
     new server as ``base_url`` gets the API key only with ``send_key``, or after a restart.
-    ``replaces``: the ``version`` of the settings that the change is based on.
+    A limit for the whole server (:data:`~.project_settings.SERVER_WIDE_SETTINGS`) ends only with a
+    null, not if it is left out. ``replaces``: the ``version`` of the settings that the change is based on.
 
     Raises:
         Conflict: No settings file to save to, or they changed since ``replaces``
@@ -281,6 +282,9 @@ def _save_settings(
     try:
         if not sees_all() and isinstance(document, dict):
             document = _with_unseen(before, document)
+        if isinstance(document, dict):  # who doesn't know of a limit for all doesn't lift it
+            kept = {name: getattr(before, name) for name in SERVER_WIDE_SETTINGS}
+            document = {**kept, **document}
         settings = StudioSettings.from_dict(document)
         if before.assets == "store" and settings.assets != "store":
             # Switching to files: default to the folders ``assets export`` writes

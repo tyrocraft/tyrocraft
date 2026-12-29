@@ -106,7 +106,8 @@ async def list_users(ctx: Ctx) -> UserList:
 
 @router.post("/users", **returns(NewUser), status_code=201, openapi_extra=body(AddUserRequest))
 async def add_user(request: Request, ctx: Ctx) -> NewUser:
-    """Add a user, with a first token that is only shown in this answer."""
+    """Add a user, with a first token that is only shown in this answer. With a browser's session, the header
+    ``X-Confirm-Token`` needs a personal token of the caller (403 with ``confirm`` else)."""
     new = await request_model(request, AddUserRequest)
     return await run_in_threadpool(access_uc.add_user, ctx, new.name, new.role, new.expires)
 
@@ -134,7 +135,8 @@ async def remove_user(name: str, ctx: Ctx) -> Deleted:
 
 @router.post("/login-links", **returns(LoginLink), openapi_extra=body(LoginLinkRequest))
 async def login_link(request: Request, ctx: Ctx) -> LoginLink:
-    """A link that logs the user in once."""
+    """A link that logs the user in once. With a browser's session, the header
+    ``X-Confirm-Token`` needs a personal token of the caller (403 with ``confirm`` else)."""
     name = (await request_model(request, LoginLinkRequest)).name
     return await run_in_threadpool(access_uc.login_link, ctx, name)
 
@@ -161,7 +163,8 @@ async def list_tokens(ctx: Ctx, user: Optional[str] = None) -> TokenList:
     "/tokens", **returns(NewToken), status_code=201, openapi_extra=body(CreateTokenRequest)
 )
 async def create_token(request: Request, ctx: Ctx) -> NewToken:
-    """Create a personal token, only shown in this answer."""
+    """Create a personal token, only shown in this answer. With a browser's session, the header
+    ``X-Confirm-Token`` needs a personal token of the caller (403 with ``confirm`` else)."""
     new = await request_model(request, CreateTokenRequest)
     return await run_in_threadpool(
         access_uc.create_token, ctx, new.name, new.user, new.expires, new.only_group, new.max_role
@@ -170,5 +173,5 @@ async def create_token(request: Request, ctx: Ctx) -> NewToken:
 
 @router.delete("/tokens/{token_id}", **returns(Deleted))
 async def revoke_token(token_id: str, ctx: Ctx) -> Deleted:
-    """Make a token invalid at once."""
+    """Make a token invalid at once, with those made with it."""
     return await run_in_threadpool(access_uc.revoke_token, ctx, token_id)

@@ -177,8 +177,10 @@ function askForToken(reason) {
       el("p", { role: "alert" }, reason),
       el("form", { class: "login-form", onsubmit: (event) => { event.preventDefault(); close(input.value); } },
         el("label", {}, "Personal token", input),
-        el("p", { class: "muted", id: "confirm-hint" }, "An open browser isn't enough for this: it can let somebody in for longer, start programs, write files or send secrets. Without a token, log in with a new login link: for 15 minutes, nothing asks for one. On the Studio's computer, ",
-          el("code", {}, `tyrocraft users link ${session.name}`), " makes a link."),
+        el("p", { class: "muted", id: "confirm-hint" }, "An open browser isn't enough for this: it can let somebody in for longer, start programs, write files or send secrets. On the Studio's computer, ",
+          // The proxy's login goes before that of a link
+          ...(session.by_proxy ? [el("code", {}, `tyrocraft tokens create NAME --user ${session.name}`), " makes a token."]
+            : [el("code", {}, `tyrocraft users link ${session.name}`), " makes a login link: for 15 minutes after it, nothing asks for a token."])),
         el("div", { class: "create-actions" }, el("button", { type: "submit", class: "primary" }, "Confirm"),
           el("button", { type: "button", onclick: () => close(null) }, "Cancel"))));
     dialog.addEventListener("cancel", () => close(null));

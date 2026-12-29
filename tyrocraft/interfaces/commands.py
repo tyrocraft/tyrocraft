@@ -567,10 +567,13 @@ def _render_tokens(result: Dict[str, Any]) -> str:
 
 
 def _render_link(link: Dict[str, Any]) -> str:
-    return (
+    shown = (
         f"Add this to the Studio's address, e.g. http://127.0.0.1:8765/{link['path']}\n"
         f"It logs {link['user']} in, once, until {link['expires_at']}"
     )
+    if made_with := link.get("made_with"):
+        shown += f"\nThe login ends with the token the link was made with ({made_with})"
+    return shown
 
 
 def _render_export(exported: Dict[str, Any]) -> str:

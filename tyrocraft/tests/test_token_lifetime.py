@@ -2,10 +2,11 @@
 made with, and no longer than the server allows."""
 
 import json
+from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytest
 
@@ -17,8 +18,16 @@ from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access, groups  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import BadRequest, Forbidden, Invalid, Unauthorized  # noqa: E402
+from tyrocraft.application.errors import (  # noqa: E402
+    ApplicationError,
+    BadRequest,
+    Forbidden,
+    Invalid,
+    Unauthorized,
+    Unavailable,
+)
 from tyrocraft.application.roles import acting_as  # noqa: E402
+from tyrocraft.interfaces.api import base  # noqa: E402
 from tyrocraft.interfaces.client.protocol import Operations  # noqa: E402
 from tyrocraft.interfaces.commands import RENDER  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
@@ -116,6 +125,21 @@ def test_a_session_of_an_earlier_version_goes_on(ctx: AppContext) -> None:
     assert _make(http)["made_with"] is None
 
 
+def test_the_token_that_confirms_counts_like_the_login(ctx: AppContext) -> None:
+    """An old session and a token for a day give no lasting access."""
+    http = _browser(ctx, code=access.login_link(ctx, "boss").path[8:])
+    short = access.create_token(ctx, "short", "boss", expires=1)
+    made = _make(http, short.token, expires="never")
+    assert (made["made_with"], made["expires_at"]) == (short.token_id, short.expires_at)
+    long = access.create_token(ctx, "long", "boss", expires=9)
+    for login, confirm in ((long, short), (short, long)):  # what ends first
+        made = _make(_browser(ctx, token=login.token), confirm.token, expires="never")
+        assert made["made_with"] == short.token_id
+    headers = {"x-confirm-token": short.token}
+    link = http.post("/api/login-links", json={"name": "boss"}, headers=headers).json()
+    assert _make(_browser(ctx, code=link["path"][8:]))["made_with"] == short.token_id
+
+
 def test_who_comes_through_a_proxy(tmp_path: Path) -> None:
     """They may have no token to confirm it with; super admins make one on the server."""
     app = create_app(
@@ -209,6 +233,8 @@ def test_a_link_for_oneself_is_no_way_out(ctx: AppContext) -> None:
         path: str = answer.json()["path"]
         return path[8:]
 
+    shown = _bearer(ctx, boss.token).post("/api/login-links", json={"name": "boss"}).json()
+    assert f"made with ({boss.token_id})" in RENDER["login_link"](shown)
     http, unused = _browser(ctx, code=link()), link()
     made = _make(http, expires="never")  # not asked for a token, as after every link
     assert (made["made_with"], made["expires_at"]) == (boss.token_id, boss.expires_at)
@@ -216,6 +242,96 @@ def test_a_link_for_oneself_is_no_way_out(ctx: AppContext) -> None:
     assert http.get("/api/tokens").status_code == 401 and not _works(ctx, made["token"])
     late = TestClient(ctx.app, headers=SAME)  # type: ignore[attr-defined]
     assert late.post("/api/session", json={"code": unused}).status_code == 401
+
+
+def test_becoming_super_admin_ends_what_was_made_with_the_tokens_that_end(ctx: AppContext) -> None:
+    first = access.create_token(ctx, "first", "alex")
+    made = _make(_bearer(ctx, first.token), max_role="runner")
+    apart = access.create_token(ctx, "apart", "alex", max_role="runner").token
+    access.set_role(ctx, "alex", "super_admin")
+    assert not _works(ctx, made["token"]) and _works(ctx, apart)
+
+
+HELD: List[Any] = [
+    ("POST", "/api/tokens", {"name": "x", "expires": "never"}),
+    ("POST", "/api/tokens", {"name": "x", "user": "sue", "expires": "never"}),
+    ("POST", "/api/users", {"name": "eve", "role": "super_admin"}),
+    ("POST", "/api/login-links", {"name": "sue"}),
+    ("PUT", "/api/users/sue/role", {"role": "admin"}),
+    ("PUT", "/api/users/off/disabled", {"disabled": False}),
+]
+
+
+def _held(monkeypatch: pytest.MonkeyPatch, meanwhile: Callable[[], Any]) -> None:
+    """Something happens after the login was checked, before the body has arrived."""
+    read = base.json_body
+
+    async def later(request: Any) -> Any:
+        document = await read(request)
+        try:
+            Context().run(meanwhile)  # by somebody on the server, not by who sent the request
+        except ApplicationError as e:
+            raise AssertionError("It didn't happen") from e
+        return document
+
+    monkeypatch.setattr(base, "json_body", later)
+
+
+@pytest.mark.parametrize("method, path, body", HELD)
+@pytest.mark.parametrize("ends", ["revoked", "disabled", "demoted", "logged out", "confirming"])
+def test_a_request_that_was_held_back_changes_nothing(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any, ends: str
+) -> None:
+    access.add_user(ctx, "sue", "super_admin")
+    access.add_user(ctx, "off", "runner")
+    access.disable_user(ctx, "off")
+    token = access.create_token(ctx, "t", "boss")
+    if ends in ("logged out", "confirming"):
+        http = _browser(ctx, code=access.login_link(ctx, "boss").path[8:])
+        if ends == "confirming":
+            http.headers["x-confirm-token"] = token.token
+    else:
+        http = _bearer(ctx, token.token)
+
+    def end() -> None:
+        if ends in ("revoked", "confirming"):
+            access.revoke_token(ctx, token.token_id)
+        elif ends == "disabled":
+            access.disable_user(ctx, "boss")
+        elif ends == "demoted":
+            access.set_role(ctx, "boss", "none")
+        else:
+            store = ctx.access.store()
+            assert store is not None
+            access._end_logins(store, ctx.access.user("boss")["user_id"])
+
+    _held(monkeypatch, end)
+    before = access.list_users(ctx).users
+    answer = http.request(method, path, json=body)
+    if ends == "demoted" and path == "/api/tokens" and "user" not in body:
+        assert answer.status_code == 201  # still theirs, but nothing of a super admin's
+        assert not ctx.access.authenticate(answer.json()["token"]).super_admin
+        return
+    assert answer.status_code in (401, 403, 404), answer.text
+    changed = {u.name for u in access.list_users(ctx).users if u not in before}
+    assert changed <= {"boss"}
+    assert "x" not in [t.name for t in access.list_tokens(ctx).tokens]
+
+
+@pytest.mark.parametrize("by", ["link", "token"])
+def test_nobody_waits_for_a_promotion(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """The token that a session made for a runner is not one of the super admin they become."""
+    token = access.create_token(ctx, "t", "alex").token
+    http = (
+        _bearer(ctx, token)
+        if by == "token"
+        else _browser(ctx, code=access.login_link(ctx, "alex").path[8:])
+    )
+    _held(monkeypatch, lambda: access.set_role(ctx, "alex", "super_admin"))
+    assert http.post("/api/tokens", json={"name": "x"}).status_code == 401
+    assert access.list_tokens(ctx, "alex").tokens == []
 
 
 def test_nothing_is_made_with_a_token_that_was_just_revoked(ctx: AppContext) -> None:
@@ -291,6 +407,32 @@ def test_another_process_sets_it(ctx: AppContext) -> None:
         other.close()
 
 
+def test_a_project_with_files_reads_it_again(tmp_path: Path) -> None:
+    cli.main(["init", str(tmp_path / "f")])
+    path = tmp_path / "f" / "studio.json"
+    ctx = AppContext.from_settings(settings_path=path)
+    try:
+        access.add_user(ctx, "alex", "runner", "never")
+        path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": 7}))
+        with pytest.raises(BadRequest, match="max_token_days"):
+            access.create_token(ctx, "x", "alex", expires="never")
+        path.write_text("{")  # nobody knows the limit: no new ones, but the list to revoke from
+        with pytest.raises(Unavailable):
+            access.create_token(ctx, "x", "alex")
+        assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    finally:
+        ctx.close()
+
+
+def test_who_doesnt_know_the_limit_doesnt_lift_it(ctx: AppContext) -> None:
+    _limit(ctx, 30)
+    document = settings_uc.get_settings(ctx).settings.to_dict()
+    del document["max_token_days"]
+    assert settings_uc.save_settings(ctx, document).settings.max_token_days == 30
+    document["max_token_days"] = None
+    assert settings_uc.save_settings(ctx, document).settings.max_token_days is None
+
+
 def test_only_super_admins_set_it(ctx: AppContext) -> None:
     ann = access.add_user(ctx, "ann", "admin").token
     http = _bearer(ctx, ann.token)
@@ -355,7 +497,7 @@ def test_the_page_offers_what_is_possible(ctx: AppContext) -> None:
               return all.includes("60 days") && all;
             }});
             const chosen = await expires.inputValue();
-            const note = await section.getByText("You logged in with a token").textContent();
+            const note = await section.getByText("Your login depends on a token").textContent();
             await section.getByLabel("What it is for").fill("laptop");
             await section.getByRole("button", {{ name: "Create token" }}).click();
             const dialog = page.getByRole("dialog", {{ name: "Confirm that it is you" }});
@@ -379,7 +521,32 @@ def test_the_page_offers_what_is_possible(ctx: AppContext) -> None:
         )
     assert found["offered"] == ["30 days", "60 days"] and found["chosen"] == "60"
     assert "login link" in found["note"]
-    assert "with the token you logged in with" in found["shown"]
+    assert "with the token you made it with" in found["shown"]
     assert "made with phone" in found["row"]
     assert "laptop" in found["asked"][0]
-    assert "It works until" in found["free"] and "logged in with" not in found["free"]
+    assert "It works until" in found["free"] and "made it with" not in found["free"]
+
+
+@needs_browser
+@pytest.mark.parametrize("by_proxy", [False, True])
+def test_the_dialog_says_what_helps(ctx: AppContext, by_proxy: bool) -> None:
+    """A login link doesn't help somebody whom the proxy logs in: its login goes first."""
+    token = access.create_token(ctx, "t", "alex").token
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        said = in_browser(
+            url,
+            f"""
+            await page.route("**/api/session", async (route) => {{
+              const response = await route.fetch();
+              await route.fulfill({{ response, json: {{ ...await response.json(), by_proxy: {json.dumps(by_proxy)} }} }});
+            }});
+            await open("#/settings");
+            await page.getByLabel("Personal token").fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            await page.getByLabel("What it is for").fill("laptop");
+            await page.getByRole("button", {{ name: "Create token" }}).click();
+            return await page.locator("#confirm-hint").textContent();
+            """,
+        )
+    assert ("tyrocraft tokens create NAME --user alex" in said) == by_proxy
+    assert ("tyrocraft users link alex" in said) != by_proxy

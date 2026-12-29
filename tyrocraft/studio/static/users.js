@@ -82,8 +82,12 @@ async function showGroups() {
 
 let ownTokens = [];
 let tokenLimits = {}; // max_days, login_ends_at: how long a new one can be valid
-const endsSoon = (token) => token.expires_at && !token.name.startsWith("commands on the server, for") // they renew themselves
-  && new Date(token.expires_at) - Date.now() < EXPIRES_SOON && new Date(token.expires_at) > Date.now();
+// In its last quarter, so that a token for a few days isn't announced from the start
+const endsSoon = (token) => {
+  if (!token.expires_at || token.name.startsWith("commands on the server, for")) return false; // they renew themselves
+  const [made, ends] = [new Date(token.created_at), new Date(token.expires_at)];
+  return ends > Date.now() && ends - Date.now() < Math.min(EXPIRES_SOON, (ends - made) / 4);
+};
 
 async function loadTokens() {
   if (!session.name) return;
@@ -118,7 +122,7 @@ function newToken(created, whose = "Your new token") {
     el("p", {}, el("strong", {}, `${whose}. Copy it now: it is not shown again.`)),
     el("div", { class: "token-row" }, el("code", { class: "mono" }, created.token), copyButton("Copy", created.token, "Copy the token")),
     el("p", {}, created.expires_at ? ["It works until ", time(created.expires_at), "."] : "It doesn't expire.",
-      created.made_with ? " It ends with the token you logged in with, at the latest." : null));
+      created.made_with ? " It ends with the token you made it with, at the latest." : null));
 }
 
 const EXPIRY = [["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["never", "Never"]];
@@ -132,8 +136,10 @@ function expiryChoices(most) {
 
 // The tokens that end with this one, as they were made with it, or with one of those
 function madeWith(token) {
-  const own = ownTokens.filter((t) => t.made_with === token.token_id);
-  return [...own, ...own.flatMap(madeWith)];
+  const ending = new Set([token.token_id]);
+  // A set takes what is added while it is gone through
+  for (const id of ending) for (const t of ownTokens) if (t.made_with === id) ending.add(t.token_id);
+  return ownTokens.filter((t) => t !== token && ending.has(t.token_id));
 }
 
 function tokensSection() {
@@ -149,8 +155,9 @@ function tokensSection() {
     fill(expires, choices.map(([value, label]) => el("option", { value }, label)));
     const usual = choices.some(([value]) => value === "90") ? "90" : choices.at(-1)[0];
     expires.value = choices.some(([value]) => value === chosen) ? chosen : usual;
-    fill(limits, tokenLimits.login_ends_at ? el("p", { class: "muted" }, "You logged in with a token that ends ", time(tokenLimits.login_ends_at),
-      ". New ones end then too, at the latest. For longer, ask a super admin for a login link, log in with it, and create them then.") : null);
+    fill(limits, tokenLimits.login_ends_at ? el("p", { class: "muted" }, "Your login depends on a token that ends ", time(tokenLimits.login_ends_at),
+      ". New ones end then too, at the latest. For longer, log in with a new login link, and create them then: ",
+      session.super_admin ? ["on the Studio's computer, ", el("code", {}, `tyrocraft users link ${session.name}`), " makes one."] : "ask a super admin for one.") : null);
   };
   const group = select([["", "All my groups"], ...Object.keys(session.groups).map((g) => [g, g])]);
   const role = select([["", "All I may do"], ...ROLES.slice(0, 4).map((r) => [r, `At most ${r}`])]);
@@ -161,7 +168,7 @@ function tokensSection() {
       el("td", {}, [t.only_group, t.max_role && `at most ${t.max_role}`].filter(Boolean).join(", ") || "everything"),
       el("td", {}, t.last_used_at ? time(t.last_used_at) : "never"),
       el("td", {}, t.expires_at ? time(t.expires_at) : "never", endsSoon(t) ? [" ", el("span", { class: "error small" },
-        tokenLimits.login_ends_at && tokenLimits.login_ends_at <= t.expires_at ? "Soon: ask for a login link" : "Soon: make a new one")] : null),
+        tokenLimits.login_ends_at && tokenLimits.login_ends_at <= t.expires_at ? "Soon: get a login link" : "Soon: make a new one")] : null),
       el("td", { class: "row-action" }, el("button", { type: "button", "aria-label": `Revoke ${t.name}`, onclick: async () => {
         const more = madeWith(t).map((o) => o.name);
         if (!confirm(`Revoke the token ${t.name}? What uses it stops working at once.${more.length ? ` So does what was made with it: ${more.join(", ")}.` : ""}`)) return;

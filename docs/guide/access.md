@@ -65,7 +65,7 @@ In Python, `create_app(...)` asks for a login too; `login=False` is the same as 
 
 ## Tokens
 
-A token is random, starts with `tyro_` and is shown once. It expires after 90 days unless you choose otherwise. Its user's role counts at the moment of each use.
+A token is random, starts with `tyro_` and is shown once. It expires after 90 days unless you choose otherwise, or the setting `max_token_days` allows less. Its user's role counts at the moment of each use.
 
 ```bash
 tyrocraft tokens create laptop --user alex --expires 30
@@ -78,9 +78,9 @@ A limited token (`--max-role`, `--only-group`) may do the lower of its limit and
 
 Everybody makes and revokes their own tokens, whatever their role; for others, a super admin does. So that a leaked token or an open browser gives nobody lasting access:
 
-- **A browser's session asks for a token again** before it creates one, also a limited one. So does adding a user and making a login link. In the first 15 minutes after a one-time link it doesn't. Nor does it for somebody whom a [proxy](deployment.md#behind-the-login-of-your-organisation) logs in, unless they are super admin, as they may have no token.
-- **A token ends with the one it was made with**, be it with a command or in a browser that logged in with that one. It expires no later, even if you ask for more, and revoking the first revokes them all. The same goes for a login link that a super admin makes for themselves with a token.
-- **For a new start**, log in without a token: with a login link (`tyrocraft users link alex`, run by a super admin) or through the proxy. What you create then depends on no other token. A script can't renew its own access for ever.
+- **A browser's session asks for a token again** before it creates one, also a limited one. So does adding or enabling a user and making a login link. In the first 15 minutes after a one-time link it doesn't. Nor does it for somebody whom a [proxy](deployment.md#behind-the-login-of-your-organisation) logs in, unless they are super admin, as they may have no token.
+- **A token ends with the one it was made with**, be it with a command, in a browser that logged in with that one, or by entering it when the browser asked for a token. It expires no later, even if you ask for more, and revoking the first revokes them all. The same goes for a login link that a super admin makes for themselves with a token.
+- **For a new start**, log in without a token: with a login link (`tyrocraft users link alex`, run by a super admin) or through the proxy. What you create in the first 15 minutes after the link, or through the proxy without being super admin, depends on no other token. A script can't renew its own access for ever.
 - **What a super admin makes for others** doesn't depend on their token. If the token of a super admin leaks, also look at `tyrocraft users changes`.
 
 **A limit for the whole server.** With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
@@ -93,7 +93,7 @@ tyrocraft settings import '{"max_token_days": 90}'
 
 An admin changes the settings that only concern how the group works: limits, retention, analytics, recommendations, the default model, which tools are on. The others can start programs, read files, send secrets or switch off approvals: the MCP configuration, the model registry, `base_url`, `api_key_env`, `unattended_tools`, the store and the directories. Only super admins see and change them, and copy assets or stores to files.
 
-With a browser's session, such a change asks for a personal token again, each time, so that a session somebody else got hold of isn't enough. So does what [lets somebody in](#tokens), and making or enabling a super admin. Whoever becomes super admin has to log in again, with a new token or link: the earlier ones without limits end. A super admin who logs in through a proxy makes the first token with `tyrocraft tokens create` on the server. A request that sends a token as its login needs nothing more. Nor do commands on the project itself, or a browser in the first 15 minutes after a one-time link, as when `tyrocraft studio` opened it.
+With a browser's session, such a change asks for a personal token again, each time, so that a session somebody else got hold of isn't enough. So does what [lets somebody in](#tokens), and making a super admin. Whoever becomes super admin has to log in again, with a new token or link: the earlier ones without limits end, with what was made with them. A super admin who logs in through a proxy makes the first token with `tyrocraft tokens create` on the server. A request that sends a token as its login needs nothing more. Nor do commands on the project itself, or a browser in the first 15 minutes after a one-time link, as when `tyrocraft studio` opened it.
 
 ## Runs
 

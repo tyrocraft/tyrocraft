@@ -1668,6 +1668,10 @@ class LoginLink(Model):
     user: str
     path: str = Field(description="What to add to the Studio's address")
     expires_at: str
+    made_with: Optional[str] = Field(
+        None,
+        description="The ID of the user's token it was made with: the login ends with that one",
+    )
 
 
 class LoginLinkRequest(_Strict):

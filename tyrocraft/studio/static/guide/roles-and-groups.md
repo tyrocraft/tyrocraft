@@ -45,7 +45,7 @@ If you logged in with a token, the new one ends with that one, at the latest. Fo
 <!-- screenshot: tokens | The form for a new token, and the list of tokens -->
 ![The form for a new token, and the list of tokens](images/tokens.webp)
 
-The list shows when each token was last used. **Revoke** ends one at once, with those that were made with it, for example if you lost the computer. Two weeks before one expires, the person icon gets a red dot.
+The list shows when each token was last used. **Revoke** ends one at once, with those that were made with it, for example if you lost the computer. Two weeks before one expires, or later if it was made for a short time, the person icon gets a red dot.
 
 **Log out everywhere**, on the same page, ends your login in all browsers. Tokens go on working.
 

@@ -142,7 +142,9 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
     _log_in(http, "boss")
     token = uc.create_token(ctx, "t", "boss").token
     uc.add_user(ctx, "old", "super_admin")
-    uc.disable_user(ctx, "old")
+    uc.add_user(ctx, "off", "runner")
+    for name in ("old", "off"):
+        uc.disable_user(ctx, name)
     risky: Any = [
         ("POST", "/api/tokens", {"name": "x"}),
         ("POST", "/api/tokens", {"name": "x", "user": "boss"}),
@@ -155,6 +157,7 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
         ("POST", "/api/users", {"name": "eve", "role": "super_admin"}),
         ("PUT", "/api/users/alex/role", {"role": "super_admin"}),
         ("PUT", "/api/users/old/disabled", {"disabled": False}),
+        ("PUT", "/api/users/off/disabled", {"disabled": False}),
     ]
     for method, path, body in risky:
         answer = http.request(method, path, json=body, headers=SAME)
@@ -162,7 +165,7 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
     assert {u.name for u in uc.list_users(ctx).users if u.super_admin and not u.disabled} == {
         "boss"
     }
-    assert len(uc.list_users(ctx).users) == 3 and len(uc.list_tokens(ctx, "alex").tokens) == 1
+    assert len(uc.list_users(ctx).users) == 4 and len(uc.list_tokens(ctx, "alex").tokens) == 1
     made = uc.create_token(ctx, "x", "alex")
     alex = TestClient(http.app, headers={"authorization": f"Bearer {made.token}"})
     assert alex.get("/api/runs").status_code == 200
