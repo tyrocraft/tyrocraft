@@ -44,7 +44,9 @@ from tyrocraft.application.roles import WITHOUT_LOGIN, acting_as  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
-from tyrocraft.interfaces.client import HttpClient  # noqa: E402
+from tyrocraft.interfaces.client import AsyncLocalClient, HttpClient  # noqa: E402
+from tyrocraft.interfaces.guard import TokenGuard  # noqa: E402
+from tyrocraft.mcp_server import build_server  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.test_claims import _human  # noqa: E402
 from tyrocraft.tests.test_mcp_tools import _workflow  # noqa: E402
@@ -580,6 +582,57 @@ def test_a_waiting_tool_stops_when_the_role_is_taken(ctx: AppContext, monkeypatc
         )
         taking.join()
     assert "Not found" in answer.text and time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("ends", ["role", "token"])
+@pytest.mark.parametrize("late", ["the end", "the body"])
+def test_mcp_over_http_acts_for_the_sender_as_they_are_now(
+    ctx: AppContext, monkeypatch: Any, ends: str, late: str
+) -> None:
+    """``tyrocraft mcp --http``: while a tool waits, and if the body comes after the headers."""
+    sales = _in(ctx, "sales")
+    token = access.create_token(sales, "t", "sam")
+    headers = {**HEADERS, "authorization": f"Bearer {token.token}"}
+    seen = len(sales.run_store().find("events"))
+    arguments = {"run_id": ctx.run_id, "after": seen + 1000, "wait_seconds": 20}  # type: ignore[attr-defined]
+    call = {"name": "get_execution_events", "arguments": arguments}
+    if late == "the body":
+        call = {"name": "cancel_execution", "arguments": {"run_id": ctx.run_id}}  # type: ignore[attr-defined]
+    body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call})
+
+    def end() -> None:
+        if ends == "role":
+            access.set_role(sales, "sam", "none")
+        else:
+            access.revoke_token(sales, token.token_id)
+
+    def sent() -> Iterator[bytes]:
+        if late == "the body":
+            yield body[:1].encode()
+            time.sleep(0.5)  # the server has the headers, and looked up who sends them
+            end()
+        yield body[late == "the body" :].encode()
+
+    app = build_server(AsyncLocalClient(sales)).streamable_http_app()
+    with serving(TokenGuard(app, None, sales), monkeypatch) as url:
+        session = httpx.post(f"{url}/mcp", json=INITIALIZE, headers=headers)
+        headers["mcp-session-id"] = session.headers["mcp-session-id"]
+        ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        assert httpx.post(f"{url}/mcp", json=ready, headers=headers).status_code == 202
+        ending = threading.Timer(1.5, end)
+        if late == "the end":
+            ending.start()
+        started = time.monotonic()
+        headers["content-type"] = "application/json"
+        answer = httpx.post(f"{url}/mcp", content=sent(), headers=headers, timeout=40)
+        if late == "the end":
+            ending.join()
+        else:  # it had time to look them up before
+            assert time.monotonic() - started >= 0.5
+    assert '"isError":true' in answer.text and time.monotonic() - started < 10
+    expected = "Not found" if ends == "role" else "token"
+    assert expected in answer.text, answer.text
+    assert runs.get_run(sales, ctx.run_id).status == "suspended"  # type: ignore[attr-defined]
 
 
 def test_losing_the_role_ends_everything_at_once(ctx: AppContext, monkeypatch: Any) -> None:

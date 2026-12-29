@@ -4,6 +4,7 @@
 the use cases in-process, on an
 :class:`~tyrocraft.application.context.AppContext`."""
 
+from dataclasses import replace
 from functools import partial
 from typing import Any, TypeVar
 
@@ -11,7 +12,7 @@ import anyio.to_thread
 from pydantic import BaseModel
 
 from tyrocraft.application.context import AppContext
-from tyrocraft.application.roles import caller
+from tyrocraft.application.roles import acting_as, caller
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
 
 M = TypeVar("M", bound=BaseModel)
@@ -38,9 +39,14 @@ class LocalClient(Client):
 
     def send(self, call: Call[M]) -> M:
         """The result of ``call``'s use case on the context, if the caller may use it: whoever
-        runs this process may, a request that the Studio's MCP server answers needs the role."""
-        caller().check(call.operation, self.ctx.group)
-        return call.local(self.ctx)
+        runs this process may, a request that an MCP server answers needs the role. Who sent one is
+        looked up again for each call: a tool may wait for a run while their role is taken."""
+        person = caller()
+        if person.again is not None:
+            person = replace(person.again(), again=person.again)
+        person.check(call.operation, self.ctx.group)
+        with acting_as(person):
+            return call.local(self.ctx)
 
 
 class AsyncLocalClient(AsyncClient):
