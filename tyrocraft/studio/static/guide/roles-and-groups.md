@@ -49,7 +49,7 @@ The list shows when each token was last used. **Revoke** ends one at once, with 
 
 If runs that were started with the token aren't finished, the Studio asks whether to stop them as well. Stop them if you don't know them: without the token, they go on.
 
-Below the list, **Changes to your access** says who made or revoked a token for you, made a login link for you or changed your role. If you don't know a token that was made there, revoke it, and the one it was made with.
+Below your tokens, **Changes to your access** says who made or revoked a token for you, made a login link for you or changed your role. If you don't know a token that was made there, revoke it, and the one it was made with.
 
 ## See where you are logged in
 

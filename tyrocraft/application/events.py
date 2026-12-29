@@ -4,6 +4,7 @@ Read by the API's Server-Sent Events streams (:func:`list_events`, ...) and, on
 the ``Client`` protocol, page by page (:func:`events`, :func:`run_events`).
 """
 
+import logging
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, List, Optional
@@ -20,6 +21,8 @@ from .visibility import for_caller
 
 if TYPE_CHECKING:
     from .context import AppContext
+
+logger = logging.getLogger(__name__)
 
 #: Run statuses after which a run has no more events
 FINISHED = frozenset({SUCCEEDED, FAILED, CANCELLED, ABANDONED})
@@ -151,9 +154,13 @@ def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optiona
         return None
     _prune_checkpoints(ctx)
     _prune_logs(ctx)
-    if ctx.group == DEFAULT_GROUP and (users := ctx.access.store()):  # those of all groups
-        with users.transaction():
-            uses.prune(users)
+    if ctx.group == DEFAULT_GROUP:  # the users are those of all groups
+        try:
+            if users := ctx.access.store():
+                with users.transaction():
+                    uses.prune(users)
+        except Exception:  # the rest is pruned all the same
+            logger.exception("Where logins were used can't be pruned")
     pruned = prune_events(ctx)
     ctx.run_store().optimize()
     return pruned

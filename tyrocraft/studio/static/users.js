@@ -89,12 +89,13 @@ const endsSoon = (token) => {
   return ends > Date.now() && ends - Date.now() < Math.min(EXPIRES_SOON, (ends - made) / 4);
 };
 
+let activityLimit = 100;
 let activity = null; // where the tokens and logins are used, with warnings; null: not known
 async function loadActivity() {
   if (!session.name || session.limited) { activity = null; return; }
   const { name } = session;
   try {
-    const found = await fetchJson("api/logins");
+    const found = await fetchJson(`api/logins?limit=${activityLimit}`);
     if (session.name === name) activity = found; // else somebody else logged in meanwhile
   } catch { /* the next time */ }
 }
@@ -179,11 +180,13 @@ async function revoke(message, url) {
 
 // Who changed the user's own access: so that they notice a token or login link they didn't make
 function accessChanges() {
-  const place = el("div", {});
+  const place = el("section", { class: "settings-card", "aria-label": "Changes to your access" });
+  const shown = el("div", {});
+  fill(place, el("h3", {}, "Changes to your access"), shown);
   const load = async (limit = 10) => {
     let found;
-    try { found = await fetchJson(`api/tokens/changes?limit=${limit}`); } catch (error) { fill(place, el("p", { class: "error" }, error.message)); return; }
-    fill(place, el("h4", {}, "Changes to your access"),
+    try { found = await fetchJson(`api/tokens/changes?limit=${limit}`); } catch (error) { fill(shown, el("p", { class: "error" }, error.message)); return; }
+    fill(shown,
       found.changes.length ? el("table", { class: "runs plain" },
         el("thead", {}, el("tr", {}, ["When", "By", "Change"].map((h) => el("th", {}, h)))),
         el("tbody", {}, found.changes.map((c) => el("tr", {}, el("td", {}, time(c.at)), el("td", {}, c.by), el("td", {}, c.change)))))
@@ -193,8 +196,7 @@ function accessChanges() {
   return { place, load };
 }
 
-function tokensSection() {
-  const changes = accessChanges();
+function tokensSection(changes) {
   const section = el("section", { class: "settings-card", "aria-label": "Your tokens" });
   const message = el("div", { role: "alert" });
   const shown = el("div", {});
@@ -244,7 +246,7 @@ function tokensSection() {
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),
-    shown, limits, form, message, list, changes.place);
+    shown, limits, form, message, list);
   draw();
   drawLimits("90");
   loadTokens().then(() => { draw(); drawLimits(); });
@@ -256,22 +258,22 @@ function tokensSection() {
 function activitySection() {
   const section = el("section", { class: "settings-card", "aria-label": "Where you are logged in" });
   const message = el("div", { role: "alert" });
-  const shown = el("div", {});
+  const shown = el("div", { tabindex: "-1" });
   let all = false;
-  const place = (p) => [p.address ?? (p.more ? "several" : "not known"), p.address && p.address === activity.address ? el("span", { class: "muted small" }, " (you, now)") : null,
+  const place = (p) => [p.address ?? (p.more ? "several" : "not known"), p.here ? el("span", { class: "muted small" }, " (you, now)") : null,
     p.new ? [" ", el("strong", {}, "new")] : null];
   const what = (p) => (p.kind === "token" ? `Token ${p.name ?? "that has ended"}` : p.kind === "proxy" ? "Login of your organisation" : "Browser");
   const draw = () => {
     if (!activity) return void fill(shown, el("p", { class: "muted" }, "This can't be shown right now."));
-    const { warnings, logins, places, total } = activity;
+    const { warnings, logins, places, total, until } = activity; // until: of what is shown, not of a later one
     const some = all ? places : places.slice(0, 10);
     fill(shown,
       warnings.length ? el("div", { class: "notice warning" },
         el("ul", {}, warnings.map((w) => el("li", {}, w.text, " (", time(w.at), ")"))),
         el("p", {}, "If that isn't you or a program of yours, revoke the token if it still works, with its runs. If it is, or once you did, it needs no more warning."),
         el("button", { type: "button", onclick: async () => {
-          const answer = await change(message, "POST", "api/logins/seen", { until: activity.until });
-          if (answer) { activity = answer; draw(); showSession(); announce("The warnings are gone"); }
+          const answer = await change(message, "POST", "api/logins/seen", { until });
+          if (answer) { activity = answer; draw(); shown.focus(); showSession(); announce("The warnings are gone"); }
         } }, icon("check"), "I know about this")) : null,
       logins.length ? [el("h4", {}, "Browsers you are logged in with"), el("table", { class: "runs plain" },
         el("thead", {}, el("tr", {}, ["Browser", "Since", "Last used", ""].map((h) => el("th", {}, h || el("span", { class: "sr-only" }, "Actions"))))),
@@ -287,8 +289,8 @@ function activitySection() {
         el("tbody", {}, some.map((p) => el("tr", {}, el("td", {}, place(p)), el("td", {}, p.program),
           el("td", {}, what(p), p.ended ? el("span", { class: "muted small" }, " (ended)") : null),
           el("td", {}, time(p.last_at), el("div", { class: "muted small" }, "since ", time(p.first_at))), el("td", { class: "num" }, p.refused || ""))))) : el("p", { class: "empty" }, "Nothing yet."),
-      some.length < places.length ? el("button", { type: "button", onclick: () => { all = true; draw(); } }, `Show ${places.length} of ${total}`)
-        : places.length < total ? el("p", { class: "muted" }, `The latest ${places.length} of ${total}.`) : null);
+      some.length < places.length ? el("button", { type: "button", onclick: () => { all = true; draw(); shown.focus(); } }, `Show ${places.length} of ${total}`)
+        : places.length < total ? el("button", { type: "button", onclick: async () => { activityLimit = total; await loadActivity(); draw(); shown.focus(); } }, `Show all ${total}`) : null);
   };
   const reload = async () => { const restore = keepFocus(section); await loadActivity(); draw(); restore(); showSession(); };
   fill(section, el("h3", {}, "Where you are logged in"),

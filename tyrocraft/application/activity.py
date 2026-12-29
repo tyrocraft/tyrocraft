@@ -1,6 +1,7 @@
 """What people see of :mod:`.uses`: where their tokens and logins are used, and what may be somebody
 else's doing."""
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -17,13 +18,15 @@ from .access import (
 )
 from .errors import BadRequest, NotFound, Unauthorized
 from .roles import caller
-from .uses import ENDED, KEPT, OTHER_PLACES, PROXY, TOKEN, USES, place
+from .uses import ENDED, ENDED_TOKEN, KEPT, OTHER_PLACES, PROXY, TOKEN, USES, place
 
 if TYPE_CHECKING:
     from .context import AppContext
 
 #: From so many refusals on, a token gets a warning: one or two are a mistake
 REFUSED_OFTEN = 5
+#: So many times that somebody said that they know the warnings are kept for each user
+MOST_MARKS = 30
 #: For so long, a place counts as new
 NEW = timedelta(days=7)
 
@@ -53,7 +56,7 @@ def login_activity(
     )
     logins = _logins(store, owner, tokens, uses)
     known = {login.login_id for login in logins}
-    new = _new_addresses(uses)
+    new, here = _new_addresses(uses), place()
     places = []
     for use in uses[: max(limit, 0)]:
         token = tokens.get(use["login_id"]) or ended.get(use["login_id"])
@@ -72,12 +75,12 @@ def login_activity(
                 last_at=use["last_at"],
                 refused=use["refused"],
                 new=not others and use["address"] in new,
+                here=here is not None and here.area is not None and use["address"] == here.area,
             )
         )
-    here = place()
     return models.LoginActivity(
         user=owner["name"],
-        warnings=_warnings(owner, uses, tokens, ended),
+        warnings=_warnings(owner, uses, {**ended, **tokens}),
         logins=logins,
         places=places,
         total=len(uses),
@@ -134,39 +137,67 @@ def _where(where: Dict[str, Any]) -> str:
     return f"{where['address'] or 'an unknown address'} with {where['program']}"
 
 
+def _root(tokens: Dict[str, Dict[str, Any]], token_id: Optional[str]) -> Optional[str]:
+    """The token at the start of what was made with one another. ``tokens``: also those that
+    ended."""
+    known = set()
+    while token_id and token_id not in known:
+        known.add(token_id)
+        made_with = (tokens.get(token_id) or {}).get("made_with")
+        token_id = made_with or token_id
+    return token_id
+
+
 def _warnings(
-    owner: Dict[str, Any],
-    uses: List[Dict[str, Any]],
-    tokens: Dict[str, Dict[str, Any]],
-    ended: Dict[str, Dict[str, Any]],
+    owner: Dict[str, Any], uses: List[Dict[str, Any]], tokens: Dict[str, Dict[str, Any]]
 ) -> List[models.LoginWarning]:
-    """What the user should look at, since they said that they know what there was."""
-    seen, found = owner.get("activity_seen_at") or "", []
-    for token in tokens.values():
-        made = token.get("made_by")
-        # Not what they made with the login they look at it with. What is made on the server itself,
-        # has no maker: whoever may do that may do anything
-        if made and token["created_at"] > seen and made != _maker():
-            who = "" if made["name"] == owner["name"] else f" by {made['name']}"
-            text = f"The token {token['name']} was made for you{who}, from {_where(made)}"
-            found.append(_warning("created", token, token["created_at"], text))
-    for use in uses:
-        at = use["refused_at"]
-        if use["kind"] != TOKEN or at is None or at <= seen:
+    """What the user should look at, one for each token and kind, without what they said that they
+    know (:func:`activity_seen`). ``tokens``: also those that ended, with ``ended_at``."""
+    found = []
+    for token_id, token in tokens.items():
+        if token.get("local"):
             continue
-        revoked, live = ended.get(use["login_id"]), tokens.get(use["login_id"])
-        if revoked is not None:
-            if at > revoked["ended_at"]:
-                text = f"The token {revoked['name']} was revoked, but is still tried"
-                found.append(_warning("ended", revoked, at, f"{text} from {_where(use)}"))
-        elif live is not None and not live.get("local"):
-            if live["expires_at"] and at > live["expires_at"]:
-                text = f"The token {live['name']} has expired, but is still tried"
-                found.append(_warning("ended", live, at, f"{text} from {_where(use)}"))
-            elif (times := use["refused"] - use.get("refused_seen", 0)) >= REFUSED_OFTEN:
-                text = f"The token {live['name']} tried {times} times what it may not do"
-                found.append(_warning("refused", live, at, f"{text}, from {_where(use)}"))
+        name, seen = token["name"], _seen(owner, _root(tokens, token_id))
+        until = max((mark["at"] for mark in seen), default="")
+        made = token.get("made_by")
+        # Not what they made where they look at it. What is made on the server itself has no maker:
+        # whoever may do that may do anything
+        if made and "ended_at" not in token and token["created_at"] > until and made != _maker():
+            by = f", from {_where(made)}"
+            if made["name"] != owner["name"]:  # where others are, isn't theirs to know
+                by = f" by {made['name']}"
+            text = f"The token {name} was made for you{by}"
+            found.append(_warning("created", token, token["created_at"], text))
+        own = [u for u in uses if u["kind"] == TOKEN and u["login_id"] == token_id]
+        after = "was revoked" if "ended_at" in token else "has expired"
+        for kind, text in ((ENDED_TOKEN, f"{after}, but is still tried from"),):
+            # Again only from a new place: a forgotten program would hide what matters
+            if new := [u for u in own if (u.get(f"{kind}_at") or "") > until]:
+                more = f" and {len(new) - 1} more" if len(new) > 1 else ""
+                text = f"The token {name} {text} {_where(new[0])}{more}"
+                found.append(_warning(kind, token, new[0][f"{kind}_at"], text))
+        refused = [u for u in own if u["refused_at"] and not u.get(f"{ENDED_TOKEN}_at")]
+        times = sum(u["refused"] for u in refused)
+        times -= max((mark["refused"].get(token_id, 0) for mark in seen), default=0)
+        if times >= REFUSED_OFTEN and "ended_at" not in token:
+            last = max(refused, key=lambda u: str(u["refused_at"]))
+            text = f"The token {name} tried {times} times what it may not do, last from"
+            at = last["refused_at"]
+            found.append(_warning("refused", token, at, f"{text} {_where(last)}"))
     return sorted(found, key=lambda warning: warning.at, reverse=True)
+
+
+def _seen(owner: Dict[str, Any], root: Optional[str]) -> List[Dict[str, Any]]:
+    """When the user said that they know the warnings, as far as it counts for one about a token
+    that began with ``root``, where the caller is. Whoever got hold of a token could say so with it,
+    or with one that they made with it: that only counts at the same address."""
+    here = place()
+    area = here.area if here else None
+    return [
+        mark
+        for mark in owner.get("activity_seen") or []
+        if mark["root"] != root or area is not None and mark["address"] == area
+    ]
 
 
 def _warning(kind: str, token: Dict[str, Any], at: str, text: str) -> models.LoginWarning:
@@ -187,19 +218,33 @@ def activity_seen(ctx: "AppContext", until: str) -> models.LoginActivity:
             raise ValueError(until)
     except (TypeError, ValueError):
         raise BadRequest(f"until: the one that the activity had, not {until!r}") from None
-    seen = moment.astimezone(UTC).isoformat()
+    at = moment.astimezone(UTC).isoformat()
     store = ctx.access.store()
     if caller().user_id is None or store is None:
         raise Unauthorized("Log in first: this is kept with your user")
+    ctx.access.uses.flush()
     with _changing(ctx, store, "activity_seen") as person:
         mine = {"user_id": person.user_id}
         owner = store.find_one("users", mine) or {}
-        if seen > (owner.get("activity_seen_at") or ""):
-            store.update("users", mine, {"activity_seen_at": seen})
-            for use in store.find(USES, {**mine, "refused_at": {"$lte": seen}}):
-                key = {k: use[k] for k in ("kind", "login_id", "address", "program")}
-                store.update(USES, key, {"refused_seen": use["refused"]})
-            ctx.access.note(store, "said that they know the warnings so far", person.user_id)
+        tokens = {t["token_id"]: t for c in (ENDED, "tokens") for t in store.find(c, mine)}
+        here = place()
+        by = {"root": _root(tokens, person.token_id), "address": here.area if here else None}
+        refused: Counter[str] = Counter()
+        for use in store.find(USES, {**mine, "kind": TOKEN, "refused": {"$gt": 0}}):
+            if use["refused_at"] <= at and not use.get(f"{ENDED_TOKEN}_at"):
+                refused[use["login_id"]] += use["refused"]
+        kept = (datetime.now(UTC) - KEPT).isoformat()
+        marks = [m for m in owner.get("activity_seen") or [] if m["at"] >= kept]
+        same = [m for m in marks if m.items() >= by.items()]
+        if all(at > mark["at"] for mark in same):
+            others = [m for m in marks if m not in same][-MOST_MARKS + 1 :]
+            mark = {**by, "at": at, "refused": dict(refused)}
+            store.update("users", mine, {"activity_seen": [*others, mark]})
+            where = (
+                f", from {here.area or 'an unknown address'} with {here.program}" if here else ""
+            )
+            change = f"said that they know the warnings so far{where}"
+            ctx.access.note(store, change, person.user_id)
     return login_activity(ctx)
 
 

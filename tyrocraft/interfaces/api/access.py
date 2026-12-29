@@ -1,6 +1,5 @@
 """Users, their roles and personal tokens."""
 
-from dataclasses import replace
 from typing import Optional
 
 from fastapi import APIRouter, Request, Response
@@ -62,9 +61,6 @@ async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
         samesite="strict",
     )
     person = await run_in_threadpool(ctx.access.session, session_id)
-    await run_in_threadpool(ctx.access.uses.of, person)
-    if asked.token is not None:  # it was used, too, perhaps by somebody else
-        await run_in_threadpool(ctx.access.uses.of, replace(person, login_id=None))
     with acting_as(person):
         return await run_in_threadpool(access_uc.whoami, ctx)
 

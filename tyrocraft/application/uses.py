@@ -10,13 +10,13 @@ import logging
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv6Address, ip_address
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple
 
 from ..core.nosql_engine import NoSQLEngine
 from .roles import Caller
@@ -33,7 +33,9 @@ KEPT = timedelta(days=90)
 USE_EVERY, REFUSAL_EVERY = 300.0, 10.0
 #: So many places are kept apart for each token or login; further ones are counted as one
 MOST_PLACES = 50
-OTHER_PLACES = "other places"
+OTHER_PLACES, OTHER_PROGRAMS = "other places", "other programs"
+#: Why a token was refused, if not for what it may do
+ENDED_TOKEN = "ended"
 #: So many places are remembered in between
 _REMEMBERED = 5000
 
@@ -124,6 +126,7 @@ class _Waiting:
     written: float = 0.0
     refusals_written: float = 0.0
     refused: int = 0
+    reason: Optional[str] = None
 
 
 _Key = Tuple[str, str, Optional[str], str]
@@ -136,6 +139,7 @@ class Uses:
         self._store = store
         self._guard = threading.Lock()
         self._places: OrderedDict[_Key, _Waiting] = OrderedDict()
+        self._of_login: Dict[Tuple[str, str], Set[_Key]] = {}
 
     def of(self, person: Caller, refused: int = 0) -> None:
         """Note that ``person`` sent the request that is being answered. Runs aren't noted: they
@@ -149,31 +153,63 @@ class Uses:
         elif person.by_proxy:
             self.note(PROXY, person.user_id, person.user_id, refused)
 
-    def note(self, kind: str, login_id: str, user_id: str, refused: int = 0) -> None:
-        """Note a use from the current :func:`place`, or ``refused`` ones. It never fails: people
-        can work also if this can't be written."""
+    def note(
+        self,
+        kind: str,
+        login_id: str,
+        user_id: str,
+        refused: int = 0,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Note a use from the current :func:`place`, or ``refused`` ones, with the ``reason`` if
+        the token itself was refused there. It never fails: people can work also if this can't be
+        written."""
         if (here := place()) is None:
             return
-        key = (kind, login_id, here.area, here.program)
+        moment = time.monotonic()
         with self._guard:
+            key = self._key((kind, login_id, here.area, here.program), moment)
             waiting = self._places.setdefault(key, _Waiting(user_id))
             self._places.move_to_end(key)
+            self._of_login.setdefault(key[:2], set()).add(key)
             waiting.refused += refused
-            moment = time.monotonic()
+            waiting.reason = reason or waiting.reason
+            written, every = waiting.written, USE_EVERY
             if refused:
-                due = not waiting.refusals_written or (
-                    moment - waiting.refusals_written >= REFUSAL_EVERY
-                )
-            else:
-                due = not waiting.written or moment - waiting.written >= USE_EVERY
+                written, every = waiting.refusals_written, REFUSAL_EVERY
+            due = not written or moment - written >= every
             forgotten = []
             while len(self._places) > _REMEMBERED:
-                forgotten.append(self._places.popitem(last=False))
+                forgotten.append(self._forget(next(iter(self._places))))
         for old, left in forgotten:
             if left.refused:
                 self._write(old, left)
         if due:
             self._write(key, waiting)
+
+    def _key(self, key: _Key, moment: float) -> _Key:
+        """``key``, or a common one if this login comes from ever more places right now, so that
+        nobody can make the server write for each request by calling themselves something else."""
+        known = self._of_login.get(key[:2], set())
+        if key in known or len(known) < MOST_PLACES:
+            return key
+        for old in [k for k in known if k in self._places]:
+            left = self._places[old]
+            if not left.refused and moment - left.written >= USE_EVERY:
+                self._forget(old)
+        if len(known) < MOST_PLACES:
+            return key
+        common = (*key[:3], OTHER_PROGRAMS)
+        if common in known or len(known) < 2 * MOST_PLACES:
+            return common
+        return (*key[:2], None, OTHER_PLACES)
+
+    def _forget(self, key: _Key) -> Tuple[_Key, _Waiting]:
+        known = self._of_login.get(key[:2], set())
+        known.discard(key)
+        if not known:
+            self._of_login.pop(key[:2], None)
+        return key, self._places.pop(key)
 
     def flush(self) -> None:
         """Write the refusals that wait, before somebody looks at them."""
@@ -192,7 +228,7 @@ class Uses:
         try:
             if store := self._store():
                 with store.transaction():
-                    self._keep(store, key, waiting.user_id, refused)
+                    self._keep(store, key, waiting, refused)
         except Exception as e:  # e.g. the disk is full: the request is answered all the same
             with self._guard:
                 waiting.refused += refused
@@ -200,27 +236,61 @@ class Uses:
             Context().run(logger.warning, "Where a login is used can't be noted: %s", e)
 
     @staticmethod
-    def _keep(store: NoSQLEngine, key: _Key, user_id: str, refused: int) -> None:
+    def _keep(store: NoSQLEngine, key: _Key, waiting: _Waiting, refused: int) -> None:
         kind, login_id, area, with_program = key
         own = {"kind": kind, "login_id": login_id}
         moment = datetime.now(UTC).isoformat()
-        places = store.find(USES, own)
-        where = {"address": area or "", "program": with_program}
-        found = next((p for p in places if p.items() >= where.items()), None)
-        if found is None and len(places) >= MOST_PLACES:
-            where = {"address": "", "program": OTHER_PLACES}
-            found = next((p for p in places if p.items() >= where.items()), None)
+        where = own | {"address": area or "", "program": with_program}
+        new: Dict[str, Any] = {
+            "user_id": waiting.user_id,
+            "first_at": moment,
+            "last_at": moment,
+            "refused": 0,
+        }
+        found = store.find_one(USES, where)
+        if found is None:
+            prune(store)
+            if not store.find_one("users", {"user_id": waiting.user_id}):  # just removed
+                return
+            if where["program"] != OTHER_PLACES:
+                _make_room(store, own)
+            found = where | new | {"refused_at": None}
+            store.insert(USES, found)
         change: Dict[str, Any] = {"last_at": moment}
         if refused:
-            change |= {"refused": (found or {}).get("refused", 0) + refused, "refused_at": moment}
-        if found is not None:
-            store.update(USES, own | where, change)
-            return
-        prune(store)
-        if not store.find_one("users", {"user_id": user_id}):  # they were removed just now
-            return
-        new = {"user_id": user_id, "first_at": moment, "refused": 0, "refused_at": None}
-        store.insert(USES, own | where | new | change)
+            change |= {"refused": found["refused"] + refused, "refused_at": moment}
+            if waiting.reason and not found.get(f"{waiting.reason}_at"):
+                change[f"{waiting.reason}_at"] = moment  # the first time
+        store.update(USES, where, change)
+
+
+def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
+    """Count one place of a login among the others, if there are :data:`MOST_PLACES`: the one that
+    was unused the longest, first of the addresses that are there several times."""
+    places = store.find(USES, own)
+    others = next((p for p in places if p["program"] == OTHER_PLACES), None)
+    places = [p for p in places if p is not others]
+    if len(places) < MOST_PLACES:
+        return
+    times = Counter(p["address"] for p in places)
+    old = min(places, key=lambda p: (times[p["address"]] == 1, p["last_at"]))
+    store.delete(USES, own | {"address": old["address"], "program": old["program"]})
+    if others is None:
+        store.insert(USES, {**old, "address": "", "program": OTHER_PLACES})
+        return
+    first = {
+        name: min(filter(None, (old.get(name), others.get(name))))
+        for name in {**old, **others}
+        if name.endswith("_at") and (old.get(name) or others.get(name))
+    }
+    latest = {
+        name: max(old[name] or "", others[name] or "") or None for name in ("last_at", "refused_at")
+    }
+    store.update(
+        USES,
+        own | {"address": "", "program": OTHER_PLACES},
+        first | latest | {"refused": old["refused"] + others["refused"]},
+    )
 
 
 def prune(store: NoSQLEngine) -> None:

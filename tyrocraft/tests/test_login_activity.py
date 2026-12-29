@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+from unittest.mock import Mock
 
 import pytest
 
@@ -237,7 +238,8 @@ def test_a_token_that_somebody_made(ctx: AppContext) -> None:
     assert "203.0.113.9 with curl" in warning["text"]
     boss = _from(ctx, "10.0.0.2", access.create_token(ctx, "b", "boss").token)
     assert boss.post("/api/tokens", json={"name": "given", "user": "alex"}).status_code == 201
-    assert any("by boss" in w["text"] for w in own.get("/api/logins").json()["warnings"])
+    [given, _] = own.get("/api/logins").json()["warnings"]
+    assert given["text"] == "The token given was made for you by boss"  # not from where
 
 
 def test_knowing_about_it_hides_the_warnings_until_then_only(ctx: AppContext) -> None:
@@ -284,14 +286,104 @@ def test_many_places_are_counted_together_and_a_list_says_what_it_leaves_out(
     ctx: AppContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(uses, "MOST_PLACES", 3)
+    monkeypatch.setattr(uses, "USE_EVERY", 0.0)  # not all at once
     token = access.create_token(ctx, "t", "alex", max_role="viewer").token
     for n in range(6):
         _from(ctx, f"10.0.1.{n}", token).get("/api/users")
     found = _seen(ctx)
     assert found.total == 4 and [p.program for p in found.places if p.more] == ["other places"]
+    assert {p.address for p in found.places if not p.more} == {f"10.0.1.{n}" for n in (3, 4, 5)}
     assert sum(p.refused for p in found.places) == 6
     some = activity.login_activity(ctx, "alex", limit=1)
     assert (len(some.places), some.total) == (1, 4)
+
+
+def test_new_names_dont_make_it_write_each_time(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(uses, "REFUSAL_EVERY", 100.0)
+    monkeypatch.setattr(uses, "MOST_PLACES", 5)
+    token = access.create_token(ctx, "t", "alex")
+    access.revoke_token(ctx, token.token_id)
+    written: List[Any] = []
+    real = uses.Uses._keep
+    monkeypatch.setattr(
+        uses.Uses, "_keep", staticmethod(lambda *a: (written.append(a), real(*a))[1])
+    )
+    for n in range(40):
+        _from(ctx, "10.0.0.1", token.token, f"a{chr(65 + n % 26)}{n}").get("/api/workflows")
+    assert len(written) == 6
+    found = _seen(ctx)
+    assert sum(p.refused for p in found.places) == 40
+    [warning] = found.warnings  # not one for each
+    assert "and 5 more" in warning.text
+
+
+def test_a_new_name_each_time_doesnt_hide_refusals(ctx: AppContext) -> None:
+    token = access.create_token(ctx, "t", "alex", max_role="viewer").token
+    for name in ("a", "b", "c", "d", "e"):
+        _from(ctx, "10.0.0.1", token, name).get("/api/users")
+    assert [w.kind for w in _seen(ctx).warnings] == ["refused"]
+
+
+def test_whoever_has_a_token_cant_silence_its_warnings(ctx: AppContext) -> None:
+    leaked = access.create_token(ctx, "leaked", "alex").token
+    thief = _from(ctx, "203.0.113.9", leaked)
+    backdoor = thief.post("/api/tokens", json={"name": "backdoor"}).json()["token"]
+    for n, token in enumerate((leaked, backdoor)):  # from other addresses, too
+        http = _from(ctx, f"203.0.113.{n + 20}", token)
+        until = http.get("/api/logins").json()["until"]
+        assert http.post("/api/logins/seen", json={"until": until}).status_code == 200
+        assert http.get("/api/logins").json()["warnings"] == []
+    for own in (leaked, access.create_token(ctx, "mine", "alex").token):
+        mine = _from(ctx, "10.0.0.1", own)
+        found = mine.get("/api/logins").json()
+        assert [w["kind"] for w in found["warnings"]] == ["created"]
+    changes = access.token_changes(ctx, "alex").changes
+    assert "from 203.0.113.21 with curl" in changes[1].change
+    until = found["until"]
+    assert not mine.post("/api/logins/seen", json={"until": until}).json()["warnings"]
+    # With a login that has nothing to do with it, it counts everywhere
+    assert _from(ctx, "10.0.0.2", own).get("/api/logins").json()["warnings"] == []
+
+
+def test_a_forgotten_program_warns_once(ctx: AppContext) -> None:
+    gone = access.create_token(ctx, "gone", "alex")
+    access.revoke_token(ctx, gone.token_id)
+    mine = _from(ctx, "10.0.0.1", access.create_token(ctx, "mine", "alex").token)
+    _from(ctx, "10.0.0.7", gone.token).get("/api/workflows")
+    until = mine.get("/api/logins").json()["until"]
+    _from(ctx, "10.0.0.7", gone.token).get("/api/workflows")
+    assert mine.post("/api/logins/seen", json={"until": until}).json()["warnings"] == []
+    _from(ctx, "10.0.0.7", gone.token).get("/api/workflows")
+    assert mine.get("/api/logins").json()["warnings"] == []
+    _from(ctx, "203.0.113.9", gone.token).get("/api/workflows")
+    assert "203.0.113.9" in mine.get("/api/logins").json()["warnings"][0]["text"]
+
+
+def test_ones_own_token_is_no_news_at_the_next_login(ctx: AppContext) -> None:
+    for n in range(2):
+        http = _from(ctx, "10.0.0.2", agent=FIREFOX)
+        code = access.login_link(ctx, "alex").path.rpartition("/")[2]
+        http.post("/api/session", json={"code": code})
+        assert http.get("/api/logins").json()["warnings"] == []
+        assert n or http.post("/api/tokens", json={"name": "laptop"}).status_code == 201
+
+
+def test_a_token_that_is_only_tried_out_is_noted(ctx: AppContext) -> None:
+    groups.create_group(ctx, "sales")
+    token = access.create_token(ctx, "t", "alex").token
+    _from(ctx, "203.0.113.1", token).post("/mcp?group=nope", json={})
+    wrong = {"x-confirm-token": "tyro_wrong"}
+    _from(ctx, "203.0.113.2", token).get("/api/workflows", headers=wrong)
+    _from(ctx, "203.0.113.3", token).get("/api/workflows?group=sales")
+    assert {p.address for p in _seen(ctx).places} == {f"203.0.113.{n}" for n in (1, 2, 3)}
+
+
+def test_ones_own_ipv6_network(ctx: AppContext) -> None:
+    http = _from(ctx, "2001:db8:1:2:3::4", access.create_token(ctx, "t", "alex").token)
+    found = http.get("/api/logins").json()
+    assert found["address"] == "2001:db8:1:2:3::4" and found["places"][0]["here"]
 
 
 def test_new_addresses(ctx: AppContext) -> None:
@@ -313,7 +405,11 @@ def test_what_is_kept_ends(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> 
     _store(ctx).update(uses.USES, {}, {"last_at": old})
     _store(ctx).update(uses.ENDED, {}, {"ended_at": old})
     assert _seen(ctx).places == []
-    events.prune_events_due(ctx)
+    real, broken = ctx.access.store, Mock(side_effect=OSError("locked"))
+    monkeypatch.setattr(ctx.access, "store", broken)
+    assert events.prune_events_due(ctx, every=0) == 0  # the rest is pruned all the same
+    monkeypatch.setattr(ctx.access, "store", real)
+    events.prune_events_due(ctx, every=0)
     assert _store(ctx).count(uses.USES) == _store(ctx).count(uses.ENDED) == 0
 
 
@@ -434,11 +530,14 @@ def test_the_page(ctx: AppContext) -> None:
             const text = await card.textContent();
             await card.getByRole("button", {{ name: /^Log out Firefox on Windows/ }}).click();
             await until(async () => (await card.getByRole("button", {{ name: /^Log out/ }}).count()) === 0);
+            // It was asked for again meanwhile: what isn't shown here isn't known either
+            await page.evaluate(() => {{ activity = {{ ...activity, until: "2099-01-01T00:00:00+00:00" }}; }});
             await card.getByRole("button", {{ name: "I know about this" }}).click();
             await person.locator(".mark-dot").waitFor({{ state: "detached" }});
-            return {{ label, text, after: await card.textContent() }};
+            const focused = await card.evaluate((node) => node.contains(document.activeElement));
+            return {{ focused, label, text, after: await card.textContent() }};
             """,
         )
-    assert "look at your logins" in found["label"]
+    assert "look at your logins" in found["label"] and found["focused"]
     assert "still tried from 203.0.113.9 with curl" in found["text"] and "this one" in found["text"]
     assert "still tried" not in found["after"] and "203.0.113.9" in found["after"]

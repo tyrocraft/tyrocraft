@@ -283,10 +283,10 @@ class Access:
         if store is None or found is None:
             ended = store.find_one(uses.ENDED, {"hash": digest(token)}) if store else None
             if ended is not None and not ended.get("local"):
-                self.uses.note(uses.TOKEN, ended["token_id"], ended["user_id"], refused=1)
+                self.uses.note(uses.TOKEN, ended["token_id"], ended["user_id"], 1, uses.ENDED_TOKEN)
             raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
         if _is_past(found["expires_at"]):
-            self.uses.note(uses.TOKEN, found["token_id"], found["user_id"], refused=1)
+            self.uses.note(uses.TOKEN, found["token_id"], found["user_id"], 1, uses.ENDED_TOKEN)
             raise Unauthorized(
                 "This token has expired. Ask a super admin for a login link, and create another one"
             )
@@ -299,7 +299,9 @@ class Access:
             store.update_one(
                 "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
             )
-        return replace(person, token_id=found["token_id"])
+        person = replace(person, token_id=found["token_id"])
+        self.uses.of(person)
+        return person
 
     def by_name(self, name: str) -> Caller:
         """The user whom a trusted proxy names, as they are now.
@@ -308,12 +310,14 @@ class Access:
             Forbidden: There is no such user here, or they are disabled
         """
         try:
-            return replace(self.person(self.user(name)["user_id"]), by_proxy=True)
+            person = replace(self.person(self.user(name)["user_id"]), by_proxy=True)
         except (NotFound, Unauthorized):
             raise Forbidden(
                 f"You are logged in as {name}, but may not use this Studio: ask an admin to add "
                 "or enable you"
             ) from None
+        self.uses.of(person)
+        return person
 
     def person(
         self, user_id: str, only_group: Optional[str] = None, max_role: Optional[str] = None
@@ -397,12 +401,10 @@ class Access:
         # Whoever just followed a one-time link has no token at hand, and proved who they are
         by_link = found.get("by_link", not found["token_id"])  # not there: an earlier version's
         fresh = by_link and not _is_past(_after(found["created_at"], LINK_LASTS))
-        return replace(
-            person,
-            token_id=found["token_id"],
-            login_id=session_name(found),
-            confirmed=fresh,
-        )
+        login_id = session_name(found)
+        person = replace(person, token_id=found["token_id"], login_id=login_id, confirmed=fresh)
+        self.uses.of(person)
+        return person
 
     def end_session(self, session_id: str) -> None:
         if store := self.store():
@@ -989,14 +991,12 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
 
 
 def _maker() -> Optional[Dict[str, Any]]:
-    """Who makes a token by which login and from where; None on the server itself."""
+    """Who makes a token from where; None on the server itself."""
     person, here = caller(), uses.place()
     if person.user_id is None or here is None:
         return None
     return {
         "name": person.name,
-        "login_id": person.login_id,
-        "token_id": person.token_id,
         "address": here.area,
         "program": here.program,
     }

@@ -1654,6 +1654,7 @@ class LoginPlace(Model):
     last_at: str = Field(description="UTC, to within a few minutes")
     refused: int = Field(0, description="Requests from there that weren't allowed")
     new: bool = Field(False, description="The address wasn't seen before the last days")
+    here: bool = Field(False, description="This request comes from that address")
 
 
 class BrowserLogin(Model):

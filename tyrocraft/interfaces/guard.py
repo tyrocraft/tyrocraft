@@ -24,7 +24,7 @@ from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthor
 from ..application.logs import logged_for
 from ..application.roles import Caller, ConfirmationNeeded, acting_as
 from ..application.run_tokens import NO_RUN_TOKEN, RUN_TOKEN_PREFIX, run_caller
-from ..application.uses import TOKEN, coming_from, used_by
+from ..application.uses import coming_from, used_by
 
 #: The environment variable with the token that ``mcp --http`` asks for
 MCP_TOKEN_VARIABLE = "TYROCRAFT_MCP_TOKEN"
@@ -284,7 +284,6 @@ class LoginGuard:
                 raise Unauthorized(HOW_TO_LOG_IN)
             again = partial(self._confirmed, find, request)
             person = replace(await run_in_threadpool(again), again=again)
-            await run_in_threadpool(self._note, person)
             ctx = await run_in_threadpool(self._project, request, person)
         except ConfirmationNeeded as e:
             await _refuse(e)(scope, receive, send)
@@ -298,12 +297,6 @@ class LoginGuard:
         scope[CALLER], scope[FIND_CALLER], scope[PROJECT] = person, find, ctx
         with acting_as(person), logged_for(ctx), used_by(self.ctx.access.uses, person):
             await self.app(scope, receive, send)
-
-    def _note(self, person: Caller) -> None:
-        """Keep where they come from, once for each request."""
-        self.ctx.access.uses.of(person)
-        if person.confirmed_with is not None and person.user_id is not None:
-            self.ctx.access.uses.note(TOKEN, person.confirmed_with, person.user_id)
 
     def _group(self, request: Request) -> Optional[str]:
         """The ID of the group that the request's address names; None if it names none.
@@ -487,7 +480,6 @@ class TokenGuard:
                 raise Unauthorized(f"A bearer token is needed: {tokens}")
             again = partial(bearer, self.ctx, header, True)
             person = replace(await run_in_threadpool(again), again=again)
-            await run_in_threadpool(self.ctx.access.uses.of, person)
         except (Unauthorized, NotFound) as e:
             await _refuse(e)(scope, receive, send)
             return

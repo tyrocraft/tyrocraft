@@ -420,13 +420,14 @@ def test_the_page_asks_about_the_runs(ctx: AppContext) -> None:
             await page.goto(`${{url}}/{link}`); await page.locator("#me summary").waitFor();
             await page.goto(`${{url}}/#/settings`);
             const section = page.locator('section[aria-label="Your tokens"]');
-            await section.getByText("made a login link for alex").waitFor();
+            const changes = page.locator('section[aria-label="Changes to your access"]');
+            await changes.getByText("made a login link for alex").waitFor();
             await section.getByRole("button", {{ name: "Revoke quiet" }}).click();
             await page.locator('tr[data-id="{quiet.token_id}"]').waitFor({{ state: "detached" }});
             const before = asked.length;
             await section.getByRole("button", {{ name: "Revoke unknown" }}).click();
             await page.locator('tr[data-id="{unknown.token_id}"]').waitFor({{ state: "detached" }});
-            await section.getByText("revoked the token {unknown.token_id}").waitFor();
+            await changes.getByText("revoked the token {unknown.token_id}").waitFor();
             return {{ before, asked, said: await section.getByRole("alert").textContent() }};
             """,
         )
