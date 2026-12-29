@@ -180,6 +180,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
+| [Users, Roles and Tokens](docs/guide/access.md) | Who may use a Studio and what they may do there: users have a role, and log in with personal tokens. |
 | [Workflow Analytics](docs/guide/analytics.md) | `workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why |
 | [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |

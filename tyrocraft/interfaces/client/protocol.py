@@ -51,6 +51,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from tyrocraft.application import access as access_uc
 from tyrocraft.application import analytics as analytics_uc
 from tyrocraft.application import assets as assets_uc
 from tyrocraft.application import bpmn as bpmn_uc
@@ -1260,6 +1261,150 @@ class Operations:
             "POST",
             "/api/store/copy",
             body={"target": target, "dry_run": dry_run},
+        )
+
+    # Users, roles and tokens (application/access.py)
+
+    @operation
+    @staticmethod
+    def list_users() -> Call[models.UserList]:
+        """``GET /api/users``: every user with their roles."""
+        return Call(lambda ctx: access_uc.list_users(ctx), models.UserList, "GET", "/api/users")
+
+    @operation
+    @staticmethod
+    def list_members() -> Call[models.MemberList]:
+        """``GET /api/members``: who has which role in the group."""
+        return Call(
+            lambda ctx: access_uc.list_members(ctx), models.MemberList, "GET", "/api/members"
+        )
+
+    @operation
+    @staticmethod
+    def add_user(
+        name: str, role: Optional[str] = None, expires: Optional[str] = "90"
+    ) -> Call[models.NewUser]:
+        """``POST /api/users``: add a user, with a first token that is only shown now.
+        Raises ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.add_user(ctx, name, role, expires),
+            models.NewUser,
+            "POST",
+            "/api/users",
+            body={"name": name, "role": role, "expires": expires},
+        )
+
+    @operation
+    @staticmethod
+    def set_role(name: str, role: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/role``: the user's role in the group (``none``: take it
+        away), or ``super_admin``. Raises ``BadRequest``, ``NotFound``, ``Forbidden``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.set_role(ctx, name, role),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/role",
+            body={"role": role},
+        )
+
+    @operation
+    @staticmethod
+    def disable_user(name: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/disabled``: lock a user out. Raises ``NotFound``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.disable_user(ctx, name),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/disabled",
+            body={"disabled": True},
+        )
+
+    @operation
+    @staticmethod
+    def enable_user(name: str) -> Call[models.User]:
+        """``PUT /api/users/{name}/disabled``: let a disabled user in again. Raises
+        ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.enable_user(ctx, name),
+            models.User,
+            "PUT",
+            f"/api/users/{_segment(name)}/disabled",
+            body={"disabled": False},
+        )
+
+    @operation
+    @staticmethod
+    def remove_user(name: str) -> Call[models.Deleted]:
+        """``DELETE /api/users/{name}``: delete a user with their tokens. Raises ``NotFound``,
+        ``Conflict``."""
+        return Call(
+            lambda ctx: access_uc.remove_user(ctx, name),
+            models.Deleted,
+            "DELETE",
+            f"/api/users/{_segment(name)}",
+        )
+
+    @operation
+    @staticmethod
+    def access_changes(limit: int = 100) -> Call[models.AccessChanges]:
+        """``GET /api/access-changes``: who changed which user, role or token; newest first."""
+        return Call(
+            lambda ctx: access_uc.access_changes(ctx, limit),
+            models.AccessChanges,
+            "GET",
+            "/api/access-changes",
+            {"limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def list_tokens(user: Optional[str] = None) -> Call[models.TokenList]:
+        """``GET /api/tokens``: personal tokens, without the secrets. Raises ``NotFound``,
+        ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.list_tokens(ctx, user),
+            models.TokenList,
+            "GET",
+            "/api/tokens",
+            {"user": user},
+        )
+
+    @operation
+    @staticmethod
+    def create_token(
+        name: str,
+        user: Optional[str] = None,
+        expires: Optional[str] = "90",
+        only_group: Optional[str] = None,
+        max_role: Optional[str] = None,
+    ) -> Call[models.NewToken]:
+        """``POST /api/tokens``: a personal token, only shown now, perhaps limited to a group
+        and a highest role. Raises ``BadRequest``, ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.create_token(ctx, name, user, expires, only_group, max_role),
+            models.NewToken,
+            "POST",
+            "/api/tokens",
+            body={
+                "name": name,
+                "user": user,
+                "expires": expires,
+                "only_group": only_group,
+                "max_role": max_role,
+            },
+        )
+
+    @operation
+    @staticmethod
+    def revoke_token(token_id: str) -> Call[models.Deleted]:
+        """``DELETE /api/tokens/{token_id}``: make a token invalid. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.revoke_token(ctx, token_id),
+            models.Deleted,
+            "DELETE",
+            f"/api/tokens/{_segment(token_id)}",
         )
 
 

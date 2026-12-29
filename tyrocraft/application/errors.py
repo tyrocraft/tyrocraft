@@ -44,3 +44,7 @@ class Unavailable(ApplicationError):
 
 class Forbidden(ApplicationError):
     """What the request names exists but can't be accessed, e.g. a folder without permission."""
+
+
+class Unauthorized(ApplicationError):
+    """Nobody is logged in, or their token isn't valid (any more)."""

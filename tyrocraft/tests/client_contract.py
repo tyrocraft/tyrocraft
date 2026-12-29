@@ -804,3 +804,25 @@ class ClientContract:
             client.copy_store("new.json")
         with self.raises(BadRequest):
             client.copy_store(" ")
+
+    # Users and tokens
+
+    def test_users_and_tokens(self, client: Client) -> None:
+        added = client.add_user("alex", "runner")
+        assert added.token.token and added.user.groups == {"default": "runner"}
+        with self.raises(Conflict):
+            client.add_user("alex")
+        with self.raises(BadRequest):
+            client.set_role("alex", "runer")
+        client.set_role("alex", "creator")
+        assert client.list_members().members[0].role == "creator"
+        assert client.disable_user("alex").disabled and not client.enable_user("alex").disabled
+        token = client.create_token("laptop", "alex", "never", "default", "viewer")
+        assert (token.only_group, token.max_role, token.expires_at) == ("default", "viewer", None)
+        assert len(client.list_tokens("alex").tokens) == 2
+        assert client.revoke_token(token.token_id).deleted
+        with self.raises(NotFound):
+            client.revoke_token(token.token_id)
+        assert client.remove_user("alex").deleted and client.list_users().users == []
+        changes = client.access_changes(limit=1)
+        assert len(changes.changes) == 1 and changes.total == 7

@@ -46,6 +46,7 @@ from tyrocraft.application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 from tyrocraft.application.models import Run, RunAccepted, WorkflowExport, dump
@@ -60,6 +61,7 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
     Conflict: 4,
     Unavailable: 4,
     Forbidden: 5,
+    Unauthorized: 5,
     Invalid: 6,
 }
 
@@ -80,6 +82,7 @@ ACTIVE = ("queued", "running")
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
     *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
+    "access_changes",
 )
 
 
@@ -249,6 +252,17 @@ COMMANDS: Tuple[Command, ...] = (
     Command("lessons", "unpin", "change_lesson", {"pinned": False}, ("text",)),
     Command("lessons", "delete", "delete_lesson"),
     Command("lessons", "delete-old", "delete_old_lessons"),
+    Command("users", "list", "list_users"),
+    Command("users", "members", "list_members"),
+    Command("users", "add", "add_user"),
+    Command("users", "set-role", "set_role"),
+    Command("users", "disable", "disable_user"),
+    Command("users", "enable", "enable_user"),
+    Command("users", "remove", "remove_user"),
+    Command("users", "changes", "access_changes"),
+    Command("tokens", "list", "list_tokens"),
+    Command("tokens", "create", "create_token"),
+    Command("tokens", "revoke", "revoke_token"),
     Command("models", None, "list_models"),
     Command("tools", None, "list_tools"),
     Command("mcp-servers", None, "list_mcp_servers"),
@@ -502,8 +516,36 @@ def _render_validation(result: Dict[str, Any]) -> str:
 
 
 #: How the text form of a method's result differs from :func:`render`
+def _render_users(result: Dict[str, Any]) -> str:
+    """The users as a table, with their roles as text."""
+    rows = [
+        {
+            "name": user["name"],
+            "roles": "super_admin"
+            if user["super_admin"]
+            else ", ".join(f"{role} in {group}" for group, role in user["groups"].items()),
+            "disabled": user["disabled"],
+            "created_at": user["created_at"],
+        }
+        for user in result["users"]
+    ]
+    return render({"users": rows})
+
+
+def _render_new_user(result: Dict[str, Any]) -> str:
+    return f"{_render_users({'users': [result['user']]})}\n{_render_new_token(result['token'])}"
+
+
+def _render_new_token(token: Dict[str, Any]) -> str:
+    until = token["expires_at"] or "never"
+    return f"token: {token['token']}\nIt is only shown now. It expires: {until}"
+
+
 RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "validate_workflow": _render_validation,
+    "list_users": _render_users,
+    "add_user": _render_new_user,
+    "create_token": _render_new_token,
     **dict.fromkeys((*STARTS, "get_run"), _render_run),
 }
 

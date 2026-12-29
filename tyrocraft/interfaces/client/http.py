@@ -18,6 +18,7 @@ from tyrocraft.application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
@@ -26,6 +27,7 @@ from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
 # ``Conflict`` and ``Unavailable`` there; it comes back as ``Conflict``.
 ERRORS: Dict[int, Type[ApplicationError]] = {
     400: BadRequest,
+    401: Unauthorized,
     403: Forbidden,
     404: NotFound,
     409: Conflict,

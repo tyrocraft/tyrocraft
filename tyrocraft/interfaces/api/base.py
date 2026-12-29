@@ -16,6 +16,7 @@ from ...application.errors import (
     Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 
@@ -27,6 +28,7 @@ M = TypeVar("M", bound=BaseModel)
 #: The HTTP status of each application error (others: 400)
 ERROR_STATUS: Dict[type, int] = {
     BadRequest: 400,
+    Unauthorized: 401,
     NotFound: 404,
     Conflict: 409,
     Forbidden: 403,

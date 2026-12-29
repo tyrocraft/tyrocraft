@@ -9,6 +9,7 @@ from typing import Iterator, List
 import pytest
 
 from tyrocraft.application import (
+    access,
     AppContext,
     analytics,
     assets,
@@ -36,6 +37,9 @@ from tyrocraft.tests.client_contract import ClientContract, Project, Synced, syn
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    "location",
+    "now",
+    "digest",
     # a request as a whole: start_run, start_draft_run, start_build and resume_run
     "start_definition",  # of a file of this machine: tyrocraft run
     "start_requested",
@@ -78,6 +82,7 @@ HELPERS = {
     "example_input",
 }
 MODULES: List[ModuleType] = [
+    access,
     analytics,
     assets,
     bpmn,

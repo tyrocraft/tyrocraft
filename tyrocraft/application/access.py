@@ -1,0 +1,477 @@
+"""Users, their roles and personal tokens, in a store of their own (:class:`Access`).
+
+The store is ``access.sqlite`` beside the settings file, not the project's own: that one gets
+copied and belongs to one group. Of a token only the SHA-256 is kept: it is random, so a slow
+password hash wouldn't add anything. What is changed, and by whom, is kept in ``changes``.
+"""
+
+import hashlib
+import logging
+import os
+import re
+import secrets
+import threading
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+
+from ..core.nosql_engine import SQLITE_SCHEME, NoSQLEngine, open_store, store_file
+from . import models
+from .errors import BadRequest, Conflict, Forbidden, NotFound, Unauthorized, Unavailable
+from .roles import (
+    ADMIN,
+    DEFAULT_GROUP,
+    GROUP_ROLES,
+    SUPER_ADMIN,
+    Caller,
+    at_least,
+    caller,
+)
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = logging.getLogger(__name__)
+
+ACCESS_FILE = "access.sqlite"
+#: How every personal token starts, so that people and secret scanners recognise one
+TOKEN_PREFIX = "tyro_"
+#: How long a token is valid unless it says otherwise
+TOKEN_DAYS = 90
+NEVER = "never"
+#: A role to take away the one there is
+NO_ROLE = "none"
+#: ``last_used_at`` is written at most this often per token
+_USE_NOTED_EVERY = timedelta(minutes=5)
+
+_USER_NAME = re.compile(r"[a-z0-9][a-z0-9._@+-]{0,99}")
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def location(settings_path: Optional[Path], store: str) -> Optional[str]:
+    """Where a project's :class:`Access` is: beside its settings, else beside its store."""
+    if settings_path is not None:
+        return f"{SQLITE_SCHEME}{settings_path.resolve().parent / ACCESS_FILE}"
+    file = store_file(store)
+    return None if file == ":memory:" else f"{SQLITE_SCHEME}{Path(file).parent / ACCESS_FILE}"
+
+
+def digest(secret: str) -> str:
+    """What is kept of a token."""
+    return hashlib.sha256(secret.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _is_past(moment: Optional[str]) -> bool:
+    return moment is not None and datetime.fromisoformat(moment) <= now()
+
+
+class Access:
+    """The store of users and tokens at ``location`` (None: this server has no place for one).
+
+    It is created with the first user, so nothing changes for a project without users.
+    """
+
+    def __init__(self, location: Optional[str]) -> None:
+        self.location = location
+        self._guard = threading.Lock()
+        self._opened: Optional[Tuple[Any, NoSQLEngine]] = None
+
+    def _file(self) -> Optional[Tuple[int, int]]:
+        """Which file the store is now; None: there is none."""
+        try:
+            found = os.stat(store_file(self.location or ""))
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino
+
+    def store(self, create: bool = False) -> Optional[NoSQLEngine]:
+        """The store; None if there is none yet, unless ``create``.
+
+        Raises:
+            Unavailable: ``create`` without a location
+        """
+        if self.location is None:
+            if create:
+                raise Unavailable("Users need a project with a settings file or a store in a file")
+            return None
+        with self._guard:
+            found = self._file()
+            if self._opened and self._opened[0] != found:  # deleted or replaced meanwhile
+                self._opened[1].close()
+                self._opened = None
+            if found is None:
+                if not create:
+                    return None
+                path = Path(store_file(self.location))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.close(os.open(path, os.O_CREAT, 0o600))  # nobody else reads who has access
+                found = self._file()
+            if self._opened is None:
+                self._opened = found, open_store(self.location, auto_create_dir=False)
+            return self._opened[1]
+
+    def close(self) -> None:
+        with self._guard:
+            if self._opened:
+                self._opened[1].close()
+            self._opened = None
+
+    # ------------------------------------------------------------------ reading
+
+    def users(self) -> List[Dict[str, Any]]:
+        store = self.store()
+        return sorted(store.find("users"), key=lambda u: str(u["name"])) if store else []
+
+    def user(self, name: Any) -> Dict[str, Any]:
+        """The user called ``name``. Raises ``NotFound``."""
+        store = self.store()
+        found = store.find_one("users", {"name": str(name).strip().lower()}) if store else None
+        if found is None:
+            raise NotFound(f"There is no user {name!r}")
+        return found
+
+    def groups(self) -> List[str]:
+        """The groups there are."""
+        return [DEFAULT_GROUP]
+
+    # ------------------------------------------------------------------ who calls
+
+    def authenticate(self, token: str) -> Caller:
+        """The user of a personal ``token``, as they are now.
+
+        Raises:
+            Unauthorized: It is unknown, revoked or expired, or its user is disabled
+        """
+        store = self.store()
+        found = store.find_one("tokens", {"hash": digest(token)}) if store else None
+        if store is None or found is None:
+            raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
+        if _is_past(found["expires_at"]):
+            raise Unauthorized("This token has expired: create another one")
+        person = self.person(found["user_id"], found["only_group"], found["max_role"])
+        used = found["last_used_at"]
+        if used is None or _is_past((datetime.fromisoformat(used) + _USE_NOTED_EVERY).isoformat()):
+            store.update_one(
+                "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
+            )
+        return Caller(**{**person.__dict__, "token_id": found["token_id"]})
+
+    def person(
+        self, user_id: str, only_group: Optional[str] = None, max_role: Optional[str] = None
+    ) -> Caller:
+        """The user with ``user_id`` as they are now, with a token's limits.
+
+        Raises:
+            Unauthorized: They were removed or disabled
+        """
+        store = self.store()
+        user = store.find_one("users", {"user_id": user_id}) if store else None
+        if user is None or user["disabled"]:
+            raise Unauthorized("This user is disabled or was removed: ask an admin")
+        return Caller(
+            user["name"], user_id, user["super_admin"], user["groups"], only_group, max_role
+        )
+
+    # ------------------------------------------------------------------ writing
+
+    def note(self, store: NoSQLEngine, change: str) -> None:
+        """Keep ``change`` with who made it."""
+        by = caller()
+        name = by.name if by.user_id else f"{by.name} (on the server)"
+        store.insert("changes", {"at": now().isoformat(), "by": name, "change": change})
+        logger.info("%s: %s", name, change)
+
+    def add_token(
+        self,
+        store: NoSQLEngine,
+        user: Dict[str, Any],
+        name: str,
+        expires_at: Optional[datetime],
+        only_group: Optional[str] = None,
+        max_role: Optional[str] = None,
+    ) -> models.NewToken:
+        """Store a new token; the only time that it is known."""
+        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        document = {
+            "token_id": uuid.uuid4().hex[:12],
+            "name": name,
+            "user": user["name"],
+            "user_id": user["user_id"],
+            "hash": digest(token),
+            "created_at": now().isoformat(),
+            "last_used_at": None,
+            "expires_at": expires_at and expires_at.isoformat(),
+            "only_group": only_group,
+            "max_role": max_role,
+        }
+        store.insert("tokens", document)
+        return models.NewToken(token=token, **_token(document).model_dump())
+
+
+# ---------------------------------------------------------------------- use cases: users
+
+
+def _unlimited() -> Caller:
+    """The caller, who manages users or tokens. Raises ``Forbidden`` with a limited token."""
+    person = caller()
+    if person.limited:
+        raise Forbidden("A limited token can't manage users or tokens")
+    return person
+
+
+def _role(role: Any) -> str:
+    if role not in (*GROUP_ROLES, SUPER_ADMIN):
+        raise BadRequest(f"Unknown role {role!r}: choose {', '.join(GROUP_ROLES)} or {SUPER_ADMIN}")
+    return str(role)
+
+
+def _keep_a_super_admin(store: NoSQLEngine, user: Dict[str, Any]) -> None:
+    """Raise ``Conflict`` if ``user`` is the only super admin who can log in."""
+    left = [u for u in store.find("users", {"super_admin": True}) if not u["disabled"]]
+    if [u["user_id"] for u in left] == [user["user_id"]]:
+        raise Conflict(f"{user['name']} is the last super admin: make somebody else one first")
+
+
+def _user(document: Dict[str, Any]) -> models.User:
+    return models.User(**{name: document[name] for name in models.User.model_fields})
+
+
+def list_users(ctx: "AppContext") -> models.UserList:
+    """Every user with their roles."""
+    return models.UserList(users=[_user(u) for u in ctx.access.users()])
+
+
+def list_members(ctx: "AppContext") -> models.MemberList:
+    """Who has a role in the group; super admins aren't listed, they have every group."""
+    members = [
+        models.Member(name=u["name"], role=u["groups"][ctx.group], disabled=u["disabled"])
+        for u in ctx.access.users()
+        if ctx.group in u["groups"] and not u["super_admin"]
+    ]
+    return models.MemberList(group=ctx.group, members=members)
+
+
+def add_user(
+    ctx: "AppContext",
+    name: Any,
+    role: Optional[str] = None,
+    expires: Union[str, int, None] = TOKEN_DAYS,
+) -> models.NewUser:
+    """Add a user, with ``role`` in the group, and a first token.
+
+    Raises:
+        BadRequest: The name, role or expiry isn't valid
+        Conflict: The name is taken
+    """
+    _unlimited()
+    name = name.strip().lower() if isinstance(name, str) else ""
+    if not _USER_NAME.fullmatch(name):
+        raise BadRequest(
+            "A user's name has up to 100 letters, digits and . _ @ + - and starts with a letter "
+            "or digit"
+        )
+    role, expires_at = role if role is None else _role(role), _expiry(expires)
+    access = ctx.access
+    store = access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        if store.find_one("users", {"name": name}):
+            raise Conflict(f"There is a user {name} already")
+        user = {
+            "user_id": uuid.uuid4().hex,
+            "name": name,
+            "super_admin": role == SUPER_ADMIN,
+            "groups": {ctx.group: role} if role in GROUP_ROLES else {},
+            "disabled": False,
+            "created_at": now().isoformat(),
+        }
+        store.insert("users", user)
+        access.note(store, f"added the user {name}{f' as {role}' if role else ''}")
+        token = access.add_token(store, user, "first token", expires_at)
+    return models.NewUser(user=_user(user), token=token)
+
+
+def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
+    """Make ``role`` the user's role in the group (``none``: take it away), or make them super admin.
+    A super admin who gets a role in a group is none any more.
+
+    Raises:
+        BadRequest: Unknown role
+        NotFound: No such user
+        Forbidden: The caller isn't the group's admin; or only a super admin may do this
+        Conflict: They are the last super admin
+    """
+    person = _unlimited()
+    role = None if role == NO_ROLE else _role(role)
+    if not at_least(person.role_in(ctx.group), ADMIN):
+        raise Forbidden("Only an admin of the group can change its members")
+    access = ctx.access
+    user = access.user(name)
+    store = access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        user = access.user(name)  # as it is now
+        if (role == SUPER_ADMIN or user["super_admin"]) and not person.super_admin:
+            raise Forbidden("Only a super admin can make or change a super admin")
+        if role == SUPER_ADMIN:
+            change: Dict[str, Any] = {"super_admin": True, "groups": {}}
+        else:
+            if user["super_admin"]:
+                _keep_a_super_admin(store, user)
+            groups = {g: r for g, r in user["groups"].items() if g != ctx.group}
+            change = {"super_admin": False, "groups": groups | ({ctx.group: role} if role else {})}
+        store.update_one("users", {"user_id": user["user_id"]}, change)
+        if role == SUPER_ADMIN:
+            access.note(store, f"made {user['name']} super admin")
+        else:
+            access.note(store, f"set the role of {user['name']} in {ctx.group} to {role or 'none'}")
+    return _user({**user, **change})
+
+
+def disable_user(ctx: "AppContext", name: str) -> models.User:
+    """Lock a user out: their tokens stop working at once. Raises ``NotFound``, ``Conflict``."""
+    return _set_disabled(ctx, name, True)
+
+
+def enable_user(ctx: "AppContext", name: str) -> models.User:
+    """Let a disabled user in again, with the tokens they had. Raises ``NotFound``."""
+    return _set_disabled(ctx, name, False)
+
+
+def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
+    _unlimited()
+    access = ctx.access
+    access.user(name)
+    store = access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        user = access.user(name)
+        if disabled:
+            _keep_a_super_admin(store, user)
+        store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
+        access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
+    return _user({**user, "disabled": disabled})
+
+
+def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
+    """Delete a user with their tokens. Raises ``NotFound``, ``Conflict``."""
+    _unlimited()
+    access = ctx.access
+    access.user(name)
+    store = access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        user = access.user(name)
+        _keep_a_super_admin(store, user)
+        store.delete("tokens", {"user_id": user["user_id"]})
+        store.delete("users", {"user_id": user["user_id"]})
+        access.note(store, f"removed the user {user['name']}")
+    return models.Deleted(deleted=True)
+
+
+def access_changes(ctx: "AppContext", limit: int = 100) -> models.AccessChanges:
+    """What was changed about users, roles and tokens, and by whom; newest first."""
+    store = ctx.access.store()
+    found = store.find_latest("changes", None, "at", max(limit, 0)) if store else []
+    return models.AccessChanges(
+        changes=[models.AccessChange(at=c["at"], by=c["by"], change=c["change"]) for c in found],
+        total=store.count("changes") if store else 0,
+    )
+
+
+# ---------------------------------------------------------------------- use cases: tokens
+
+
+def _expiry(expires: Union[str, int, None]) -> Optional[datetime]:
+    """When a token of ``expires`` days ends; None for ``never``. Raises ``BadRequest``."""
+    if expires == NEVER:
+        return None
+    try:
+        if isinstance(expires, bool) or (days := int(str(expires))) < 1:
+            raise ValueError(expires)
+        return now() + timedelta(days=days)
+    except (ValueError, OverflowError):
+        raise BadRequest(f"expires: a number of days from 1, or {NEVER}, not {expires!r}") from None
+
+
+def _token(document: Dict[str, Any]) -> models.Token:
+    return models.Token(**{name: document[name] for name in models.Token.model_fields})
+
+
+def _own_or_any(ctx: "AppContext", user: Optional[str]) -> Dict[str, Any]:
+    """The user whose tokens are meant: the caller, or for a super admin any."""
+    person = _unlimited()
+    if user is None and person.user_id is None:
+        raise BadRequest("Say whose token: give the user")
+    if user is None or str(user).strip().lower() == person.name and person.user_id:
+        return ctx.access.user(person.name)
+    if not person.super_admin:
+        raise Forbidden("Only a super admin can manage the tokens of somebody else")
+    return ctx.access.user(user)
+
+
+def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenList:
+    """The tokens of ``user`` (default: one's own; on the server: everyone's), without the secrets."""
+    query: Dict[str, Any] = {}
+    if user is not None or caller().user_id is not None:
+        query = {"user_id": _own_or_any(ctx, user)["user_id"]}
+    store = ctx.access.store()
+    found = store.find("tokens", query) if store else []
+    return models.TokenList(tokens=[_token(t) for t in found])
+
+
+def create_token(
+    ctx: "AppContext",
+    name: Any,
+    user: Optional[str] = None,
+    expires: Union[str, int, None] = TOKEN_DAYS,
+    only_group: Optional[str] = None,
+    max_role: Optional[str] = None,
+) -> models.NewToken:
+    """Create a personal token, limited to a group, to a highest role, or both, if given.
+
+    Raises:
+        BadRequest: No name; unknown role or group; a limit above what the user may do
+        Forbidden: It is for somebody else, and the caller isn't super admin
+        NotFound: No such user
+    """
+    owner = _own_or_any(ctx, user)
+    if not isinstance(name, str) or not name.strip():
+        raise BadRequest("Give the token a name, such as what it is for")
+    expires_at = _expiry(expires)
+    if only_group is not None and only_group not in ctx.access.groups():
+        raise BadRequest(f"There is no group {only_group!r}")
+    store = ctx.access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        owner = ctx.access.user(owner["name"])
+        own = Caller(owner["name"], super_admin=owner["super_admin"], groups=owner["groups"])
+        roles = [own.role_in(g) for g in ([only_group] if only_group else ctx.access.groups())]
+        if only_group is not None and roles == [None]:
+            raise BadRequest(f"{owner['name']} has no role in the group {only_group}")
+        if max_role is not None and max_role not in GROUP_ROLES:
+            raise BadRequest(f"Unknown role {max_role!r}: choose {', '.join(GROUP_ROLES)}")
+        if max_role is not None and not any(at_least(role, max_role) for role in roles):
+            raise BadRequest(f"{owner['name']} isn't {max_role}: choose a lower role")
+        token = ctx.access.add_token(store, owner, name.strip(), expires_at, only_group, max_role)
+        ctx.access.note(store, f"created the token {token.token_id} of {owner['name']}")
+    return token
+
+
+def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:
+    """Make a token invalid at once. Raises ``NotFound``, also for one of somebody else."""
+    person = _unlimited()
+    store = ctx.access.store()
+    found = store.find_one("tokens", {"token_id": token_id}) if store else None
+    if store is None or found is None:
+        raise NotFound(f"There is no token {token_id!r}")
+    if not person.super_admin and found["user_id"] != person.user_id:
+        raise NotFound(f"There is no token {token_id!r}")
+    with store.transaction():
+        store.delete("tokens", {"token_id": token_id})
+        ctx.access.note(store, f"revoked the token {token_id} of {found['user']}")
+    return models.Deleted(deleted=True)
