@@ -681,6 +681,7 @@ def _from_studio_options(
             base_url=args.base_url,
             assets=assets,
             settings_path=settings_path,
+            **({"reads": True} if reads else {}),
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")

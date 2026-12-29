@@ -11,12 +11,13 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
+from ..core.nosql_engine import open_store, store_file
 from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
@@ -29,10 +30,19 @@ from .models import (
     McpServerList,
     McpTool,
     ModelList,
+    SettingsExport,
     SettingsView,
     ToolList,
 )
-from .project_settings import SettingsError, StudioSettings
+from .project_settings import (
+    ADMIN_SETTINGS,
+    SERVER_SETTINGS,
+    SETTINGS_COLLECTION,
+    SettingsError,
+    StudioSettings,
+    store_settings,
+)
+from .roles import ADMIN, at_least, caller, confirm
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -41,8 +51,31 @@ logger = logging.getLogger(__name__)
 
 
 def get_settings(ctx: "AppContext") -> SettingsView:
-    """The settings in effect, where they come from and what is wrong with them."""
+    """The settings in effect, where they come from and what is wrong with them. Only super
+    admins see paths, addresses of servers and the MCP configuration."""
+    ctx.refresh_settings()
     settings = ctx.settings
+    if not sees_all():
+        seen = {name: getattr(settings, name) for name in ADMIN_SETTINGS}
+        problems = settings.problems(ctx.root)
+        locked = [n for n in settings.to_dict() if n not in ADMIN_SETTINGS]
+        if not at_least(caller().role_in(ctx.group), ADMIN):
+            locked = list(settings.to_dict())
+        return SettingsView(
+            file=None,
+            editable=ctx.settings_path is not None,
+            root=None,
+            store=None,
+            store_after_restart=None,
+            settings=StudioSettings(assets=settings.assets, **seen),
+            overridden=[name for name in ctx.overridden if name in seen],
+            problems={name: why for name, why in problems.items() if name in seen},
+            warnings={},
+            api_key_set=bool(os.environ.get(settings.api_key_env)),
+            api_key_withheld=False,
+            locked=locked,
+            version=settings.version(),
+        )
     return SettingsView(
         file=str(ctx.settings_path) if ctx.settings_path else None,
         editable=ctx.settings_path is not None,
@@ -55,6 +88,8 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
         api_key_withheld=ctx.key_withheld(),
+        warnings=settings.warnings(),
+        version=settings.version(),
     )
 
 
@@ -90,8 +125,8 @@ def list_models(ctx: "AppContext", refresh: bool = False) -> ModelList:
     return ModelList(
         models=list(models.values()),
         default_model=ctx.default_model,
-        discovered_from=endpoint[0] if endpoint else None,
-        discovery_error=error,
+        discovered_from=endpoint[0] if endpoint and sees_all() else None,
+        discovery_error=error if error is None or sees_all() else "The model server can't be asked",
     )
 
 
@@ -195,71 +230,125 @@ def check_editable(ctx: "AppContext") -> None:
         raise Conflict("The studio was started without a settings file")
 
 
-#: Who saves settings: code or a command on the project itself ("process"), or a request to
-#: the Studio's API, from this machine or over the network. What
-#: gives away secrets or switches off approvals depends on it
-Origin = Literal["process", "local", "network"]
-
-#: Settings that can't be changed by a request, and those only by one from this machine
-FILE_ONLY = ("api_key_env",)
-LOCAL_ONLY = ("mcp", "model_registry", "unattended_tools")  # a registry names servers
-
-
-def _refused(old: StudioSettings, new: StudioSettings, origin: Origin) -> Dict[str, str]:
-    """Each setting ``new`` changes that ``origin`` may not, and how to change it."""
-    names = {
-        "process": (),
-        "local": FILE_ONLY,
-        "network": (*FILE_ONLY, *LOCAL_ONLY),
-    }[origin]
-    how = {name: "can only be changed in studio.json, with a restart" for name in FILE_ONLY}
-    how.update(
-        {name: "can only be changed on the machine the Studio runs on" for name in LOCAL_ONLY}
-    )
-    return {name: how[name] for name in names if getattr(old, name) != getattr(new, name)}
-
-
 def save_settings(
-    ctx: "AppContext", document: Any, origin: Origin = "process", send_key: bool = False
+    ctx: "AppContext", document: Any, send_key: bool = False, replaces: Optional[str] = None
 ) -> SettingsView:
-    """Check the whole settings object, write it to the file and apply it at once.
+    """Check the whole settings object, keep it and apply it at once: in the store of a project
+    with ``assets: store``, else in its file.
 
-    ``origin``: who asks, which decides what they may change (:data:`FILE_ONLY`,
-    :data:`LOCAL_ONLY`). A request that names a new server as ``base_url`` doesn't make the
-    Studio send it the API key, unless it comes from this machine and confirms it with
-    ``send_key``; a restart confirms it too.
+    An admin of the group changes :data:`~.project_settings.ADMIN_SETTINGS`; what they don't see
+    stays as it is. The others need a super admin who confirms it (:func:`~.roles.confirm`). A
+    new server as ``base_url`` gets the API key only with ``send_key``, or after a restart.
+    ``replaces``: the ``version`` of the settings that the change is based on.
 
     Raises:
-        Conflict: No settings file to save to
+        Conflict: No settings file to save to, or they changed since ``replaces``
         Invalid: The settings can't be used (``errors`` maps each field to why)
+        Forbidden: Only a super admin may change one of them, or has to confirm it
     """
+    ctx.refresh_settings()
     with ctx.settings_guard:
-        return _save_settings(ctx, document, origin, send_key)
+        return _save_settings(ctx, document, send_key, replaces)
 
 
 def _save_settings(
-    ctx: "AppContext", document: Any, origin: Origin, send_key: bool
+    ctx: "AppContext", document: Any, send_key: bool, replaces: Optional[str]
 ) -> SettingsView:
     check_editable(ctx)
     assert ctx.settings_path is not None
+    before, in_process = ctx.settings, caller().user_id is None
+    if replaces is not None and replaces != before.version():
+        raise Conflict("Somebody else changed the settings meanwhile: load them again")
     try:
+        if not sees_all() and isinstance(document, dict):
+            document = _with_unseen(before, document)
         settings = StudioSettings.from_dict(document)
-        if ctx.settings.assets == "store" and settings.assets != "store":
+        if before.assets == "store" and settings.assets != "store":
             # Switching to files: default to the folders ``assets export`` writes
             settings = settings.with_asset_folders(ctx.root)
+        if settings.assets == "store":
+            settings = settings.with_mcp_document(ctx.root)
+        if any(
+            getattr(before, name) != getattr(settings, name)
+            for name in before.to_dict()
+            if name not in ADMIN_SETTINGS
+        ):
+            confirm()
         if problems := settings.problems(ctx.root):
             raise SettingsError(problems)
-        if refused := _refused(ctx.settings, settings, origin):
-            raise SettingsError(refused)
     except SettingsError as e:
         raise Invalid(str(e), e.errors) from e
-    project_settings.save_settings(ctx.settings_path, settings)
-    before = ctx.settings.to_dict()
-    ctx.apply(settings, trusted=origin == "process" or (origin == "local" and send_key))
-    if changed := [name for name, value in settings.to_dict().items() if value != before[name]]:
+    changed = [k for k, v in settings.to_dict().items() if v != getattr(before, k)]
+    ctx.apply(settings, trusted=in_process or (send_key and _confirmed()))
+    try:
+        keep_settings(ctx, settings)
+    except Exception:
+        ctx.apply(before)
+        raise
+    if changed:
         logger.info("Settings changed: %s", ", ".join(changed))  # never their values
-    ctx.overridden.clear()  # the file now holds what is in effect
+    ctx.overridden.clear()  # what is kept now is what is in effect
+    ctx.flags.clear()
     return get_settings(ctx)
+
+
+def _confirmed() -> bool:
+    person = caller()
+    return person.confirmed and person.super_admin and not person.limited
+
+
+def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
+    """Write the settings where the project keeps them."""
+    assert ctx.settings_path is not None
+    if settings.assets != "store":
+        project_settings.save_settings(ctx.settings_path, settings)
+        ctx.run_store().drop_collection(SETTINGS_COLLECTION)
+        return
+    store_settings(ctx.run_store(), settings, not ctx.key_withheld())
+    location = settings.resolve_store(ctx.root, settings.store)
+    if location is not None and store_file(location) != store_file(ctx.store):
+        with open_store(location, auto_create_dir=False) as new:  # in use after a restart
+            store_settings(new, settings)
+    project_settings.save_server_settings(ctx.settings_path, settings)
+
+
+def sees_all() -> bool:
+    """Whether the caller sees paths, addresses and the MCP configuration: super admins."""
+    person = caller()
+    return person.super_admin and not person.limited
+
+
+def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str, Any]:
+    """What an admin sends, with the settings that they don't see as they are.
+
+    Raises:
+        Forbidden: They ask to change one of those (``errors`` names it)
+    """
+    now = settings.to_dict()
+    unseen = [name for name in now if name not in ADMIN_SETTINGS]
+    if refused := [n for n in unseen if document.get(n) not in (None, "", [], now[n])]:
+        errors = {name: "only a super admin can change this" for name in refused}
+        raise Forbidden(f"Only a super admin can change {', '.join(refused)}", errors)
+    return {**document, **{name: now[name] for name in unseen}}
+
+
+def export_settings(ctx: "AppContext") -> SettingsExport:
+    """The settings to take to another project: without those of the server (paths, the store),
+    and with the content of the MCP configuration."""
+    settings = ctx.settings.with_mcp_document(ctx.root)
+    kept = {k: v for k, v in settings.to_dict().items() if k not in SERVER_SETTINGS}
+    return SettingsExport(settings=kept)
+
+
+def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
+    """Take over settings that :func:`export_settings` gave; those it lacks stay as they are.
+    Raises as :func:`save_settings`."""
+    given = document.get("settings", document) if isinstance(document, dict) else document
+    if not isinstance(given, dict):
+        raise Invalid("Send the settings as a JSON object")
+    if refused := [name for name in given if name in SERVER_SETTINGS]:
+        raise Invalid(f"These belong to the server, not to the project: {', '.join(refused)}")
+    return save_settings(ctx, {**ctx.settings.to_dict(), **given})
 
 
 def browse(ctx: "AppContext", path: Optional[str] = None, files: bool = False) -> Browse:

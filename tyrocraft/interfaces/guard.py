@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..application.context import AppContext
 from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthorized
-from ..application.roles import Caller, acting_as
+from ..application.roles import Caller, ConfirmationNeeded, acting_as
 from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
 
 #: The environment variable with the token that ``mcp --http`` asks for
@@ -121,6 +121,8 @@ def from_another_site(request: HTTPConnection) -> bool:
     return origin is None or urlsplit(origin).netloc != request.headers.get("host")
 
 
+#: The header with a personal token that confirms a change (:func:`~..application.roles.confirm`)
+CONFIRM_HEADER = "x-confirm-token"
 #: The login page's own requests, which need no login
 _LOGIN_PATH = "/api/session"
 
@@ -175,6 +177,11 @@ class LoginGuard:
             if find is None:
                 raise Unauthorized(HOW_TO_LOG_IN)
             person = await run_in_threadpool(find)
+            if CONFIRM_HEADER in request.headers:
+                person = await run_in_threadpool(self._confirmed, person, request)
+        except ConfirmationNeeded as e:
+            await _refuse(e)(scope, receive, send)
+            return
         except (Unauthorized, NotFound) as e:
             if own:
                 await self.app(scope, receive, send)
@@ -184,6 +191,16 @@ class LoginGuard:
         scope[CALLER], scope[FIND_CALLER] = person, find
         with acting_as(person):
             await self.app(scope, receive, send)
+
+    def _confirmed(self, person: Caller, request: Request) -> Caller:
+        """The person, if the token sent besides is theirs and not limited."""
+        try:
+            token = self.ctx.access.authenticate(request.headers[CONFIRM_HEADER].strip())
+        except Unauthorized as e:
+            raise ConfirmationNeeded(e.message) from e
+        if token.user_id != person.user_id or token.limited:
+            raise ConfirmationNeeded("This isn't a token of yours without limits")
+        return replace(person, confirmed=True)
 
     def _without_login(self, request: Request, mcp: bool) -> ASGIApp:
         """What answers with the login switched off: the app for this machine, and for the calls
@@ -226,7 +243,7 @@ def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
         raise Unauthorized(HOW_TO_LOG_IN)
     if mcp and token.strip().startswith(RUN_TOKEN_PREFIX):
         return replace(run_caller(ctx, token.strip()), mcp=True)
-    person = replace(ctx.access.authenticate(token.strip()), mcp=mcp)
+    person = replace(ctx.access.authenticate(token.strip()), mcp=mcp, confirmed=True)
     if mcp:
         person.check("list_workflows", ctx.group)
     return person
@@ -235,7 +252,8 @@ def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
 def _refuse(error: ApplicationError) -> JSONResponse:
     if isinstance(error, Unauthorized):
         return JSONResponse({"error": error.message}, 401, {"WWW-Authenticate": "Bearer"})
-    return JSONResponse({"error": error.message}, 404 if isinstance(error, NotFound) else 403)
+    status = 404 if isinstance(error, NotFound) else 403
+    return JSONResponse({"error": error.message, **(error.details or {})}, status)
 
 
 def _safely(send: Send, no_store: bool) -> Send:

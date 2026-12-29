@@ -43,7 +43,7 @@ _BY_ROLE: Dict[str, str] = {
     ADMIN: "save_settings list_members set_role",
     SUPER_ADMIN: """
         list_users add_user disable_user enable_user remove_user login_link access_changes
-        browse copy_assets copy_store""",
+        browse copy_assets copy_store export_settings import_settings""",
 }
 #: Routes that nobody needs to be logged in for: those of the login itself
 WITHOUT_LOGIN = frozenset({"whoami", "log_in", "log_out"})
@@ -84,6 +84,7 @@ class Caller:
     token_id: Optional[str] = None
     run_id: Optional[str] = None  # a run calls, for the person who started it
     mcp: bool = False  # through the MCP server
+    confirmed: bool = False  # proved with this very request who they are, not by a session
 
     @property
     def limited(self) -> bool:
@@ -118,6 +119,28 @@ class Caller:
         raise Forbidden(f"This needs the role {needed}; yours is {role}")
 
 
+class ConfirmationNeeded(Forbidden):
+    """The caller has to send a personal token with the request, although they are logged in."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, details={"confirm": True})
+
+
+def confirm() -> None:
+    """Raise unless a super admin calls who confirmed it: for what can start programs, write
+    files or send secrets. So a session somebody else got hold of isn't enough.
+
+    Raises:
+        Forbidden: Not a super admin, or with a limited token
+        ConfirmationNeeded: By a session alone
+    """
+    person = caller()
+    if not person.super_admin or person.limited:
+        raise Forbidden("Only a super admin can do this, with a token that isn't limited")
+    if not person.confirmed:
+        raise ConfirmationNeeded("Enter your personal token again to do this")
+
+
 def signed(name: Any, proposal: bool = False) -> Any:
     """Under which name something is recorded: that of the login. ``name`` is what the request
     says; without a login that counts. A ``proposal`` by way of the MCP server keeps the name of
@@ -150,7 +173,7 @@ def caller() -> Caller:
         name = getpass.getuser()
     except (KeyError, OSError):  # an account without a name, as in a container
         name = "local"
-    return Caller(name, super_admin=True)
+    return Caller(name, super_admin=True, confirmed=True)
 
 
 @contextmanager

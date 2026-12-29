@@ -157,9 +157,9 @@ def _start_build(ctx: AppContext, body: Record) -> models.RunAccepted:
     return runs_uc.build_requested(ctx, models.StartBuildRequest.model_validate(body))
 
 
-def _save_settings(ctx: AppContext, document: Any) -> models.SettingsView:
+def _save_settings(ctx: AppContext, document: Any, replaces: Optional[str]) -> models.SettingsView:
     settings_uc.check_editable(ctx)
-    return settings_uc.save_settings(ctx, document)
+    return settings_uc.save_settings(ctx, document, replaces=replaces)
 
 
 def _given(**fields: Any) -> Record:
@@ -1131,17 +1131,44 @@ class Operations:
 
     @operation
     @staticmethod
-    def save_settings(document: Any, send_key: bool = False) -> Call[models.SettingsView]:
-        """``PUT /api/settings``: check, write and apply the whole settings object.
-        ``send_key``: the API key may go to a new server in ``base_url``; only from the
-        machine that the Studio runs on (``api_key_withheld``: it doesn't get it yet).
-        Raises ``Conflict`` (no settings file), ``Invalid`` (per-field ``errors``)."""
+    def save_settings(
+        document: Any, send_key: bool = False, replaces: Optional[str] = None
+    ) -> Call[models.SettingsView]:
+        """``PUT /api/settings``: check, keep and apply the whole settings object.
+        ``send_key``: the API key may go to a new server in ``base_url``
+        (``api_key_withheld``: it doesn't get it yet). ``replaces``: the ``version`` that the
+        change is based on. Raises ``Conflict`` (no settings file, or somebody else changed
+        them), ``Invalid`` (per-field ``errors``), ``Forbidden``."""
         return Call(
-            lambda ctx: _save_settings(ctx, document),
+            lambda ctx: _save_settings(ctx, document, replaces),
             models.SettingsView,
             "PUT",
             "/api/settings",
-            {"send_key": "1" if send_key else None},
+            {"send_key": "1" if send_key else None, "replaces": replaces},
+            content=json.dumps(document),
+        )
+
+    @operation
+    @staticmethod
+    def export_settings() -> Call[models.SettingsExport]:
+        """``GET /api/settings/export``: the settings to take to another project."""
+        return Call(
+            lambda ctx: settings_uc.export_settings(ctx),
+            models.SettingsExport,
+            "GET",
+            "/api/settings/export",
+        )
+
+    @operation
+    @staticmethod
+    def import_settings(document: Any) -> Call[models.SettingsView]:
+        """``POST /api/settings/import``: take over exported settings; those left out stay as
+        they are. Raises as ``save_settings``."""
+        return Call(
+            lambda ctx: settings_uc.import_settings(ctx, document),
+            models.SettingsView,
+            "POST",
+            "/api/settings/import",
             content=json.dumps(document),
         )
 

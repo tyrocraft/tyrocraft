@@ -82,7 +82,9 @@ COMMAND_HELP: Dict[str, str] = {
     "schedules delete": "Delete a schedule",
     "schedules check": "Check a cron expression and show the next times",
     "settings get": "Show the project's settings",
-    "settings set": "Change settings of the project; the others stay as they are",
+    "settings set": "Replace the project's settings; those left out get their default",
+    "settings export": "Print the settings to take to another project, with the MCP configuration",
+    "settings import": "Take over exported settings; those left out stay as they are",
     "recommendations list": "List the recommendations of all workflows",
     "recommendations propose": "Propose a new prompt or output schema for a step",
     "recommendations acknowledge": "Mark a workflow's recommendations as seen",
@@ -172,6 +174,8 @@ PARAM_HELP: Dict[str, str] = {
     "proposed_by": "who proposes it, for the list of decisions",
     "q": "only entries with this text",
     "reason": "the evidence for it",
+    "settings set.replaces": "save only if this is still the settings' version (settings get "
+    "shows it)",
     "recommendation_id": "the recommendation, as recommendations list shows it",
     "refresh": "ask the server for its models again",
     "replaces": "overwrite the saved workflow, if this is still its content_version "
@@ -181,8 +185,7 @@ PARAM_HELP: Dict[str, str] = {
     "role": "viewer, runner, creator, admin or super_admin",
     "run_id": "the run, as runs list shows it",
     "schedule_id": "the schedule, as schedules list shows it",
-    "send_key": "send the API key to a new server in base_url (with --server: only on the "
-    "machine that the Studio runs on)",
+    "send_key": "send the API key to a new server in base_url",
     "scope": "whole workflows, or steps that several workflows use",
     "source": "who makes the suggestions, as decisions shows it",
     "logs.source": "runs (written in runs) or process (outside them)",
@@ -213,7 +216,8 @@ PARAM_HELP: Dict[str, str] = {
     "schedules create.document": "a file or JSON: workflow_file, cron, timezone, input, overlap, "
     "enabled",
     "schedules update.document": "a file or JSON with what to change",
-    "settings set.document": "a file or JSON with the settings to change",
+    "settings set.document": "a file or JSON with all settings, as settings get --json shows them",
+    "settings import.document": "a file or JSON: what settings export printed",
     "lessons propose-change.action": "reword, merge, delete, approve or reject",
     "recommendations propose.kind": "prompt (the system prompt) or schema (the output schema)",
     "runs list.status": "only those with this status, or several with commas",

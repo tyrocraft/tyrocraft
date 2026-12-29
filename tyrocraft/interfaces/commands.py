@@ -229,6 +229,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("schedules", "check", "check_schedule"),
     Command("settings", "get", "get_settings"),
     Command("settings", "set", "save_settings"),
+    Command("settings", "export", "export_settings"),
+    Command("settings", "import", "import_settings"),
     Command("recommendations", "list", "list_recommendations"),
     Command("recommendations", "propose", "propose_recommendation"),
     Command("recommendations", "acknowledge", "acknowledge"),
@@ -433,7 +435,7 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
     if command.method == "save_settings" and data.get("api_key_withheld"):
         print(
             f"{data['settings']['base_url']} doesn't get the API key yet: "
-            "save again with --send-key on the machine the Studio runs on, or restart the Studio",
+            "save again with --send-key, or restart the Studio",
             file=sys.stderr,
         )
     if code := _problem(command, data):
@@ -554,12 +556,17 @@ def _render_link(link: Dict[str, Any]) -> str:
     )
 
 
+def _render_export(exported: Dict[str, Any]) -> str:
+    return json.dumps(exported, indent=2)
+
+
 RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "validate_workflow": _render_validation,
     "list_users": _render_users,
     "add_user": _render_new_user,
     "create_token": _render_new_token,
     "login_link": _render_link,
+    "export_settings": _render_export,  # to redirect into a file
     **dict.fromkeys((*STARTS, "get_run"), _render_run),
 }
 

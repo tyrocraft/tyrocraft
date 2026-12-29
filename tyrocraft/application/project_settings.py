@@ -6,6 +6,7 @@ the file's directory, so the file can be checked in next to the workflows.
 Personal preferences (your name, theme, refresh rate) stay in the browser.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -25,13 +26,15 @@ from ..core.decision_limits import (
 )
 from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
-from ..core.nosql_engine import resolve_store, store_problem
+from ..core.mcp_tools import MCPConfigError, load_mcp_config
+from ..core.nosql_engine import SETTINGS_COLLECTION, NoSQLEngine, resolve_store, store_problem
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
 HOME_FOLDER = ".tyrocraft"
+_SECRET = re.compile(r"auth|token|secret|passw|key|credential", re.IGNORECASE)
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -72,6 +75,22 @@ INT_SETTINGS = {
     "default_token_budget": None,
     "token_budget_override": None,
 }
+
+
+#: What the server needs to open a project: always in its settings file. The others are kept
+#: in the store of a project with ``assets: store`` (:func:`stored_settings`)
+SERVER_SETTINGS = ("store", "assets", "workflows", "schemas", "prompts")
+#: The settings that an admin of the group changes. Every other one, also a new one, can start
+#: programs, read files, send secrets or switch off approvals: super admins only
+ADMIN_SETTINGS = frozenset(
+    {
+        *INT_SETTINGS,
+        *("model", "log_level", "mcp_server", "mcp_tools", "mcp_workflows", "mcp_disabled"),
+        "builder_workflows",
+    }
+)
+#: What the settings file says once they are in the store
+IN_STORE_NOTE = "The other settings are in the store: tyrocraft settings get, or the Studio"
 
 
 class SettingsError(ValueError):
@@ -396,6 +415,7 @@ class StudioSettings:
         """Settings from JSON; raises ``SettingsError`` on unknown fields or wrong types."""
         if not isinstance(document, dict):
             raise SettingsError({"settings": "must be a JSON object"})
+        document = {k: v for k, v in document.items() if k != "note"}
         known = {f.name for f in fields(cls)}
         errors = {
             name: f"unknown setting: a version newer than {__version__} may have written it"
@@ -460,6 +480,48 @@ class StudioSettings:
         """These settings with every override that is set (not ``None`` or empty)."""
         return replace(self, **{k: v for k, v in overrides.items() if v not in (None, [])})
 
+    def mcp_document(self) -> Optional[Dict[str, Any]]:
+        """The MCP configuration, if the setting is one and not the path of a file."""
+        if not self.mcp or not self.mcp.lstrip().startswith("{"):
+            return None
+        document: Dict[str, Any] = json.loads(self.mcp)
+        return document
+
+    def with_mcp_document(self, root: Path) -> "StudioSettings":
+        """These settings with the content of the MCP configuration instead of its path."""
+        path = self.resolve(root, self.mcp)
+        if path is None or self.mcp_document() is not None or not _holds(Path.is_file, path):
+            return self
+        try:
+            return replace(self, mcp=path.read_text(encoding="utf-8").strip() or None)
+        except (OSError, ValueError) as e:
+            raise SettingsError({"mcp": f"can't read {path}: {e}"}) from e
+
+    def warnings(self) -> Dict[str, str]:
+        """What works but shouldn't stay so, by setting."""
+        try:
+            servers = (self.mcp_document() or {}).get("mcpServers", {}).items()
+            literal = [
+                f"{server}: {key}"
+                for server, entry in servers
+                for part in ("env", "headers")
+                for key, value in (entry.get(part) or {}).items()
+                if _SECRET.search(key) and "${" not in str(value)
+            ]
+        except (AttributeError, ValueError):  # not a configuration: problems() says so
+            return {}
+        if not literal:
+            return {}
+        return {
+            "mcp": f"{', '.join(literal)} looks like a secret: write ${{VARIABLE}}, and give the "
+            "value to the server's environment"
+        }
+
+    def version(self) -> str:
+        """Changes with every change of a setting."""
+        text = json.dumps(self.to_dict(), sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
     def resolve(self, root: Path, value: Optional[str]) -> Optional[Path]:
         """A path setting as a path, relative ones relative to ``root``."""
         return None if value is None else root / Path(value).expanduser()
@@ -491,7 +553,16 @@ class StudioSettings:
             if location is not None and (problem := store_problem(location, name == "store")):
                 errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]
-        checks += [("mcp", self.mcp, Path.is_file, "file")]
+        if self.mcp and self.mcp.lstrip().startswith("{"):
+            if self.assets != "store":
+                errors["mcp"] = "a project with files names a file here: save this as mcp.json"
+            else:
+                try:
+                    load_mcp_config(self.mcp_document() or {})
+                except (MCPConfigError, ValueError) as e:
+                    errors["mcp"] = f"not a valid MCP configuration: {e}"
+        else:
+            checks += [("mcp", self.mcp, Path.is_file, "file")]
         for name, value, exists, kind in checks:
             path = self.resolve(root, value)
             if path is not None and not _holds(exists, path):
@@ -551,11 +622,42 @@ def load_settings(path: Path) -> StudioSettings:
     return StudioSettings.from_dict(document)
 
 
+def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:
+    """The settings kept in a project's store, with ``send_key``: whether the API key may go to
+    the server of ``base_url``. None if there are none."""
+    return store.find_one(SETTINGS_COLLECTION, {})
+
+
+def store_settings(store: NoSQLEngine, settings: StudioSettings, send_key: bool = True) -> None:
+    """Keep all but the :data:`SERVER_SETTINGS` in the project's store."""
+    kept = {k: v for k, v in settings.to_dict().items() if k not in SERVER_SETTINGS}
+    document = {"settings": json.dumps(kept), "send_key": send_key}
+    with store.transaction():
+        if not store.update(SETTINGS_COLLECTION, {}, document):
+            store.insert(SETTINGS_COLLECTION, document)
+
+
+def with_stored(settings: StudioSettings, stored: Dict[str, Any]) -> StudioSettings:
+    """The stored settings, with the server's from ``settings``."""
+    own = {name: getattr(settings, name) for name in SERVER_SETTINGS}
+    return replace(StudioSettings.from_dict(json.loads(stored["settings"])), **own)
+
+
+def save_server_settings(path: Path, settings: StudioSettings) -> None:
+    """Leave only the server's settings in the file, with a note on where the others are."""
+    kept = {name: getattr(settings, name) for name in SERVER_SETTINGS}
+    _write(path, {"note": IN_STORE_NOTE, **{k: v for k, v in kept.items() if v}})
+
+
 def save_settings(path: Path, settings: StudioSettings) -> None:
     """Write ``settings`` to ``path`` atomically (a reader never sees half a file)."""
+    _write(path, settings.to_dict())
+
+
+def _write(path: Path, document: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
+    temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
 
 

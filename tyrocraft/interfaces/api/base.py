@@ -91,6 +91,7 @@ def authorize(request: Request) -> None:
         NotFound, Forbidden: As :meth:`~tyrocraft.application.roles.Caller.check`
     """
     ctx, name = context(request), request.scope["route"].name
+    ctx.refresh_settings()
     if not ctx.login or name in WITHOUT_LOGIN:
         return
     person: Optional[Caller] = request.scope.get(CALLER)
