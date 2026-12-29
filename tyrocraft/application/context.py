@@ -30,6 +30,7 @@ from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
 from ..core.mcp_tools import MCPServerConfig, load_mcp_config, switch_off
 from ..core.nosql_engine import (
+    SETTINGS_COLLECTION,
     NoSQLEngine,
     StoreFormatError,
     open_engine,
@@ -47,6 +48,7 @@ from .access import location as access_location
 from .logs import ProjectLogs
 from .project_settings import (
     OWN_MCP_SERVER,
+    SERVER_SETTINGS,
     SettingsError,
     StudioSettings,
     load_settings,
@@ -116,15 +118,18 @@ def _settings_in_store(
     moves = settings_path is not None and settings_path.is_file() and not reads
     if not (exists or moves) or store_problem(location, creatable=True):
         return None
-    with open_store(location, auto_create_dir=False) as store, store.transaction():
-        if found := stored_settings(store):
-            return with_stored(file, found)
-        if not moves or file.assets != "store":  # only for this launch: the file stays as it is
-            return None
-        assert settings_path is not None
-        moved = file.with_mcp_document(root)
-        store_settings(store, moved)
-        save_server_settings(settings_path, file)
+    with open_store(location, auto_create_dir=False) as store:
+        with store.transaction():
+            if found := stored_settings(store):
+                return with_stored(file, found)
+            if not moves or file.assets != "store":  # only for this launch: the file stays
+                return None
+            moved = file.with_mcp_document(root)
+            if moved.problems(root):  # stays in the file, where somebody can put it right
+                return None
+            store_settings(store, moved)
+    assert settings_path is not None
+    save_server_settings(settings_path, file)  # once the others are surely kept
     logger.info("The settings of %s are in the store now", settings_path)
     return moved
 
@@ -259,7 +264,13 @@ class AppContext:
             except StoreFormatError as e:
                 raise SettingsError({"store": str(e)}) from e
             initial = kept.merged(overrides) if kept else initial
-        if settings_path and (problems := initial.problems(root)):
+        problems = initial.problems(root) if settings_path else {}
+        if initial.assets == "store" and kept:
+            # What is in the store can only be put right with the project open: the Studio shows it
+            given = {*SERVER_SETTINGS, *(k for k, v in overrides.items() if v not in (None, []))}
+            for name in [name for name in problems if name not in given]:
+                logger.warning("The setting %s can't be used: %s", name, problems.pop(name))
+        if problems:
             raise SettingsError(problems)
         store = initial.resolve_store(root, initial.store)
         if store is None:
@@ -323,24 +334,36 @@ class AppContext:
         if self._logs is not None:
             self._logs.set_level(settings.stored_log_level())
 
-    def refresh_settings(self) -> None:
+    def refresh_settings(self, at_once: bool = False) -> None:
         """Take over settings that another process stored, at most a second later."""
-        if self.settings.assets != "store" or time.monotonic() - self._settings_checked < 1:
+        due = time.monotonic() - self._settings_checked >= 1
+        if self.settings.assets != "store" or not (due or at_once):
             return
         self._settings_checked = time.monotonic()
         store = self.run_store()
         store.refresh()
-        found = stored_settings(store)
+        found = store.find_one(SETTINGS_COLLECTION, {})
         if found is None or found == self._settings_seen:
             return
         with self.settings_guard:
-            settings = with_stored(self.settings, found).merged(self.flags)
+            if not found.get("in_file"):
+                settings = with_stored(self.settings, found)
+            elif self.settings_path is not None:
+                settings = load_settings(self.settings_path)
+            else:
+                return
+            settings = settings.merged({k: v for k, v in self.flags.items() if k != "assets"})
             first, self._settings_seen = self._settings_seen is None, found
             if settings != self.settings:
                 keep = self.llm_client is not None and settings.base_url == self.settings.base_url
                 self.apply(settings, keep_client=keep, trusted=found["send_key"])
                 if not first:
                     logger.info("Settings changed by another process")
+
+    def key_confirmed(self) -> bool:
+        """Whether the API key may go to the server of the base URL, also if there is no key in
+        this process: another one that shares the settings may have it."""
+        return _server(self.settings.base_url) in self._key_servers
 
     def mcp_config(self, run_token: Optional[str] = None) -> Dict[str, MCPServerConfig]:
         """The MCP servers runs may use: those of the bundled ``mcp.json`` (the framework's own,

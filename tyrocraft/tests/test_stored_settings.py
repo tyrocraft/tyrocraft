@@ -220,3 +220,93 @@ def test_stored_settings_of_a_newer_version_are_refused(project: Path) -> None:
     ctx.close()
     with pytest.raises(SettingsError, match="newer"):
         _open(project)
+
+
+def test_a_change_of_another_process_a_moment_ago_counts(project: Path) -> None:
+    ctx, other = _open(project), _open(project)
+    add_user(ctx, "ann", "admin")
+    uc.import_settings(ctx, {"unattended_tools": ["files/write"]})
+    other.refresh_settings()  # just looked, so it wouldn't look again for a second
+    uc.import_settings(ctx, {"unattended_tools": []})
+    stale = other.settings.version()
+    with acting_as(ctx.access.person(ctx.access.user("ann")["user_id"])):
+        uc.save_settings(other, {"max_jobs": 2})
+    assert other.settings.unattended_tools == [] and other.settings.base_url
+    uc.import_settings(ctx, {"max_jobs": 4})
+    with pytest.raises(Conflict):
+        uc.save_settings(other, {**other.settings.to_dict()}, replaces=stale)
+    ctx.close()
+    other.close()
+
+
+def test_a_process_without_the_key_confirms_nothing(project: Path, monkeypatch: Any) -> None:
+    from dataclasses import replace
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    ctx, worker = _open(project), _open(project)
+    add_user(ctx, "sue", "super_admin")
+    sue = replace(ctx.access.person(ctx.access.user("sue")["user_id"]), confirmed=True)
+    with acting_as(sue):
+        uc.save_settings(ctx, {**ctx.settings.to_dict(), "base_url": "http://new/v1"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    worker.refresh_settings(at_once=True)
+    assert worker.settings.base_url == "http://new/v1" and worker.key_withheld()
+    ctx.close()
+    worker.close()
+
+
+def test_settings_with_a_problem_stay_in_the_file(project: Path) -> None:
+    (project.parent / "mcp.json").unlink()
+    before = project.read_text()
+    with pytest.raises(SettingsError, match="mcp"):
+        _open(project)
+    assert project.read_text() == before
+    (project.parent / "mcp.json").write_text(json.dumps(MCP))
+    _open(project).close()
+
+
+def test_a_problem_in_the_store_can_be_put_right(project: Path) -> None:
+    registry = project.parent / "registry.json"
+    registry.write_text("{}")
+    ctx = _open(project)
+    uc.import_settings(ctx, {"model_registry": str(registry)})
+    ctx.close()
+    registry.unlink()
+    ctx = _open(project)
+    assert "model_registry" in uc.get_settings(ctx).problems
+    uc.import_settings(ctx, {"model_registry": None})
+    ctx.close()
+
+
+def test_an_admin_saves_although_a_flag_names_the_mcp_file(project: Path) -> None:
+    ctx = _open(project, mcp_servers=project.parent / "mcp.json")
+    add_user(ctx, "ann", "admin")
+    with acting_as(ctx.access.person(ctx.access.user("ann")["user_id"])):
+        uc.save_settings(ctx, {"max_jobs": 2})
+    assert ctx.settings.max_jobs == 2 and "files" in ctx.mcp_config()
+    ctx.close()
+
+
+def test_a_save_that_fails_changes_nothing(project: Path) -> None:
+    ctx, other = _open(project), _open(project)
+    (project.parent / "bad.sqlite").write_bytes(b"\xff\xfe not a store")
+    with pytest.raises(Exception, match="bad.sqlite"):
+        uc.import_settings(ctx, {"max_jobs": 9})
+        uc.save_settings(ctx, {**ctx.settings.to_dict(), "max_jobs": 5, "store": "bad.sqlite"})
+    for each in (ctx, other):
+        each.refresh_settings(at_once=True)
+        assert each.settings.max_jobs == 9
+        each.close()
+
+
+def test_others_follow_back_to_files(project: Path) -> None:
+    ctx, other = _open(project), _open(project)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": None, "mcp": "mcp.json"})
+    other.refresh_settings(at_once=True)
+    assert other.settings.assets != "store" and other.settings.max_jobs == 3
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": "store", "max_jobs": 6})
+    ctx.close()
+    other.close()
+    ctx = _open(project)
+    assert ctx.settings.max_jobs == 6
+    ctx.close()

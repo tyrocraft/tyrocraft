@@ -9,6 +9,7 @@ settings model and its file live in :mod:`.project_settings`.
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -37,9 +38,9 @@ from .models import (
 from .project_settings import (
     ADMIN_SETTINGS,
     SERVER_SETTINGS,
-    SETTINGS_COLLECTION,
     SettingsError,
     StudioSettings,
+    leave_store,
     store_settings,
 )
 from .roles import ADMIN, at_least, caller, confirm
@@ -247,8 +248,23 @@ def save_settings(
         Invalid: The settings can't be used (``errors`` maps each field to why)
         Forbidden: Only a super admin may change one of them, or has to confirm it
     """
-    ctx.refresh_settings()
-    with ctx.settings_guard:
+    return _save(ctx, document, send_key, replaces)
+
+
+def _save(
+    ctx: "AppContext",
+    document: Any,
+    send_key: bool = False,
+    replaces: Optional[str] = None,
+    partial: bool = False,
+) -> SettingsView:
+    """``partial``: what ``document`` leaves out stays as it is. Reading, checking and writing
+    are one step, also for other processes that share the store."""
+    in_store = ctx.settings.assets == "store"
+    with ctx.settings_guard, ctx.run_store().transaction() if in_store else nullcontext():
+        ctx.refresh_settings(at_once=True)
+        if partial:
+            document = {**ctx.settings.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces)
 
 
@@ -267,7 +283,7 @@ def _save_settings(
         if before.assets == "store" and settings.assets != "store":
             # Switching to files: default to the folders ``assets export`` writes
             settings = settings.with_asset_folders(ctx.root)
-        if settings.assets == "store":
+        if settings.assets == "store" and settings.mcp != before.mcp:
             settings = settings.with_mcp_document(ctx.root)
         if any(
             getattr(before, name) != getattr(settings, name)
@@ -275,6 +291,8 @@ def _save_settings(
             if name not in ADMIN_SETTINGS
         ):
             confirm()
+        if settings.assets == "store":  # a path that a flag gave
+            settings = settings.with_mcp_document(ctx.root)
         if problems := settings.problems(ctx.root):
             raise SettingsError(problems)
     except SettingsError as e:
@@ -303,13 +321,14 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     assert ctx.settings_path is not None
     if settings.assets != "store":
         project_settings.save_settings(ctx.settings_path, settings)
-        ctx.run_store().drop_collection(SETTINGS_COLLECTION)
+        leave_store(ctx.run_store())
         return
-    store_settings(ctx.run_store(), settings, not ctx.key_withheld())
     location = settings.resolve_store(ctx.root, settings.store)
     if location is not None and store_file(location) != store_file(ctx.store):
-        with open_store(location, auto_create_dir=False) as new:  # in use after a restart
-            store_settings(new, settings)
+        # In use after a restart. First, as this may fail
+        with open_store(location, auto_create_dir=False) as new:
+            store_settings(new, settings, ctx.key_confirmed())
+    store_settings(ctx.run_store(), settings, ctx.key_confirmed())
     project_settings.save_server_settings(ctx.settings_path, settings)
 
 
@@ -350,7 +369,7 @@ def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
         raise Invalid("Send the settings as a JSON object")
     if refused := [name for name in given if name in SERVER_SETTINGS]:
         raise Invalid(f"These belong to the server, not to the project: {', '.join(refused)}")
-    return save_settings(ctx, {**ctx.settings.to_dict(), **given})
+    return _save(ctx, given, partial=True)
 
 
 def browse(ctx: "AppContext", path: Optional[str] = None, files: bool = False) -> Browse:

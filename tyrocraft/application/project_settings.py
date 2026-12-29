@@ -625,14 +625,24 @@ def load_settings(path: Path) -> StudioSettings:
 
 def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:
     """The settings kept in a project's store, with ``send_key``: whether the API key may go to
-    the server of ``base_url``. None if there are none."""
-    return store.find_one(SETTINGS_COLLECTION, {})
+    the server of ``base_url``. None if there are none, or none any more (:func:`leave_store`)."""
+    found = store.find_one(SETTINGS_COLLECTION, {})
+    return None if found is None or found.get("in_file") else found
 
 
 def store_settings(store: NoSQLEngine, settings: StudioSettings, send_key: bool = True) -> None:
     """Keep all but the :data:`SERVER_SETTINGS` in the project's store."""
     kept = {k: v for k, v in settings.to_dict().items() if k not in SERVER_SETTINGS}
-    document = {"settings": json.dumps(kept), "send_key": send_key}
+    _keep(store, {"settings": json.dumps(kept), "send_key": send_key, "in_file": False})
+
+
+def leave_store(store: NoSQLEngine) -> None:
+    """Note in the store that the settings are in the file again, for processes that go on."""
+    if store.find_one(SETTINGS_COLLECTION, {}) is not None:
+        _keep(store, {"settings": "", "send_key": False, "in_file": True})
+
+
+def _keep(store: NoSQLEngine, document: Dict[str, Any]) -> None:
     with store.transaction():
         if not store.update(SETTINGS_COLLECTION, {}, document):
             store.insert(SETTINGS_COLLECTION, document)
