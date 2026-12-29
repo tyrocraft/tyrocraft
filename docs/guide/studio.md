@@ -310,6 +310,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `max_tokens_override` | Replaces the token limit per LLM request that task nodes set, prebuilt workflows included | not set | none |
 | `default_token_budget` | Token budget of a run, where the workflow sets none | no limit | none |
 | `token_budget_override` | Replaces the token budget that workflows set, prebuilt workflows included | not set | none |
+| `max_token_days` | The most days for which a new [personal token](access.md#tokens) can be valid, in all groups; `never` is refused then. Those that exist keep their end. Set in the group `default` only, by super admins | no limit | none |
 <!-- END GENERATED: studio-settings -->
 
 The time and token limits apply to runs started in the studio (how limits work: [Failure Semantics](running-workflows.md#failure-semantics)).

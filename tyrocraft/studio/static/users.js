@@ -81,12 +81,13 @@ async function showGroups() {
 // ---------------------------------------------------------------- tokens
 
 let ownTokens = [];
+let tokenLimits = {}; // max_days, login_ends_at: how long a new one can be valid
 const endsSoon = (token) => token.expires_at && !token.name.startsWith("commands on the server, for") // they renew themselves
   && new Date(token.expires_at) - Date.now() < EXPIRES_SOON && new Date(token.expires_at) > Date.now();
 
 async function loadTokens() {
   if (!session.name) return;
-  try { ownTokens = (await fetchJson("api/tokens")).tokens; } catch { ownTokens = []; }
+  try { ({ tokens: ownTokens, ...tokenLimits } = await fetchJson("api/tokens")); } catch { ownTokens = []; tokenLimits = {}; }
 }
 
 function select(options, attrs = {}) {
@@ -115,10 +116,25 @@ async function change(message, method, url, body) {
 function newToken(created, whose = "Your new token") {
   return el("div", { class: "notice new-token", role: "status" },
     el("p", {}, el("strong", {}, `${whose}. Copy it now: it is not shown again.`)),
-    el("div", { class: "token-row" }, el("code", { class: "mono" }, created.token), copyButton("Copy", created.token, "Copy the token")));
+    el("div", { class: "token-row" }, el("code", { class: "mono" }, created.token), copyButton("Copy", created.token, "Copy the token")),
+    el("p", {}, created.expires_at ? ["It works until ", time(created.expires_at), "."] : "It doesn't expire.",
+      created.made_with ? " It ends with the token you logged in with, at the latest." : null));
 }
 
 const EXPIRY = [["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["never", "Never"]];
+
+// What the server's longest time for tokens (max_token_days) leaves of these
+function expiryChoices(most) {
+  if (!most) return EXPIRY;
+  const left = EXPIRY.filter(([days]) => Number(days) <= most); // never is no number
+  return left.some(([days]) => Number(days) === most) ? left : [...left, [String(most), `${most} day${most === 1 ? "" : "s"}`]];
+}
+
+// The tokens that end with this one, as they were made with it, or with one of those
+function madeWith(token) {
+  const own = ownTokens.filter((t) => t.made_with === token.token_id);
+  return [...own, ...own.flatMap(madeWith)];
+}
 
 function tokensSection() {
   const section = el("section", { class: "settings-card", "aria-label": "Your tokens" });
@@ -126,22 +142,32 @@ function tokensSection() {
   const shown = el("div", {});
   const list = el("div", {});
   const name = el("input", { type: "text", required: "", maxlength: "80", placeholder: "e.g. laptop" });
-  const expires = select(EXPIRY);
-  expires.value = "90";
+  const expires = el("select", {});
+  const limits = el("div", {});
+  const drawLimits = (chosen = expires.value) => {
+    const choices = expiryChoices(tokenLimits.max_days);
+    fill(expires, choices.map(([value, label]) => el("option", { value }, label)));
+    const usual = choices.some(([value]) => value === "90") ? "90" : choices.at(-1)[0];
+    expires.value = choices.some(([value]) => value === chosen) ? chosen : usual;
+    fill(limits, tokenLimits.login_ends_at ? el("p", { class: "muted" }, "You logged in with a token that ends ", time(tokenLimits.login_ends_at),
+      ". New ones end then too, at the latest. For longer, ask a super admin for a login link, log in with it, and create them then.") : null);
+  };
   const group = select([["", "All my groups"], ...Object.keys(session.groups).map((g) => [g, g])]);
   const role = select([["", "All I may do"], ...ROLES.slice(0, 4).map((r) => [r, `At most ${r}`])]);
   const draw = () => fill(list, ownTokens.length ? el("table", { class: "runs plain" },
     el("thead", {}, el("tr", {}, ["Token", "For", "Last used", "Expires", ""].map((h) => el("th", {}, h || el("span", { class: "sr-only" }, "Actions"))))),
     el("tbody", {}, ownTokens.map((t) => el("tr", { "data-id": t.token_id },
-      el("td", {}, t.name),
+      el("td", {}, t.name, ownTokens.filter((o) => o.token_id === t.made_with).map((o) => el("div", { class: "muted small" }, `made with ${o.name}`))),
       el("td", {}, [t.only_group, t.max_role && `at most ${t.max_role}`].filter(Boolean).join(", ") || "everything"),
       el("td", {}, t.last_used_at ? time(t.last_used_at) : "never"),
-      el("td", {}, t.expires_at ? time(t.expires_at) : "never", endsSoon(t) ? [" ", el("span", { class: "error small" }, "Soon: make a new one")] : null),
+      el("td", {}, t.expires_at ? time(t.expires_at) : "never", endsSoon(t) ? [" ", el("span", { class: "error small" },
+        tokenLimits.login_ends_at && tokenLimits.login_ends_at <= t.expires_at ? "Soon: ask for a login link" : "Soon: make a new one")] : null),
       el("td", { class: "row-action" }, el("button", { type: "button", "aria-label": `Revoke ${t.name}`, onclick: async () => {
-        if (!confirm(`Revoke the token ${t.name}? What uses it stops working at once.`)) return;
+        const more = madeWith(t).map((o) => o.name);
+        if (!confirm(`Revoke the token ${t.name}? What uses it stops working at once.${more.length ? ` So does what was made with it: ${more.join(", ")}.` : ""}`)) return;
         if (await change(message, "DELETE", `api/tokens/${encodeURIComponent(t.token_id)}`)) await reload();
       } }, icon("bin"), "Revoke")))))) : el("p", { class: "empty" }, "No tokens."));
-  const reload = async () => { const restore = keepFocus(section); await loadTokens(); draw(); restore(); showSession(); };
+  const reload = async () => { const restore = keepFocus(section); await loadTokens(); draw(); drawLimits(); restore(); showSession(); };
   const form = el("form", { class: "access-form", "data-unsaved": "", onsubmit: async (event) => {
     event.preventDefault();
     const created = await change(message, "POST", "api/tokens", {
@@ -149,7 +175,7 @@ function tokensSection() {
     if (!created) return;
     fill(shown, newToken(created));
     form.reset();
-    expires.value = "90";
+    drawLimits("90");
     typed = false;
     await reload();
   } },
@@ -158,9 +184,10 @@ function tokensSection() {
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),
-    shown, form, message, list);
+    shown, limits, form, message, list);
   draw();
-  loadTokens().then(draw);
+  drawLimits("90");
+  loadTokens().then(() => { draw(); drawLimits(); });
   return section;
 }
 

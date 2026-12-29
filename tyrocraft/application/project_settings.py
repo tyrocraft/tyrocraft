@@ -84,6 +84,7 @@ INT_SETTINGS = {
     "max_tokens_override": None,
     "default_token_budget": None,
     "token_budget_override": None,
+    "max_token_days": None,
 }
 
 
@@ -94,11 +95,14 @@ SERVER_SETTINGS = ("store", "assets", "workflows", "schemas", "prompts")
 #: programs, read files, send secrets or switch off approvals: super admins only
 ADMIN_SETTINGS = frozenset(
     {
-        *INT_SETTINGS,
+        *(set(INT_SETTINGS) - {"max_token_days"}),
         *("model", "log_level", "mcp_server", "mcp_tools", "mcp_workflows", "mcp_disabled"),
         *("builder_workflows", "runs_of_others"),
     }
 )
+#: What counts for the whole server, thus only in its own project, the group ``default``. It
+#: doesn't move to another project with ``settings export``
+SERVER_WIDE_SETTINGS = ("max_token_days",)
 #: What the settings file says once they are in the store
 IN_STORE_NOTE = "The other settings are in the store: tyrocraft settings get, or the Studio"
 
@@ -400,6 +404,13 @@ class StudioSettings:
         default=None,
         metadata={
             "help": "Replaces the token budget that workflows set, prebuilt workflows included"
+        },
+    )
+    max_token_days: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "The most days for which a new [personal token](access.md#tokens) can be valid, in all groups; `never` is refused then. Those that exist keep their end. Set in the group `default` only, by super admins",
+            "default_text": "no limit",
         },
     )
 

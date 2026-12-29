@@ -238,6 +238,7 @@ const PROJECT_FIELDS = [
   { group: "Recommendations", name: "recommendation_reason_share", number: true, placeholder: "20", label: "Same reason (% of decisions)", hint: "From people's decisions: the percentage of all decisions at the step that these rejections must be." },
   { group: "Recommendations", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after (decisions)", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
   { group: "Recommendations", name: "hold_back_below", number: true, placeholder: "10", label: "Hold back below (% accepted)", hint: "Hold back when less than this percentage of them was accepted." },
+  { group: "Users", name: "max_token_days", number: true, placeholder: "no limit", label: "Tokens are valid for (days, at most)", hint: "For new personal tokens, in all groups. With a number, none can be made that never expires. Those that exist keep their end: revoke what is too long." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 

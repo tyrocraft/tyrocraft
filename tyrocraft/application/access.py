@@ -54,6 +54,7 @@ from .roles import (
     at_least,
     caller,
     confirm,
+    confirm_login,
 )
 
 if TYPE_CHECKING:
@@ -64,7 +65,7 @@ logger = logging.getLogger(__name__)
 ACCESS_FILE = "access.sqlite"
 #: How every personal token starts, so that people and secret scanners recognise one
 TOKEN_PREFIX = "tyro_"
-#: How long a token is valid unless it says otherwise
+#: How long a token is valid unless it says otherwise, or ``max_token_days`` is less
 TOKEN_DAYS = 90
 NEVER = "never"
 #: How many users a project can get whose workflows and settings are files
@@ -268,7 +269,9 @@ class Access:
         if store is None or found is None:
             raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
         if _is_past(found["expires_at"]):
-            raise Unauthorized("This token has expired: create another one")
+            raise Unauthorized(
+                "This token has expired. Ask a super admin for a login link, and create another one"
+            )
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         # Read after the user: whoever becomes super admin loses their tokens in the same moment
         if not store.find_one("tokens", {"token_id": found["token_id"]}):
@@ -317,10 +320,14 @@ class Access:
         return str(found["id"]) if found else ""
 
     def start_session(
-        self, caller: Caller, replaces: Optional[str] = None, token_expires: Optional[str] = None
+        self,
+        caller: Caller,
+        replaces: Optional[str] = None,
+        token_expires: Optional[str] = None,
+        by_link: bool = False,
     ) -> str:
         """A new session for ``caller``: its random ID for the browser's cookie. The session the
-        browser had (``replaces``) ends."""
+        browser had (``replaces``) ends. ``by_link``: they just followed a one-time link."""
         session_id, store = secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         moment = now()
@@ -339,6 +346,7 @@ class Access:
                     "user_id": caller.user_id,
                     "token_id": caller.token_id,
                     "token_expires": token_expires,
+                    "by_link": by_link,
                     "only_group": caller.only_group,
                     "max_role": caller.max_role,
                     "created_at": moment.isoformat(),
@@ -369,15 +377,17 @@ class Access:
                 "sessions", {"hash": found["hash"]}, {"last_used_at": now().isoformat()}
             )
         # Whoever just followed a one-time link has no token at hand, and proved who they are
-        fresh = not found["token_id"] and not _is_past(_after(found["created_at"], LINK_LASTS))
+        by_link = found.get("by_link", not found["token_id"])  # not there: an earlier version's
+        fresh = by_link and not _is_past(_after(found["created_at"], LINK_LASTS))
         return replace(person, token_id=found["token_id"], confirmed=fresh)
 
     def end_session(self, session_id: str) -> None:
         if store := self.store():
             store.delete("sessions", {"hash": digest(session_id)})
 
-    def add_link(self, user_id: str) -> Tuple[str, str]:
-        """A code that logs the user in once, and until when it works."""
+    def add_link(self, user_id: str, made_with: Optional[str] = None) -> Tuple[str, str]:
+        """A code that logs the user in once, and until when it works. ``made_with``: the ID of
+        their token that made it, with which the login ends."""
         code, store = secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         until = (now() + LINK_LASTS).isoformat()
@@ -385,7 +395,8 @@ class Access:
             for old in store.find("links"):
                 if _is_past(old["expires_at"]):
                     store.delete("links", {"hash": old["hash"]})
-            store.insert("links", {"hash": digest(code), "user_id": user_id, "expires_at": until})
+            link = {"hash": digest(code), "user_id": user_id, "expires_at": until}
+            store.insert("links", {**link, "made_with": made_with})
         return code, until
 
     def use_link(self, code: str) -> Caller:
@@ -401,7 +412,7 @@ class Access:
                 "This link was used already or has expired. For another one, start the Studio "
                 "again, or run: tyrocraft users link NAME"
             )
-        return self.person(found["user_id"])
+        return replace(self.person(found["user_id"]), token_id=found.get("made_with"))
 
     # ------------------------------------------------------------------ writing
 
@@ -422,9 +433,10 @@ class Access:
         only_group: Optional[str] = None,
         max_role: Optional[str] = None,
         local: bool = False,
+        made_with: Optional[str] = None,
     ) -> models.NewToken:
         """Store a new token; the only time that it is known. ``local``: for the commands on the
-        server (:func:`renew_local_token`)."""
+        server (:func:`renew_local_token`). ``made_with``: the ID of the token it ends with."""
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         document = {
             "token_id": uuid.uuid4().hex[:12],
@@ -438,6 +450,7 @@ class Access:
             "only_group": only_group,
             "max_role": max_role,
             "local": local,
+            "made_with": made_with,
         }
         store.insert("tokens", document)
         return models.NewToken(token=token, **_token(document, {}).model_dump())
@@ -539,13 +552,16 @@ def add_user(
     ctx: "AppContext",
     name: Any,
     role: Optional[str] = None,
-    expires: Union[str, int, None] = TOKEN_DAYS,
+    expires: Union[str, int, None] = None,
 ) -> models.NewUser:
-    """Add a user, with ``role`` in the group, and a first token.
+    """Add a user, with ``role`` in the group, and a first token (``expires`` as in
+    :func:`create_token`).
 
     Raises:
         BadRequest: The name, role or expiry isn't valid
         Conflict: The name is taken
+        Forbidden: The caller isn't super admin, or has to confirm it: who gets the token could
+            be whoever got hold of their session
     """
     _unlimited()
     name = name.strip().lower() if isinstance(name, str) else ""
@@ -554,8 +570,8 @@ def add_user(
             "A user's name has up to 100 letters, digits and . _ @ + - and starts with a letter "
             "or digit"
         )
-    role, expires_at = role if role is None else _role(role), _expiry(expires)
-    _confirm_for(role == SUPER_ADMIN)
+    role, expires_at = role if role is None else _role(role), _expiry(expires, _max_days(ctx))
+    confirm()
     if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
         raise Conflict(
             "A project with files is for one person. For several, move it to a served one: see "
@@ -712,15 +728,23 @@ def revoke_local_tokens(ctx: "AppContext", tokens: Iterable[str]) -> None:
 
 
 def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
-    """A link that logs the user in once, e.g. for somebody new. Raises ``NotFound``."""
-    _unlimited()
+    """A link that logs the user in once, e.g. for somebody new. The login by a link that somebody
+    makes for themselves ends with the token they made it with.
+
+    Raises:
+        NotFound: No such user
+        Forbidden: The caller isn't super admin, or has to confirm it: whoever follows the link can
+            create tokens
+    """
+    person = _unlimited()
     ctx.access.user(name)
+    confirm()
     store = ctx.access.store(create=True)
     assert store is not None
     with store.transaction():  # or they become super admin in between
         user = ctx.access.user(name)
-        _confirm_for(user["super_admin"])
-        code, until = ctx.access.add_link(user["user_id"])
+        made_with = person.token_id if person.user_id == user["user_id"] else None
+        code, until = ctx.access.add_link(user["user_id"], made_with)
         ctx.access.note(store, f"made a login link for {user['name']}")
     return models.LoginLink(user=user["name"], path=f"#/login/{code}", expires_at=until)
 
@@ -771,7 +795,7 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
         if store is None:
             raise Unauthorized("This link isn't valid")
         with store.transaction():  # or its user becomes super admin in between
-            return access.start_session(access.use_link(asked.code.strip()), replaces)
+            return access.start_session(access.use_link(asked.code.strip()), replaces, None, True)
     else:
         person = access.authenticate((asked.token or "").strip())
         store = access.store()
@@ -840,20 +864,66 @@ def whoami(ctx: "AppContext") -> models.Session:
 # ---------------------------------------------------------------------- use cases: tokens
 
 
-def _expiry(expires: Union[str, int, None]) -> Optional[datetime]:
-    """When a token of ``expires`` days ends; None for ``never``. Raises ``BadRequest``."""
-    if expires == NEVER:
-        return None
+def _max_days(ctx: "AppContext") -> Optional[int]:
+    """The setting ``max_token_days``: that of the server's own project counts, for every group."""
+    project = ctx.groups.default
+    project.refresh_settings(at_once=True)
+    return project.settings.max_token_days
+
+
+def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:
+    """When a token of ``expires`` days ends (None: the default); None for ``never``.
+
+    Raises:
+        BadRequest: That is no number of days, or more than ``most``
+    """
+    if expires is None:
+        expires = min(TOKEN_DAYS, most or TOKEN_DAYS)
     try:
-        if isinstance(expires, bool) or (days := int(str(expires))) < 1:
+        if isinstance(expires, bool) or expires != NEVER and int(str(expires)) < 1:
             raise ValueError(expires)
-        return now() + timedelta(days=days)
+        days = None if expires == NEVER else int(str(expires))
+        ends = None if days is None else now() + timedelta(days=days)
     except (ValueError, OverflowError):
         raise BadRequest(f"expires: a number of days from 1, or {NEVER}, not {expires!r}") from None
+    if most is not None and (days is None or days > most):
+        raise BadRequest(
+            f"expires: at most {most} days on this server (its setting max_token_days), not {expires}"
+        )
+    return ends
+
+
+def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The token that ``owner`` is logged in with, if they are the caller: what they make for
+    themselves ends with it, so that whoever got hold of it can't stay for longer. None for a login
+    without one (a link, a proxy).
+
+    Raises:
+        Unauthorized: It was revoked, or has expired, since the request came in
+    """
+    person = caller()
+    if store is None or person.token_id is None or person.user_id != owner["user_id"]:
+        return None
+    found = store.find_one("tokens", {"token_id": person.token_id})
+    if found is None or _is_past(found["expires_at"]):
+        raise Unauthorized("The token you are logged in with has ended: log in again")
+    return found
+
+
+def _end_token(store: NoSQLEngine, token_id: str) -> int:
+    """End a token and what was made with it, step by step; how many tokens that were."""
+    ended, ending = 0, [token_id]
+    while ending:
+        one = ending.pop()
+        ending += [t["token_id"] for t in store.find("tokens", {"made_with": one})]
+        ended += store.delete("tokens", {"token_id": one})
+        store.delete("links", {"made_with": one})
+    return ended
 
 
 def _token(document: Dict[str, Any], names: Dict[str, str]) -> models.Token:
-    fields = {name: document[name] for name in models.Token.model_fields}
+    # get: tokens of an earlier version lack what was added since
+    fields: Dict[str, Any] = {name: document.get(name) for name in models.Token.model_fields}
     group_id = document["only_group"]
     return models.Token(**{**fields, "only_group": group_id and names.get(group_id, group_id)})
 
@@ -873,27 +943,39 @@ def _own_or_any(ctx: "AppContext", user: Optional[str]) -> Dict[str, Any]:
 def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenList:
     """The tokens of ``user`` (default: one's own; on the server: everyone's), without the secrets."""
     query: Dict[str, Any] = {}
+    login, store = None, ctx.access.store()
     if user is not None or caller().user_id is not None:
-        query = {"user_id": _own_or_any(ctx, user)["user_id"]}
-    store = ctx.access.store()
+        owner = _own_or_any(ctx, user)
+        query, login = {"user_id": owner["user_id"]}, _own_login(store, owner)
     found = store.find("tokens", query) if store else []
-    return models.TokenList(tokens=[_token(t, ctx.groups.names()) for t in found])
+    return models.TokenList(
+        tokens=[_token(t, ctx.groups.names()) for t in found],
+        max_days=_max_days(ctx),
+        login_ends_at=login["expires_at"] if login else None,
+    )
 
 
 def create_token(
     ctx: "AppContext",
     name: Any,
     user: Optional[str] = None,
-    expires: Union[str, int, None] = TOKEN_DAYS,
+    expires: Union[str, int, None] = None,
     only_group: Optional[str] = None,
     max_role: Optional[str] = None,
 ) -> models.NewToken:
     """Create a personal token, limited to a group, to a highest role, or both, if given.
 
+    ``expires``: in how many days, or ``never``; by default in :data:`TOKEN_DAYS`, or earlier if
+    ``max_token_days`` says so. One that somebody makes for themselves ends with the token they are
+    logged in with, at the latest (``made_with``).
+
     Raises:
-        BadRequest: No name; unknown role or group; a limit above what the user may do
-        Forbidden: It is for somebody else, and the caller isn't super admin
+        BadRequest: No name; unknown role or group; a limit above what the user may do; it would be
+            valid for longer than the server allows
+        Forbidden: It is for somebody else, and the caller isn't super admin; or they are logged in
+            by a session alone and have to confirm it
         NotFound: No such user
+        Unauthorized: The token they are logged in with has ended meanwhile
     """
     owner = _own_or_any(ctx, user)
     own_only = not caller().super_admin
@@ -901,7 +983,7 @@ def create_token(
         name.strip() and len(name) <= 100 and name.strip().isprintable()
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
-    expires_at = _expiry(expires)
+    expires_at = _expiry(expires, _max_days(ctx))
     group_id = None
     if only_group is not None:
         try:
@@ -922,14 +1004,25 @@ def create_token(
             raise BadRequest(f"Unknown role {max_role!r}: choose {', '.join(GROUP_ROLES)}")
         if max_role is not None and not any(at_least(role, max_role) for role in roles):
             raise BadRequest(f"{owner['name']} isn't {max_role}: choose a lower role")
-        _confirm_for(owner["super_admin"] and group_id is None and max_role is None)
-        token = ctx.access.add_token(store, owner, name.strip(), expires_at, group_id, max_role)
+        # A proxy's users may have no token to confirm it with. Super admins make one on the server
+        if not caller().by_proxy or caller().super_admin:
+            confirm_login()
+        made_with = None
+        if login := _own_login(store, owner):
+            made_with = login["token_id"]
+            if ends := login["expires_at"]:
+                latest = datetime.fromisoformat(ends)
+                expires_at = min(expires_at or latest, latest)
+        token = ctx.access.add_token(
+            store, owner, name.strip(), expires_at, group_id, max_role, made_with=made_with
+        )
         ctx.access.note(store, f"created the token {token.token_id} of {owner['name']}")
     return token.model_copy(update={"only_group": only_group})
 
 
 def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:
-    """Make a token invalid at once. Raises ``NotFound``, also for one of somebody else."""
+    """Make a token invalid at once, with those that were made with it. Raises ``NotFound``, also
+    for one of somebody else."""
     person = _unlimited()
     store = ctx.access.store()
     found = store.find_one("tokens", {"token_id": token_id}) if store else None
@@ -938,6 +1031,7 @@ def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:
     if not person.super_admin and found["user_id"] != person.user_id:
         raise NotFound(f"There is no token {token_id!r}")
     with store.transaction():
-        store.delete("tokens", {"token_id": token_id})
-        ctx.access.note(store, f"revoked the token {token_id} of {found['user']}")
+        more = _end_token(store, token_id) - 1
+        also = f", and {more} made with it" if more > 0 else ""
+        ctx.access.note(store, f"revoked the token {token_id} of {found['user']}{also}")
     return models.Deleted(deleted=True)

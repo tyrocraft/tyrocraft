@@ -555,7 +555,15 @@ def _render_new_user(result: Dict[str, Any]) -> str:
 
 def _render_new_token(token: Dict[str, Any]) -> str:
     until = token["expires_at"] or "never"
-    return f"token: {token['token']}\nIt is only shown now. It expires: {until}"
+    shown = f"token: {token['token']}\nIt is only shown now. It expires: {until}"
+    if made_with := token.get("made_with"):
+        shown += f"\nIt ends with the token it was made with ({made_with}), at the latest"
+    return shown
+
+
+def _render_tokens(result: Dict[str, Any]) -> str:
+    limits = {k: v for k, v in result.items() if k != "tokens" and v is not None}
+    return render({"tokens": result["tokens"], **limits})
 
 
 def _render_link(link: Dict[str, Any]) -> str:
@@ -574,6 +582,7 @@ RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "list_users": _render_users,
     "add_user": _render_new_user,
     "create_token": _render_new_token,
+    "list_tokens": _render_tokens,
     "login_link": _render_link,
     "export_settings": _render_export,  # to redirect into a file
     **dict.fromkeys((*STARTS, "get_run"), _render_run),

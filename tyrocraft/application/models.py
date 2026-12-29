@@ -1573,6 +1573,9 @@ class Token(Model):
     expires_at: Optional[str] = Field(description="UTC; null: never")
     only_group: Optional[str] = Field(description="The one group it works in; null: all")
     max_role: Optional[str] = Field(description="The most it may do; null: what the user may")
+    made_with: Optional[str] = Field(
+        None, description="The ID of the token it was made with: it ends with that one"
+    )
 
 
 class NewToken(Token):
@@ -1585,6 +1588,14 @@ class TokenList(Model):
     """``GET /api/tokens``."""
 
     tokens: List[Token]
+    max_days: Optional[int] = Field(
+        None, description="For how long a new one can be valid (max_token_days); null: no limit"
+    )
+    login_ends_at: Optional[str] = Field(
+        None,
+        description="When the token ends that the caller is logged in with, and new ones of their "
+        "own at the latest; null: that doesn't limit them",
+    )
 
 
 class NewUser(Model):
@@ -1621,7 +1632,9 @@ class AddUserRequest(_Strict):
     name: Any
     role: Optional[str] = None
     expires: Union[int, str, None] = Field(
-        default=90, description="Days until the first token expires, or never"
+        default=None,
+        description="Days until the first token expires, or never; null: 90, or max_token_days if "
+        "that is less",
     )
 
 
@@ -1642,7 +1655,9 @@ class CreateTokenRequest(_Strict):
 
     name: Any
     user: Optional[str] = None
-    expires: Union[int, str, None] = Field(default=90, description="Days, or never")
+    expires: Union[int, str, None] = Field(
+        default=None, description="Days, or never; null: 90, or max_token_days if that is less"
+    )
     only_group: Optional[str] = None
     max_role: Optional[str] = None
 

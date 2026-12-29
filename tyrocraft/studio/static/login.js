@@ -27,6 +27,7 @@ async function loadSession() {
 // Somebody else logged in, in another tab: nothing of the person before stays on screen
 function personChanged() {
   ownTokens = [];
+  tokenLimits = {};
   shownToken = null;
   fill(document.getElementById("notice"));
   loadTokens().then(showSession);
@@ -154,7 +155,7 @@ function askForLogin() {
   return asking;
 }
 
-// A change that starts programs, writes files or sends secrets needs the token again: asks for it
+// A change that lets somebody in, starts programs, writes files or sends secrets needs the token again: asks for it
 // and sends the request once more, with the token
 async function confirmed(response, url, options = {}) {
   let answer = await response.clone().json().catch(() => ({}));
@@ -176,8 +177,8 @@ function askForToken(reason) {
       el("p", { role: "alert" }, reason),
       el("form", { class: "login-form", onsubmit: (event) => { event.preventDefault(); close(input.value); } },
         el("label", {}, "Personal token", input),
-        el("p", { class: "muted", id: "confirm-hint" }, "This change can give away every right, start programs, write files or send secrets. On the Studio's computer, ",
-          el("code", {}, `tyrocraft tokens create NAME --user ${session.name}`), " makes a token."),
+        el("p", { class: "muted", id: "confirm-hint" }, "An open browser isn't enough for this: it can let somebody in for longer, start programs, write files or send secrets. Without a token, log in with a new login link: for 15 minutes, nothing asks for one. On the Studio's computer, ",
+          el("code", {}, `tyrocraft users link ${session.name}`), " makes a link."),
         el("div", { class: "create-actions" }, el("button", { type: "submit", class: "primary" }, "Confirm"),
           el("button", { type: "button", onclick: () => close(null) }, "Cancel"))));
     dialog.addEventListener("cancel", () => close(null));

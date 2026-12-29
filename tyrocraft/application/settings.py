@@ -38,12 +38,13 @@ from .models import (
 from .project_settings import (
     ADMIN_SETTINGS,
     SERVER_SETTINGS,
+    SERVER_WIDE_SETTINGS,
     SettingsError,
     StudioSettings,
     leave_store,
     store_settings,
 )
-from .roles import ADMIN, at_least, caller, confirm
+from .roles import ADMIN, DEFAULT_GROUP, at_least, caller, confirm
 from .visibility import mark_scheduled
 
 if TYPE_CHECKING:
@@ -90,7 +91,7 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
         api_key_withheld=ctx.key_withheld(),
-        locked=[],
+        locked=[] if ctx.group == DEFAULT_GROUP else list(SERVER_WIDE_SETTINGS),
         warnings=settings.warnings(),
         version=settings.version(),
     )
@@ -284,6 +285,15 @@ def _save_settings(
         if before.assets == "store" and settings.assets != "store":
             # Switching to files: default to the folders ``assets export`` writes
             settings = settings.with_asset_folders(ctx.root)
+        if ctx.group != DEFAULT_GROUP and (
+            misplaced := [
+                name
+                for name in SERVER_WIDE_SETTINGS
+                if getattr(settings, name) not in (None, getattr(before, name))
+            ]
+        ):
+            where = f"set it in the group {DEFAULT_GROUP}: it counts for the whole server"
+            raise SettingsError(dict.fromkeys(misplaced, where))
         if settings.assets == "store" and settings.mcp != before.mcp:
             settings = settings.with_mcp_document(ctx.root)
         if any(
@@ -358,10 +368,11 @@ def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str
 
 
 def export_settings(ctx: "AppContext") -> SettingsExport:
-    """The settings to take to another project: without those of the server (paths, the store),
-    and with the content of the MCP configuration."""
+    """The settings to take to another project: without those of the server (paths, the store,
+    what counts for all of it), and with the content of the MCP configuration."""
     settings = ctx.settings.with_mcp_document(ctx.root)
-    kept = {k: v for k, v in settings.to_dict().items() if k not in SERVER_SETTINGS}
+    left = (*SERVER_SETTINGS, *SERVER_WIDE_SETTINGS)
+    kept = {k: v for k, v in settings.to_dict().items() if k not in left}
     return SettingsExport(settings=kept)
 
 

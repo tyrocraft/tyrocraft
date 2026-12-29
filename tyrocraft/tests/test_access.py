@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, List
@@ -23,7 +24,7 @@ from tyrocraft.application.errors import (
     NotFound,
     Unauthorized,
 )
-from tyrocraft.application.roles import Caller, acting_as
+from tyrocraft.application.roles import Caller, ConfirmationNeeded, acting_as
 from tyrocraft.interfaces.client.protocol import Operation, Operations
 
 
@@ -164,6 +165,8 @@ def test_a_group_admin_manages_the_members_of_the_group_only(ctx: AppContext) ->
         ctx.group = "sales"  # where Ann is nobody
         _refused(Forbidden, uc.set_role, ctx, "alex", "viewer")
         ctx.group = "default"
+        _refused(ConfirmationNeeded, uc.create_token, ctx, "mine")
+    with acting_as(replace(ctx.access.person(ctx.access.user("ann")["user_id"]), confirmed=True)):
         token = uc.create_token(ctx, "mine")
         assert [t.name for t in uc.list_tokens(ctx).tokens] == ["first token", "mine"]
     with _as(ctx, "alex"):

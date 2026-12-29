@@ -37,12 +37,15 @@ Commands, programs and AI assistants log in with a **token** instead of you. Who
 1. Open the menu behind the person icon and choose **Your roles and tokens**.
 2. Say what the token is for, such as the name of the computer.
 3. Limit it if you can: to one group, or to a lower role than yours.
-4. Click **Create token**, then **Copy**. The Studio shows it only this once.
+4. Click **Create token**. The Studio may ask for a token that you have, to be sure that it is you.
+5. Click **Copy**. The Studio shows the new token only this once.
+
+If you logged in with a token, the new one ends with that one, at the latest. For one that lasts longer, ask a super admin for a login link, and make the token after you logged in with the link.
 
 <!-- screenshot: tokens | The form for a new token, and the list of tokens -->
 ![The form for a new token, and the list of tokens](images/tokens.webp)
 
-The list shows when each token was last used. **Revoke** ends one at once, for example if you lost the computer. Two weeks before one expires, the person icon gets a red dot.
+The list shows when each token was last used. **Revoke** ends one at once, with those that were made with it, for example if you lost the computer. Two weeks before one expires, the person icon gets a red dot.
 
 **Log out everywhere**, on the same page, ends your login in all browsers. Tokens go on working.
 

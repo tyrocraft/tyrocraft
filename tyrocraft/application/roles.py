@@ -149,7 +149,12 @@ def confirm() -> None:
     if not person.super_admin or person.limited:
         refused = TokenLimited if person.limited else Forbidden
         raise refused("Only a super admin can do this, with a token that isn't limited")
-    if not person.confirmed:
+    confirm_login()
+
+
+def confirm_login() -> None:
+    """Raise ``ConfirmationNeeded`` if a session alone says who calls."""
+    if not caller().confirmed:
         raise ConfirmationNeeded("Enter your personal token again to do this")
 
 
