@@ -21,7 +21,9 @@ A new Studio lists the **First steps** on its Runs page: your name, a model, and
 
 ## Set your name
 
-Do this first: without a name you can't answer requests or cancel runs.
+If you log in, the Studio knows your name: skip this. Your name and **Log out** are behind the icon at the top right.
+
+Without a login, do this first: without a name you can't answer requests or cancel runs.
 
 1. Open **Settings** (the gear at the top right).
 2. Type it under **Your name**. It is saved as soon as you leave the field.

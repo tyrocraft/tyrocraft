@@ -2,7 +2,7 @@
 
 Who may use a Studio and what they may do there: users have a role, and log in with personal tokens.
 
-> **Not enforced yet.** The Studio doesn't ask for a login so far. Whoever logs in, is recorded with what they do; their role isn't checked yet.
+The Studio, its API and its MCP server ask everybody for a login and check their role. Commands that open the project's files themselves (without `--server`), workers, `tyrocraft mcp` over stdio and Python code don't: whoever can read the files has full access.
 
 ## Users and roles
 
@@ -21,7 +21,7 @@ tyrocraft users disable alex                # their tokens stop working at once
 | `admin` | also change settings and the roles of members |
 | `super_admin` | everything, on the whole server: also users and the server's files |
 
-The first four are roles in a group; so far there is one group, `default`. Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. The last super admin can't be removed, disabled or demoted.
+The first four are roles in a group; so far there is one group, `default`. Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. What people do is recorded under the name they log in with; a request that names somebody else is refused. The last super admin can't be removed, disabled or demoted.
 
 ## Logging in with the browser
 
@@ -31,6 +31,26 @@ The first four are roles in a group; so far there is one group, `default`. Which
 - If it ends while you fill in a form, the page asks for the login and keeps what you typed.
 - Other websites can't change anything with your session, nor show the Studio in a frame.
 - Over plain HTTP, everyone on the way can read the cookie: put HTTPS before a Studio that other machines reach.
+
+## Commands, programs and MCP clients
+
+They send a token as `Authorization: Bearer TOKEN`, to `/api` and `/mcp` alike.
+
+```bash
+export TYROCRAFT_TOKEN=tyro_...
+tyrocraft runs list --server https://studio.example.com
+claude mcp add --transport http tyrocraft https://studio.example.com/mcp --header "Authorization: Bearer $TYROCRAFT_TOKEN"
+```
+
+On the computer that runs the Studio you need none: `tyrocraft studio` keeps a token for the super admin who started it in `~/.config/tyrocraft/tokens.json` (`$XDG_CONFIG_HOME`), readable by your account only, and renews it daily. `--server` sends it to that Studio only. For an MCP client, better make a limited token (`--max-role viewer`).
+
+Without a login, requests get 401, or 403 if the role is too low.
+
+## Without a login
+
+`tyrocraft studio --no-login` asks nobody: whoever uses the machine is super admin. It starts only on an address of this machine and without `--allowed-host`, and refuses requests that came through a proxy. A proxy on the same machine that hides this completely (HTTP/1.1, the Studio's own address as `Host`, no `X-Forwarded-*` or `Via`) can't be noticed: never put one before a Studio without a login.
+
+In Python, `create_app(...)` asks for a login too; `login=False` is the same as `--no-login`.
 
 ## Tokens
 
@@ -56,5 +76,3 @@ A run shows who started it, and may do no more than they may. When it calls the 
 ## Where it is kept
 
 In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.
-
-Commands that work on the files themselves, without `--server`, don't ask for a login: whoever can read the files has full access.

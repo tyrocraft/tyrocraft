@@ -110,7 +110,7 @@ The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as 
 claude mcp add --transport http tyrocraft http://127.0.0.1:8765/mcp
 ```
 
-- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Clients need a [token](access.md#commands-programs-and-mcp-clients), and may do what its user may; workflows get one by themselves. Requests from web pages of other hosts are refused.
 - **For workflows too.** Every project has the bundled [`mcp.json`](../../tyrocraft/mcp.json), which names this server `tyrocraft`, so a workflow's nodes can list its tools (`{"server": "tyrocraft", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
 - **Its address** in runs is `TYROCRAFT_MCP_URL`. `tyrocraft studio` sets it from `--host` and `--port` for its own runs; set it for an `tyrocraft worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 
@@ -123,7 +123,7 @@ claude mcp add tyrocraft -- tyrocraft mcp --settings /path/to/studio.json
 tyrocraft mcp --server http://127.0.0.1:8765              # call a running Studio instead
 ```
 
-With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. On an address that other machines can reach (`--host 0.0.0.0`), the server starts only with a token: set `TYROCRAFT_MCP_TOKEN`, and clients send it as `Authorization: Bearer <token>`. `--no-token` serves without one, for networks you trust.
+With `--http`, requests from web pages of other hosts are refused, as are host names other than `localhost`, IP addresses and those given with `--allowed-host`. Clients send a [personal token](access.md#tokens) as `Authorization: Bearer <token>`, or the server's own from `TYROCRAFT_MCP_TOKEN`, which may do everything. With `--server` only the latter works. `--no-token` serves everybody who reaches the address, for networks you trust.
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Kind | Does |

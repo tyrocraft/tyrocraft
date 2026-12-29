@@ -16,7 +16,7 @@ Before 1.0, only the latest release gets fixes.
 
 These are known, and documented with how to deal with them:
 
-- **The Studio and its API have no login.** Whoever reaches them can use them: see [running it as a service](docs/guide/deployment.md). A way around the [limits they do have](docs/guide/studio.md), for example for requests from other machines or websites, is a vulnerability.
+- **Whoever can read a project's files has full access.** Commands, workers and Python code don't [log in](docs/guide/access.md); nor does anybody with `--no-login`. A way around the login, a role or a token's limit is a vulnerability.
 - **Workflows, tools and MCP servers do what their author wrote.** Only use those you trust. A tool call that gets around a required [approval](docs/guide/mcp.md) is a vulnerability.
 - **Models can be wrong or be misled by their input.** Let a [person decide](docs/guide/human-in-the-loop.md) where that would do harm.
 

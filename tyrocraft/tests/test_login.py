@@ -304,3 +304,31 @@ def test_the_studio_needs_a_place_for_users(tmp_path: Path, monkeypatch: Any, ca
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
     assert not served.called and "users can't be kept" in capsys.readouterr().err
+
+
+@needs_browser
+def test_every_page_asks_for_the_login_first(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "s.sqlite", login=True)
+    token = uc.add_user(app.state.ctx, "vera", "viewer").token.token
+    with _serving(app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open("#/workflows");
+            await page.getByRole("heading", {{ name: "Log in" }}).waitFor();
+            const field = page.getByLabel("Personal token");
+            await field.fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            await page.getByRole("heading", {{ name: "Workflows" }}).waitFor(); // the page asked for
+            const pages = {{}};
+            for (const hash of ["/", "/workflows", "/schedules", "/analytics", "/inbox", "/schemas", "/settings", "/settings/project", "/logs"]) {{
+                await open(`#${{hash}}`);
+                await page.reload();
+                await page.locator("main h1").first().waitFor();
+                pages[hash] = await page.locator("main").innerText();
+            }}
+            return pages;
+            """,
+        )
+    broken = [hash for hash, text in found.items() if "needs the role" in text]
+    assert broken == ["/logs"] and "needs the role creator" in found["/logs"]

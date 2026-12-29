@@ -4,6 +4,9 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+- **Changed: the Studio asks for a login**, for its pages, its API and `/mcp`, and [checks what each role may do](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md). `tyrocraft studio` logs you in by itself, and commands with `--server` on the same machine find their token. **Everything else that calls the Studio now needs a personal token**: `tyrocraft tokens create NAME --user YOU`, sent as `Authorization: Bearer TOKEN`, or in `TYROCRAFT_TOKEN` for commands. [How to add it to an MCP client](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#commands-programs-and-mcp-clients). `--no-login` switches the login off, only for the machine itself; in Python `create_app(..., login=False)`.
+- **Changed: `tyrocraft mcp --http` asks for a token on every address**, also on `127.0.0.1`: a personal one or `TYROCRAFT_MCP_TOKEN`. `--no-token` serves without.
+- **Changed:** `responder`, `author` and `proposed_by` in requests can only be the name of who is logged in, and may be left out.
 - **Users, roles and tokens** (experimental): `tyrocraft users` and `tyrocraft tokens` [manage who may do what](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md).
 - **Logging in with the browser** (experimental): `tyrocraft studio` creates a super admin for you and opens the browser with a one-time link (`--no-browser`: prints it only). [How it works](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#logging-in-with-the-browser).
 - **Runs have the rights of whoever starts them**, once they log in with a token: their calls to the Studio's own MCP server [are limited by that person's role](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#runs).

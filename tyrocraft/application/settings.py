@@ -196,7 +196,7 @@ def check_editable(ctx: "AppContext") -> None:
 
 
 #: Who saves settings: code or a command on the project itself ("process"), or a request to
-#: the Studio's API, from this machine or over the network. The API has no logins, so what
+#: the Studio's API, from this machine or over the network. What
 #: gives away secrets or switches off approvals depends on it
 Origin = Literal["process", "local", "network"]
 
