@@ -10,6 +10,7 @@ stream once the run and its chained build (if any) have finished.
 import asyncio
 import json
 import time
+from contextlib import nullcontext
 from typing import Any, AsyncIterator, Dict, Optional, Union
 
 from fastapi import APIRouter, Request
@@ -17,9 +18,12 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...application import events as events_uc
+from ...application.errors import ApplicationError
 from ...application.models import EventPage, RunEventPage
+from ...application.roles import Caller, acting_as
 from ...core.records import Event, dump
-from .base import Ctx, returns, still_allowed
+from ..guard import CALLER
+from .base import Ctx, returns, sender
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -58,17 +62,22 @@ async def _stream(
     included), after its last events. ``finished`` was read before any event."""
     yield f"retry: {RETRY_MS}\n\n"
     deadline = time.monotonic() + STREAM_SECONDS
+    person: Optional[Caller] = request.scope.get(CALLER)
     allowed_until = time.monotonic() + RECHECK_SECONDS
     check = False  # the run may have finished: ask before the next read
     while True:
         if time.monotonic() >= allowed_until:
-            if not await run_in_threadpool(still_allowed, request):
+            try:
+                person = await run_in_threadpool(sender, request)
+            except ApplicationError:
                 return  # the client asks again, and learns why
             allowed_until = time.monotonic() + RECHECK_SECONDS
         if check and run_id:
             finished = await run_in_threadpool(events_uc.run_finished, ctx, run_id)
             check = False
-        for event in await run_in_threadpool(events_uc.list_events, ctx, after, run_id):
+        with acting_as(person) if person else nullcontext():  # with the role they have now
+            found = await run_in_threadpool(events_uc.list_events, ctx, after, run_id)
+        for event in found:
             yield _sse(event)
             after = event.seq
             kind, status = event.kind, event.status

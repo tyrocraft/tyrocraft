@@ -34,8 +34,10 @@ SEQ_COLLECTION = "events_seq"
 
 
 #: Internal field of runs, escalations and events: the ID of the user who started the run at the
-#: top. Runs also have the name, ``started_by``. Neither for schedules, or without a login
+#: top. Runs also have the name, ``started_by``. None without a login
 STARTER = "_starter"
+#: Its value for the runs of schedules, which are nobody's
+SCHEDULE = "schedule"
 #: Internal field of runs: for whom their requests are claimed, with the limits of their login
 CLAIM = "_claim"
 _starters: "OrderedDict[str, Optional[str]]" = OrderedDict()  # of the runs last seen

@@ -41,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import CLAIM, record_event
+from ..core.events import CLAIM, SCHEDULE, record_event
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -96,6 +96,7 @@ from .models import (
     dump,
 )
 from .roles import caller, signed
+from .visibility import check_may_act, for_caller, may_act
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -238,7 +239,11 @@ def launch(
             run_id,
             definition,
             resumes[0] if resumes else None,
-            (started_by["user_id"], started_by["name"]) if started_by else None,
+            (started_by["user_id"], started_by["name"])
+            if started_by
+            else (SCHEDULE, None)
+            if SCHEDULED_TAG in definition.get("tags", [])
+            else None,
             started_by if _claims.get() else None,
         )
         if resumes is not None:
@@ -620,7 +625,9 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             plan = resumption.plan(run_id, start["definition"])
             warnings = _resume_warnings(ctx, status_logger, record, plan)
         build = _build(status_logger, record, descendants)
-        analytics = analytics_uc.kpis(ctx, status_logger, record.workflow_id, run_id)
+        stored = status_logger.store.find_one(status_logger.runs_collection, {"run_id": run_id})
+    with ctx.status(everything=True) as totals:
+        analytics = analytics_uc.kpis(ctx, totals, record.workflow_id, run_id)
     definitions = by_id_and_version(ctx.workflow_files())
     entry = definitions.get((record.workflow_id, str(record.version)))
     statuses, rejected = node_status([*nodes, *restored]), input_rejected(nodes)
@@ -650,6 +657,7 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "resume_warnings": warnings,
             "build": build,
             "analytics": analytics,
+            "may_act": may_act(ctx, stored or {}),
             "workflow_file": entry["file"] if entry else None,
             "diagram": diagram(entry["definition"], statuses, rejected) if entry else None,
             "graph": graph(entry["definition"], statuses, rejected) if entry else None,
@@ -942,6 +950,8 @@ def _dry_run_tagged(definition: Record) -> Record:
 
 #: The collection of idempotency keys, each with the run it started
 KEYS_COLLECTION = "idempotency_keys"
+#: The tag of the runs of schedules
+SCHEDULED_TAG = "scheduled"
 #: The tag of runs that an MCP client started
 MCP_TAG = "mcp"
 
@@ -958,6 +968,8 @@ def once(
     if key is None:
         return start(uuid.uuid4().hex)
     store = ctx.run_store()
+    if (user_id := caller().user_id) is not None:
+        key = f"{user_id}:{key}"  # nobody learns of others' runs by a key they used
     asked = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
     with store.transaction():
         store.refresh()
@@ -967,7 +979,7 @@ def once(
             record = {"key": key, "request": asked, "run_id": uuid.uuid4().hex}
             store.insert(KEYS_COLLECTION, record)
     if known is not None and known["request"] != asked:
-        raise Conflict(f"The idempotency key '{key}' was used for another request")
+        raise Conflict("This idempotency key was used for another request")
     run_id = (known or record)["run_id"]
     if known is not None and (running := _appears(ctx, key)):
         return RunAccepted(run_id=running, repeated=True)
@@ -1103,7 +1115,7 @@ def _resume(
     what that reuses and its warnings; ``dry_run`` False: with the engine of the run."""
     store = ctx.run_store()
     store.refresh()
-    status = WorkflowStatusLogger(store=store)
+    status = WorkflowStatusLogger(store=for_caller(ctx, store))
     run = status.get_run(run_id, include_nodes=False)
     if run is None:
         raise NotFound(f"No run '{run_id}'")
@@ -1251,7 +1263,10 @@ def resume_run(
         Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
-    if file is None and from_node is None and _continue(ctx, run_id, claim):
+    stored = for_caller(ctx, ctx.run_store()).find_one("workflow_runs", {"run_id": run_id})
+    if stored is not None:
+        check_may_act(ctx, stored)
+    if stored and file is None and from_node is None and _continue(ctx, run_id, claim):
         return RunResumed(run_id=run_id, resumed_from=run_id, warnings=[])
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = new_run_id or uuid.uuid4().hex
@@ -1387,9 +1402,10 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
     if not isinstance(responder, str) or not responder.strip():
         raise Invalid("A responder name is required")
     with ctx.escalations() as store:
-        run = store.store.find_one(store.runs_collection, {"run_id": run_id})
+        run = for_caller(ctx, store.store).find_one(store.runs_collection, {"run_id": run_id})
         if run is None:
             raise NotFound(f"No run '{run_id}'")
+        check_may_act(ctx, run)
         if run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
             raise Conflict(f"Run '{run_id}' is {run.get('status')}: nothing to cancel")
         cancelled = store.cancel_run(run_id, responder)

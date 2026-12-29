@@ -80,6 +80,7 @@ async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
     )
     return Session(
         login=ctx.login,
+        runs_of_others="act",
         name=None,
         role=None,
         super_admin=False,

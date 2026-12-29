@@ -1056,6 +1056,9 @@ class Run(RunSummary):
         None, description="Of its workflow, to show the captured payloads as a form"
     )
     output_schema: Optional[Object] = None
+    may_act: Optional[bool] = Field(
+        None, description="False: the group's setting runs_of_others keeps the caller from acting"
+    )
 
 
 class NodeRun(RunNode):
@@ -1086,8 +1089,10 @@ class EscalationDetail(Escalation):
     graph: Optional[Graph]
     diagram: Optional[str]
 
-
-# Workflows, schemas and assets
+    # Workflows, schemas and assets
+    may_act: Optional[bool] = Field(
+        None, description="False: the group's setting runs_of_others keeps the caller from acting"
+    )
 
 
 class WorkflowSummary(Record):
@@ -1666,6 +1671,9 @@ class Session(Model):
     groups: Dict[str, str] = Field(description="The role by group")
     limited: bool = Field(description="Logged in with a limited token")
     by_proxy: bool = Field(False, description="Logged in by the proxy in front of the Studio")
+    runs_of_others: str = Field(
+        "act", description="What they may do with runs that others started: act, view or hidden"
+    )
     claim_requests: bool = Field(
         False, description="Claim the requests of runs they start, unless they say otherwise"
     )

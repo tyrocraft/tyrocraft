@@ -31,7 +31,7 @@ from ..core.nosql_engine import (
     store_file,
 )
 from ..core.user_folder import only_one_process
-from . import models
+from . import models, visibility
 from .errors import (
     ApplicationError,
     BadRequest,
@@ -728,6 +728,7 @@ def whoami(ctx: "AppContext") -> models.Session:
     if person.user_id is None:
         return models.Session(
             login=ctx.login,
+            runs_of_others="act",
             name=None,
             role=None,
             super_admin=False,
@@ -745,6 +746,7 @@ def whoami(ctx: "AppContext") -> models.Session:
         limited=person.limited,
         by_proxy=person.by_proxy,
         claim_requests=claims_by_default(ctx),
+        runs_of_others=visibility.rule(ctx),
     )
 
 
