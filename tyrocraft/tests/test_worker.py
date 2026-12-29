@@ -509,7 +509,7 @@ def _unfinished_run(store: Any) -> Any:
     return queue, queue.claim("a", lease_seconds=0.05)
 
 
-def _status(store: Any, run_id: str) -> Any:
+def _recorded(store: Any, run_id: str) -> Any:
     run = WorkflowStatusLogger(store=store).get_run(run_id)
     assert run is not None
     return run.status, [node.status for node in run.nodes], run.error
@@ -519,8 +519,8 @@ def test_a_run_whose_job_ended_with_an_error_fails_with_its_child_runs(tmp_path:
     with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
         _, job = _unfinished_run(store)
         runs_uc._fail_unfinished(store, job, "the store was gone")
-        assert _status(store, "r") == ("failed", [], "the store was gone")
-        assert _status(store, "child") == ("failed", ["failed"], "the store was gone")
+        assert _recorded(store, "r") == ("failed", [], "the store was gone")
+        assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
 
 
 def test_a_run_that_another_worker_took_over_goes_on(tmp_path: Path) -> None:
@@ -529,5 +529,5 @@ def test_a_run_that_another_worker_took_over_goes_on(tmp_path: Path) -> None:
         time.sleep(0.1)
         assert queue.claim("b")["job_id"] == job["job_id"]
         runs_uc._fail_unfinished(store, job, "the store was gone")
-        assert _status(store, "r") == ("running", [], None)
-        assert _status(store, "child") == ("running", ["running"], None)
+        assert _recorded(store, "r") == ("running", [], None)
+        assert _recorded(store, "child") == ("running", ["running"], None)
