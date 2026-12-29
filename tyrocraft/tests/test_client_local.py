@@ -55,6 +55,8 @@ HELPERS = {
     "keep_settings",
     "sees_all",
     "renew_local_token",
+    "is_local_token",
+    "revoke_local_tokens",
     # a request as a whole: start_run, start_draft_run, start_build and resume_run
     "start_definition",  # of a file of this machine: tyrocraft run
     "start_requested",

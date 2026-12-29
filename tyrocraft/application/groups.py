@@ -42,13 +42,12 @@ from ..core.nosql_engine import (
 from ..core.nosql_engine import copy_store as copy_documents
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from . import models
+from .access import is_local_token, now
 from .access import location as access_location
-from .access import now
 from .errors import (
     ApplicationError,
     BadRequest,
     Conflict,
-    Forbidden,
     Invalid,
     NotFound,
     Unavailable,
@@ -62,7 +61,7 @@ from .project_settings import (
     load_settings,
     save_settings,
 )
-from .roles import DEFAULT_GROUP, acting_as, caller
+from .roles import DEFAULT_GROUP, TokenLimited, acting_as, caller
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -457,7 +456,7 @@ def list_groups(ctx: "AppContext") -> models.GroupList:
 
 def _manages() -> None:
     if caller().limited:
-        raise Forbidden("A limited token can't manage groups")
+        raise TokenLimited("A limited token can't manage groups")
 
 
 def _group(ctx: "AppContext", group_id: str) -> models.Group:
@@ -568,6 +567,7 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
         if users is not None:
             if dry_run:
                 counts = {c: users.count(c) for c in users.list_collections()}
+                counts["tokens"] = sum(not is_local_token(t) for t in users.find("tokens"))
             else:
                 made.append(users_place)
                 counts = _copy_users(users, users_place)
@@ -623,6 +623,9 @@ def _copy_users(users: Any, place: str) -> Dict[str, int]:
         counts = copy_documents(users, there)
         for collection in ("sessions", "links"):
             there.delete(collection, {})
+        for token in filter(is_local_token, there.find("tokens")):  # for this machine's commands
+            there.delete("tokens", {"token_id": token["token_id"]})
+            counts["tokens"] -= 1
     return counts
 
 

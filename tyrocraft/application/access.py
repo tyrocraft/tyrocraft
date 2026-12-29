@@ -19,7 +19,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -50,6 +50,7 @@ from .roles import (
     GROUP_ROLES,
     SUPER_ADMIN,
     Caller,
+    TokenLimited,
     at_least,
     caller,
     confirm,
@@ -447,7 +448,7 @@ def _unlimited() -> Caller:
     """The caller, who manages users or tokens. Raises ``Forbidden`` with a limited token."""
     person = caller()
     if person.limited:
-        raise Forbidden("A limited token can't manage users or tokens")
+        raise TokenLimited("A limited token can't manage users or tokens")
     return person
 
 
@@ -670,12 +671,14 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
 
 #: The name of the token that the Studio keeps for the commands of whoever started it
 LOCAL_TOKEN = "commands on the server, for"
+#: How long it is valid, if the Studio ends without :func:`revoke_local_tokens`
+LOCAL_TOKEN_LASTS = timedelta(hours=24)
 
 
 def renew_local_token(ctx: "AppContext", url: str) -> str:
     """A new token for the commands of whoever runs the server (:func:`local_user`) at ``url``: a
-    project may have several. The one
-    from before ends an hour later, as a command may be using it."""
+    project may have several. It is in a file, so it is limited to the role admin. The one from
+    before ends an hour later, as a command may be using it."""
     user = local_user(ctx)
     store = ctx.access.store(create=True)
     assert user is not None and store is not None
@@ -687,8 +690,21 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
                 store.update_one("tokens", {"token_id": token["token_id"]}, {"expires_at": soon})
             else:
                 store.delete("tokens", {"token_id": token["token_id"]})
-        expires = now() + timedelta(days=7)
-        return ctx.access.add_token(store, user, old["name"], expires).token
+        expires = now() + LOCAL_TOKEN_LASTS
+        return ctx.access.add_token(store, user, old["name"], expires, max_role=ADMIN).token
+
+
+def is_local_token(token: Dict[str, Any]) -> bool:
+    """Whether :func:`renew_local_token` made the stored ``token``."""
+    return str(token["name"]).startswith(f"{LOCAL_TOKEN} http")
+
+
+def revoke_local_tokens(ctx: "AppContext", tokens: Iterable[str]) -> None:
+    """End ``tokens`` of :func:`renew_local_token`, as the Studio that made them stops."""
+    if store := ctx.access.store():
+        with store.transaction():
+            for token in tokens:
+                store.delete("tokens", {"hash": digest(token)})
 
 
 def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
@@ -784,7 +800,7 @@ def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> mode
     if person.user_id is None or store is None:
         raise Unauthorized("Log in first: this is kept with your user")
     if person.limited:
-        raise Forbidden("A limited token can't change what is kept with your user")
+        raise TokenLimited("A limited token can't change what is kept with your user")
     store.update_one("users", {"user_id": person.user_id}, {"claim_requests": asked.claim_requests})
     return whoami(ctx)
 

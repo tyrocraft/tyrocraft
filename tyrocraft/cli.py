@@ -35,11 +35,12 @@ import sys
 import textwrap
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from datetime import timedelta
 from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 from urllib.parse import urlsplit
 
 #: Not from PyPI: tyrocraft there is another project
@@ -332,15 +333,20 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     stopped = threading.Event()
-    if not args.no_login:
-        url = f"http://{address}:{args.port}"
-        _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
-    try:
+    keeper: Optional[threading.Thread] = None
+
+    def end_token() -> None:
+        stopped.set()
+        if keeper is not None:
+            keeper.join(10)
+
+    with _cleaning_up(end_token):
+        if not args.no_login:
+            url = f"http://{address}:{args.port}"
+            keeper = _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
         # With a trusted proxy, the address of the connection itself counts
         options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
         uvicorn.run(app, host=args.host, port=args.port, **options)
-    finally:
-        stopped.set()
 
 
 def _show_login(
@@ -349,9 +355,9 @@ def _show_login(
     url: str,
     no_browser: bool,
     stopped: threading.Event,
-) -> None:
+) -> threading.Thread:
     """Log whoever starts the Studio in: open their browser with a one-time link, or print it,
-    and keep a token for their commands until the Studio has ``stopped``."""
+    and keep a token for their commands until the Studio has ``stopped``: the thread that does."""
     from .application.access import local_user
 
     try:
@@ -361,11 +367,12 @@ def _show_login(
         code, _ = ctx.access.add_link(user["user_id"])
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
         parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
-    threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True).start()
+    keeper = threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True)
+    keeper.start()
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return  # a service, a container, a script
+        return keeper  # a service, a container, a script
 
     def open_browser() -> None:
         import webbrowser
@@ -378,21 +385,44 @@ def _show_login(
             time.sleep(0.1)
 
     threading.Thread(target=open_browser, daemon=True).start()
+    return keeper
+
+
+#: How often the token for commands is renewed; it is valid for longer
+RENEW_TOKEN_EVERY = timedelta(hours=1)
 
 
 def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
-    """Keep a token for the commands of whoever started the Studio, and renew it daily."""
-    from .application.access import renew_local_token
-    from .interfaces.client.tokens import keep_token
+    """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
+    has ``stopped``: then it is removed and revoked."""
+    from .application.access import now, renew_local_token, revoke_local_tokens
+    from .interfaces.client.tokens import forget_token, keep_token, kept_token
 
-    wait = 1.0  # if the port is taken, the Studio has stopped by then: another one has it
+    made: List[str] = []
+    due, wait, said = now(), 1.0, ""
+    # If the port is taken, the Studio has stopped after that second: another one has it
     while not stopped.wait(wait):
+        wait = 60.0  # by the clock: a computer that slept for a day has an expired token
+        # Without one: a Studio that was started with the same port, and stopped, removed its own
+        if now() < due and (said or kept_token(url)):
+            continue
+        due = now() + RENEW_TOKEN_EVERY
         try:
-            keep_token(url, renew_local_token(ctx, url))
-        except (OSError, sqlite3.Error, ValueError) as e:
-            print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {e}", file=sys.stderr)
-            return
-        wait = 24 * 3600
+            made.append(renew_local_token(ctx, url))
+            keep_token(url, made[-1])
+            said = ""
+        except Exception as e:  # also the database's own; the next time it may work again
+            before, said = said, str(e) or type(e).__name__
+            if said != before:
+                print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}", file=sys.stderr)
+    if not made:
+        return
+    for end in (partial(forget_token, url, made), partial(revoke_local_tokens, ctx, made)):
+        try:
+            end()
+        except Exception as e:
+            print(f"The token for --server {url} may work for another day: {e}", file=sys.stderr)
+    ctx.access.close()
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -667,6 +697,29 @@ def _stop_on_sigterm() -> None:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
+
+
+@contextmanager
+def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
+    """A block with ``clean_up`` at its end, also if that is SIGTERM (systemd, Docker; uvicorn
+    sends it on once it has stopped) or SIGHUP (a closed terminal). They end the process as ever
+    then. One that is ignored, as with nohup, stays so."""
+
+    def end(number: int, _: Any) -> None:
+        clean_up()
+        signal.signal(number, signal.SIG_DFL)
+        signal.raise_signal(number)
+
+    numbers = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]  # Windows
+    handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
+    for number in handled:
+        signal.signal(number, end)
+    try:
+        yield
+    finally:
+        clean_up()
+        for number in handled:
+            signal.signal(number, signal.SIG_DFL)
 
 
 def _exit_on_signals(close: Callable[[], None]) -> None:

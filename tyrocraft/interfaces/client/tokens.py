@@ -4,10 +4,10 @@ the one that ``tyrocraft studio`` keeps for whoever started it, in a file only t
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Collection, Dict, Optional
 from urllib.parse import urlsplit
 
-from tyrocraft.core.user_folder import config_folder, write_private
+from tyrocraft.core.user_folder import config_folder, only_one_process, write_private
 
 #: The environment variable with a personal token
 TOKEN_VARIABLE = "TYROCRAFT_TOKEN"
@@ -15,6 +15,10 @@ TOKEN_VARIABLE = "TYROCRAFT_TOKEN"
 
 def _file() -> Path:
     return config_folder() / "tokens.json"
+
+
+def _lock() -> Path:
+    return _file().with_name(".tokens.json.lock")
 
 
 def _origin(url: str) -> str:
@@ -35,9 +39,28 @@ def _kept() -> Dict[str, Any]:
 
 def token_for(url: str) -> Optional[str]:
     """The token for the Studio at ``url``; a kept one only goes to the server it is for."""
-    return os.environ.get(TOKEN_VARIABLE, "").strip() or _kept().get(_origin(url))
+    return os.environ.get(TOKEN_VARIABLE, "").strip() or kept_token(url)
+
+
+def kept_token(url: str) -> Optional[str]:
+    """The token that the Studio at ``url`` keeps for the commands of whoever started it."""
+    return _kept().get(_origin(url))
 
 
 def keep_token(url: str, token: str) -> None:
     """Keep the token of whoever starts the Studio at ``url``. Raises ``OSError``."""
-    write_private(_file(), json.dumps({**_kept(), _origin(url): token}, indent=2))
+    _file().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with only_one_process(_lock()):  # each Studio of this account writes to the file
+        write_private(_file(), json.dumps({**_kept(), _origin(url): token}, indent=2))
+
+
+def forget_token(url: str, tokens: Collection[str]) -> None:
+    """Remove the token for the Studio at ``url`` if it is one of ``tokens``: another Studio may
+    have kept its own there meanwhile. Raises ``OSError``."""
+    if kept_token(url) not in tokens:
+        return
+    with only_one_process(_lock()):
+        kept = _kept()
+        if kept.get(_origin(url)) in tokens:
+            del kept[_origin(url)]
+            write_private(_file(), json.dumps(kept, indent=2))

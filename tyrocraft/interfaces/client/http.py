@@ -5,7 +5,7 @@ the Studio REST API, on :mod:`httpx`."""
 
 import json
 import re
-from typing import Any, Dict, Optional, Type, TypeVar
+from typing import Any, Dict, Generator, Optional, Type, TypeVar
 from urllib.parse import unquote
 
 import httpx
@@ -22,7 +22,7 @@ from tyrocraft.application.errors import (
     Unavailable,
 )
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
-from tyrocraft.interfaces.client.tokens import token_for
+from tyrocraft.interfaces.client.tokens import TOKEN_VARIABLE, kept_token, token_for
 
 # Error status -> error class, the inverse of ``interfaces.api.base.ERROR_STATUS``. 409 is both
 # ``Conflict`` and ``Unavailable`` there; it comes back as ``Conflict``.
@@ -34,6 +34,13 @@ ERRORS: Dict[int, Type[ApplicationError]] = {
     409: Conflict,
     422: Invalid,
 }
+
+#: What to do if the token that the Studio keeps for commands isn't enough
+KEPT_IS_LIMITED = (
+    ". The token that tyrocraft studio keeps for your commands is an admin's at most: run the "
+    f"command on the project itself, without --server, or set {TOKEN_VARIABLE} to a token of a "
+    "super admin without limits"
+)
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -67,7 +74,14 @@ def _result(call: Call[M], response: httpx.Response) -> M:
     message = str(data.pop("error", response.reason_phrase))
     errors = data.pop("errors", None)
     error = ERRORS.get(response.status_code, ApplicationError)
+    if data.get("limited") and _sent_the_kept_token(response.request):
+        message += KEPT_IS_LIMITED
     raise error(message, errors=errors, details=data or None)
+
+
+def _sent_the_kept_token(request: httpx.Request) -> bool:
+    kept = kept_token(str(request.url))
+    return bool(kept) and request.headers.get("Authorization") == f"Bearer {kept}"
 
 
 def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -> Unavailable:
@@ -87,10 +101,27 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
 def _options(
     base_url: str, timeout: float, token: Optional[str], group: Optional[str]
 ) -> Dict[str, Any]:
-    token = token or token_for(base_url)
-    headers = {"Authorization": f"Bearer {token}"} if token else None
-    params = {"group": group} if group is not None else None  # sent with every request
-    return {"base_url": base_url, "timeout": timeout, "headers": headers, "params": params}
+    options: Dict[str, Any] = {"base_url": base_url, "timeout": timeout}
+    if token:
+        options["headers"] = {"Authorization": f"Bearer {token}"}
+    elif not httpx.URL(base_url).userinfo:  # else httpx sends that
+        options["auth"] = _TokenFor(base_url)
+    if group is not None:
+        options["params"] = {"group": group}  # sent with every request
+    return options
+
+
+class _TokenFor(httpx.Auth):
+    """Sends the token for the Studio at ``url`` as it is with each request: a kept one is renewed
+    while a client is open, such as ``tyrocraft mcp --server``."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        if token := token_for(self.url):
+            request.headers["Authorization"] = f"Bearer {token}"
+        yield request
 
 
 class HttpClient(Client):
@@ -103,7 +134,7 @@ class HttpClient(Client):
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
-            :func:`~.tokens.token_for`
+            :func:`~.tokens.token_for` at each request
         group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
@@ -151,7 +182,7 @@ class AsyncHttpClient(AsyncClient):
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
-            :func:`~.tokens.token_for`
+            :func:`~.tokens.token_for` at each request
         group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:

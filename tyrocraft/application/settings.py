@@ -352,7 +352,8 @@ def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str
     shown = StudioSettings().to_dict()  # what they see instead
     if refused := [n for n in unseen if document.get(n) not in (None, "", [], shown[n], now[n])]:
         errors = {name: "only a super admin can change this" for name in refused}
-        raise Forbidden(f"Only a super admin can change {', '.join(refused)}", errors)
+        refusal = f"Only a super admin can change {', '.join(refused)}"
+        raise Forbidden(refusal, errors, {"limited": True} if caller().limited else None)
     return {**document, **{name: now[name] for name in unseen}}
 
 
