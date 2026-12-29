@@ -83,7 +83,7 @@ class SQLCipherEngine(SQLiteEngine):
             connection.close()
             if "not a database" not in str(e):
                 raise
-            with open(db_path, "rb") as file:  # it isn't open as a store, so no lock is lost
+            with open(db_path, "rb") as file:  # not open with this library
                 plain = file.read(len(_PLAIN_HEADER)) == _PLAIN_HEADER
             if plain:
                 raise StoreKeyError(

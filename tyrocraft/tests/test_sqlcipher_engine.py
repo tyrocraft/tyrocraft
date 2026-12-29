@@ -21,6 +21,7 @@ from tyrocraft.core.nosql_engine import (  # noqa: E402
     StoreKeyError,
     TinyDBEngine,
     open_store,
+    store_problem,
 )
 from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, SQLCipherEngine  # noqa: E402
 from tyrocraft.tests import test_nosql_engine as plain  # noqa: E402
@@ -100,6 +101,38 @@ def test_the_scheme_has_to_fit_the_file(tmp_path: Path) -> None:
         open_store(f"sqlcipher:///{tmp_path / 'plain.sqlite'}")
 
 
+@pytest.mark.parametrize(
+    "typo", ["sqlcipher:x.db", "sqlcipher:/x.db", "sqlcipher://d/x.db", "SQLCipher:///x.db"]
+)
+def test_a_misspelled_scheme_creates_no_readable_store(
+    tmp_path: Path, monkeypatch: Any, typo: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for location in (typo, typo.replace("sqlcipher", "sqlite").replace("SQLCipher", "SQLite")):
+        with pytest.raises(StoreFormatError, match="three slashes"):
+            open_store(location)
+        with pytest.raises(StoreFormatError, match="three slashes"):
+            AppContext.from_store(location).run_store()
+        assert "three slashes" in str(store_problem(str(tmp_path / location), creatable=True))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_second_open_loses_nothing(tmp_path: Path, monkeypatch: Any) -> None:
+    file = tmp_path / "enc.sqlite"
+    with open_store(f"sqlcipher:///{file}") as store:
+        store.insert("c", {"n": 1})
+        (tmp_path / "alias").hardlink_to(file)
+        with pytest.raises(StoreFormatError):
+            open_store(f"sqlite:///{tmp_path / 'alias'}")
+        monkeypatch.setenv(KEY_VARIABLE, OTHER)
+        with pytest.raises(StoreKeyError, match="open already"):
+            open_store(f"sqlcipher:///{file}")
+        monkeypatch.setenv(KEY_VARIABLE, KEY)
+        store.insert("c", {"n": 2})
+        with open_store(f"sqlcipher:///{file}") as other:
+            assert other.count("c") == 2
+
+
 def _cli(cwd: Path, *args: str, **env: str) -> "subprocess.CompletedProcess[str]":
     command = [sys.executable, "-m", "tyrocraft.cli", *args]
     environment = {**os.environ, **env}
@@ -130,6 +163,8 @@ def test_copy_there_and_back_and_back_up(tmp_path: Path) -> None:
     wrong = _cli(tmp_path, "store", "copy", "sqlcipher:///b.sqlite", "d", TYROCRAFT_STORE_KEY=OTHER)
     assert wrong.returncode not in (0, 1) and "Traceback" not in wrong.stderr
     assert not (tmp_path / "d").exists()
+    bare = _cli(tmp_path, "store", "backup", "b.sqlite", "d")
+    assert bare.returncode == 2 and "sqlcipher:///" in bare.stderr
     TinyDBEngine(str(tmp_path / "t.json")).insert("runs", {})
     assert _cli(tmp_path, "store", "backup", "t.json", "e").returncode == 2
 

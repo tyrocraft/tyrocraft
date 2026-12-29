@@ -762,7 +762,7 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
 
 def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``store backup``: a copy of a store in use, page by page."""
-    from .core.nosql_engine import SQLiteEngine, StoreFormatError, open_engine, store_problem
+    from .core.nosql_engine import SQLiteEngine, StoreFormatError, open_store, store_problem
 
     args.server = None
     client = _store_client(parser, args, args.source, "the source store")
@@ -770,7 +770,7 @@ def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         location = args.source or client.ctx.store
         if problem := store_problem(location):
             parser.error(f"source: {problem}")
-        with open_engine(location, auto_create_dir=False) as store:
+        with open_store(location, auto_create_dir=False) as store:
             if not isinstance(store, SQLiteEngine):
                 parser.error("this store isn't SQLite: use tyrocraft store copy")
             store.backup(args.target)

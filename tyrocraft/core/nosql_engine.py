@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -676,6 +677,7 @@ class SQLiteEngine(NoSQLEngine):
         if db_path != ":memory:" and auto_create_dir:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with _open_sqlite_lock:
+            self._check_open_elsewhere(db_path)
             self._conn = self._connect(db_path)
             _open_sqlite.add(self)
         try:
@@ -683,6 +685,16 @@ class SQLiteEngine(NoSQLEngine):
         except BaseException:
             self.close()
             raise
+
+    def _check_open_elsewhere(self, db_path: str) -> None:
+        """Refuse a file that this process has open with another library or key: the two don't
+        know of each other's locks, and a failed attempt would delete the ``-wal`` in use."""
+        mine = self.driver, getattr(self, "_key", None)
+        for engine in _open_sqlite:
+            if (engine.driver, getattr(engine, "_key", None)) != mine and _is_same_file(
+                Path(db_path), engine._db_path
+            ):
+                raise StoreKeyError(f"{db_path} is open already, with another key or without one")
 
     def _connect(self, db_path: str) -> sqlite3.Connection:
         connection: sqlite3.Connection = self.driver.connect(
@@ -1259,6 +1271,13 @@ def store_file(location: Union[str, Path]) -> str:
     return location.removeprefix(_scheme(location))
 
 
+def _misspelled(location: Union[str, Path]) -> Optional[str]:
+    """The scheme that ``location`` starts with but for its slashes or case, also after it was
+    made absolute. As a file's name it would create a store that isn't encrypted."""
+    found = re.search(r"(?:^|/)(sqlite|sqlcipher):", store_file(location), re.IGNORECASE)
+    return f"{found[1].lower()}:///" if found else None
+
+
 def _scheme(location: Union[str, Path]) -> str:
     return next((s for s in _SCHEMES if str(location).startswith(s)), "")
 
@@ -1321,9 +1340,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
             return None
         if creatable:
             return f"not a file: {path}"
-    for scheme in _SCHEMES:
-        if creatable and str(location).startswith(scheme.rstrip("/")) and not _scheme(location):
-            return f"write {scheme}path, with three slashes"
+    if creatable and (scheme := _misspelled(location)):
+        return f"write {scheme}path, with three slashes"
     if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"
@@ -1332,6 +1350,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
 def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
     """:func:`open_store` without a look at the format, for a store that is open already: a
     second instance that reads a TinyDB file mustn't do so while the first one writes it."""
+    if scheme := _misspelled(location):
+        raise StoreFormatError(f"{location}: write {scheme}path, with three slashes")
     engine: Callable[..., NoSQLEngine]
     if _scheme(location) == SQLCIPHER_SCHEME:
         from .sqlcipher_engine import SQLCipherEngine as engine
