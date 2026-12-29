@@ -115,7 +115,12 @@ def test_what_ends_a_session(http: TestClient) -> None:
     _log_in(http)
     uc.disable_user(ctx, "alex")
     assert not _still_in(http)
+    code = uc.login_link(ctx, "alex").path.rpartition("/")[2]
+    uc.disable_user(ctx, "alex")
     uc.enable_user(ctx, "alex")
+    assert not _still_in(http)  # nor does an old session or link come back
+    with pytest.raises(Unauthorized):
+        ctx.access.use_link(code)
     _log_in(http)
     secret = next(iter(http.cookies.values()))
     assert http.delete("/api/session", headers=SAME).status_code == 200
@@ -202,7 +207,7 @@ def _two_studios(tmp_path: Path) -> Iterator[Any]:
     links = []
     for app in apps:
         uc.add_user(app.state.ctx, "alex", "super_admin")
-        links.append([uc.login_link(app.state.ctx, "alex").path for _ in range(2)])
+        links.append([uc.login_link(app.state.ctx, "alex").path for _ in range(3)])
     with _serving(apps[0]) as first, _serving(apps[1]) as second:
         yield apps, (first, second), links
 
@@ -250,6 +255,11 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
             const answer = page.evaluate(() => fetch("api/runs").then((r) => r.status));
             const dialog = page.getByRole("dialog", {{ name: "Your session has ended" }});
             await dialog.waitFor();
+            await page.keyboard.press("Escape");
+            await page.keyboard.press("Escape");
+            await page.keyboard.press("Escape");
+            await dialog.waitFor();
+            await dialog.getByLabel("Personal token").focus();
             await page.keyboard.type("wrong");
             await page.keyboard.press("Enter");
             await until(async () => (await dialog.getByRole("alert").innerText()).includes("isn't valid"));
@@ -261,6 +271,19 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
             await page.keyboard.press("Enter");
             await page.getByRole("button", {{ name: "Log out" }}).click();
             await page.getByRole("heading", {{ name: "Log in" }}).waitFor();
+            // logged in again in another tab
+            await open(links[0][1]);
+            await until(async () => (await me()).includes("alex"));
+            await context.addCookies((await context.cookies()).map((cookie) => ({{ ...cookie, value: "ended" }})));
+            const waits = page.evaluate(() => fetch("api/runs").then((r) => r.status));
+            await dialog.waitFor();
+            await used.goto(`${{url}}/${{links[0][2]}}`);
+            await until(async () => (await me(used)).includes("alex"));
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            out.elsewhere = await waits;
+            await page.evaluate(() => fetch("api/session", {{ method: "DELETE" }}));
+            await open("#/login");
+            await page.reload();
             await page.getByLabel("Personal token").fill(token);
             await page.keyboard.press("Enter");
             await until(async () => (await me()).includes("alex"));
@@ -270,3 +293,15 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
     assert found["address"].endswith("/#/")
     assert "was used already" in found["used"]
     assert (found["answer"], found["text"]) == (200, "my text")
+    assert found["elsewhere"] == 200
+
+
+def test_the_studio_starts_without_a_place_for_users(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    served = Mock()
+    monkeypatch.setattr("uvicorn.run", served)
+    (tmp_path / "access.sqlite").mkdir()
+    cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
+    assert served.called and "No login link" in capsys.readouterr().err
+    served.call_args.args[0].state.ctx.close()

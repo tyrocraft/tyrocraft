@@ -13,6 +13,7 @@ async function loadSession() {
 function showSession() {
   const me = document.getElementById("me");
   me.hidden = !session.name;
+  fill(me);
   if (session.name) {
     fill(me, el("details", { class: "menu" },
       el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}`, title: `Logged in as ${session.name}` }, icon("human")),
@@ -54,7 +55,8 @@ function loginForm(done) {
   } },
   el("label", {}, "Personal token", input),
   el("p", { class: "muted", id: "login-hint" }, "It starts with ", el("code", {}, "tyro_"),
-    ". You got it when you were added as a user. If you have none, ask who runs this Studio."),
+    ". You got it when you were added as a user. Without one, ask who runs this Studio for a login link (",
+    el("code", {}, "tyrocraft users link NAME"), ") and open it in another tab."),
   error,
   el("button", { type: "submit", class: "primary" }, "Log in"));
 }
@@ -80,11 +82,16 @@ async function renderLogin(code) {
 let asking = null;
 function askForLogin() {
   asking ??= new Promise((resolve) => {
+    const done = () => { window.removeEventListener("focus", elsewhere); dialog.remove(); asking = null; resolve(); };
+    // Somebody may have logged in in another tab
+    const elsewhere = async () => { await loadSession(); if (session.name) done(); };
     const dialog = el("dialog", { class: "login-dialog", "aria-labelledby": "login-title" },
       el("h2", { id: "login-title" }, "Your session has ended"),
       el("p", {}, "Log in again to go on. What you typed on this page is still there."),
-      loginForm(() => { dialog.close(); dialog.remove(); asking = null; resolve(); }));
+      loginForm(done));
     dialog.addEventListener("cancel", (event) => event.preventDefault());
+    dialog.addEventListener("close", () => { if (dialog.isConnected) dialog.showModal(); }); // Escape twice
+    window.addEventListener("focus", elsewhere);
     document.body.append(dialog);
     dialog.showModal();
   });

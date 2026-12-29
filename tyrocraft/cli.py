@@ -30,6 +30,7 @@ import os
 import shlex
 import signal
 import socket
+import sqlite3
 import sys
 import textwrap
 import threading
@@ -286,9 +287,13 @@ def _show_login(ctx: Any, url: str, no_browser: bool) -> None:
     """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
     from .application.access import local_user
 
-    if (user := local_user(ctx)) is None:
+    try:
+        if (user := local_user(ctx)) is None:
+            return
+        code, _ = ctx.access.add_link(user["user_id"])
+    except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
+        print(f"No login link: {ctx.access.location} can't be used ({e})", file=sys.stderr)
         return
-    code, _ = ctx.access.add_link(user["user_id"])
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):

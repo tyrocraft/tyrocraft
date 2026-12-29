@@ -351,6 +351,12 @@ def _keep_a_super_admin(store: NoSQLEngine, user: Dict[str, Any]) -> None:
         raise Conflict(f"{user['name']} is the last super admin: make somebody else one first")
 
 
+def _end_logins(store: NoSQLEngine, user_id: str) -> None:
+    """End the user's sessions and login links, also for when they are enabled again."""
+    store.delete("sessions", {"user_id": user_id})
+    store.delete("links", {"user_id": user_id})
+
+
 def _user(document: Dict[str, Any]) -> models.User:
     return models.User(**{name: document[name] for name in models.User.model_fields})
 
@@ -471,6 +477,7 @@ def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
         user = access.user(name)
         if disabled:
             _keep_a_super_admin(store, user)
+            _end_logins(store, user["user_id"])
         store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
         access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
     return _user({**user, "disabled": disabled})
@@ -487,7 +494,7 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
         user = access.user(name)
         _keep_a_super_admin(store, user)
         store.delete("tokens", {"user_id": user["user_id"]})
-        store.delete("sessions", {"user_id": user["user_id"]})
+        _end_logins(store, user["user_id"])
         store.delete("users", {"user_id": user["user_id"]})
         access.note(store, f"removed the user {user['name']}")
     return models.Deleted(deleted=True)
