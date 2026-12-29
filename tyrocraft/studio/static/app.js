@@ -3286,11 +3286,11 @@ function renderImportBpmn() {
       refused);
   };
   box.addEventListener("input", () => { calls = {}; fill(outcome); });
-  const set = (text) => { box.value = text; calls = {}; read(); };
+  const set = (text) => { typed = true; box.value = text; calls = {}; read(); };
   show(
     crumbs(["#/create?start", "New workflow"], "Import BPMN"),
     pageHead("Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow. Its steps, their order and its branches stay as they are."),
-    el("div", { class: "start-more" },
+    el("div", { class: "start-more", "data-unsaved": "" },
       jsonActions("Process", { text: () => box.value, filename: "process.bpmn", set, box,
         format: { name: "XML", extension: ".bpmn", type: "application/xml" } }),
       box, el("div", { class: "create-actions" }, el("button", { type: "button", onclick: read }, "Read the process")), outcome));
@@ -3328,8 +3328,8 @@ function renderImportJson() {
   show(
     crumbs(["#/create?start", "New workflow"], "Import JSON"),
     pageHead("Import JSON", "Open a workflow definition in the editor, for example one that someone sent you. Nothing is saved until you save it there."),
-    el("div", { class: "start-more" },
-      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; fill(message); }, box }),
+    el("div", { class: "start-more", "data-unsaved": "" },
+      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; typed = true; fill(message); }, box }),
       box, message, el("div", { class: "create-actions" }, el("button", { type: "button", class: "primary", onclick: open }, "Open in the editor"))));
   box.focus();
 }
@@ -4418,6 +4418,7 @@ async function route() {
   selectionListener = null;
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
+  if (hash !== "/users") shownToken = null;
   const match = hash.match(/^\/runs\/([^?]+)(?:\?(.*))?$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
@@ -4584,7 +4585,7 @@ async function route() {
   let before = null; // that data
   const refresh = async () => {
     clearTimeout(timer);
-    if (current !== generation || document.hidden) return; // resumed on visibilitychange
+    if (current !== generation || document.hidden || (shown !== null && typed)) return; // resumed on visibilitychange; not over a form
     let interval;
     try {
       const data = await (page.load ?? fetchJson)(page.url);

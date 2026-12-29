@@ -338,10 +338,112 @@ def test_what_only_a_login_shows_is_accessible(ctx: AppContext, theme: str) -> N
               await page.waitForTimeout(500);
               if (menu) await page.locator(`${{menu}} summary`).click();
               await page.addScriptTag({{ path: {json.dumps(str(AXE))} }});
-              const result = await page.evaluate(() => axe.run(document, {{ runOnly: ["wcag2a", "wcag2aa", "wcag21aa"] }}));
+              const result = await page.evaluate(() => axe.run(document, {{ runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"], rules: {{ region: {{ enabled: false }}, "heading-order": {{ enabled: false }} }} }}));
               found.push(...result.violations.map((v) => `${{hash}} ${{v.id}}: ${{v.nodes[0].html.slice(0, 200)}}`));
             }}
             return found;
             """,
         )
     assert problems == []
+
+
+@needs_browser
+def test_another_login_leaves_nothing_of_the_person_before(ctx: AppContext) -> None:
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        said = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "boss")}); await page.locator("#me summary").waitFor();
+            await page.goto(`${{url}}/?group=sales#/users`);
+            await page.locator('tr[data-id="user admin"]').waitFor();
+            const other = await context.newPage();
+            await open({_login(ctx, "viewer")}, other); await other.waitForURL(/group=sales/);
+            await page.evaluate(() => loadSession());
+            await page.getByRole("heading", {{ name: "Not for your role" }}).waitFor();
+            const left = await page.locator("main").textContent();
+            // The session ends: what was typed stays, and somebody logs in again
+            await page.evaluate(() => {{ location.hash = "#/settings"; }});
+            await page.getByLabel("What it is for").fill("half typed");
+            await context.clearCookies();
+            await page.evaluate(() => loadSession());
+            await page.locator("dialog.login-dialog").waitFor();
+            await page.locator("dialog").getByLabel("Personal token").fill({json.dumps(access.create_token(ctx, "v", "viewer").token)});
+            await page.locator("dialog").getByRole("button", {{ name: "Log in" }}).click();
+            await page.locator("dialog").waitFor({{ state: "detached" }});
+            return [left, await page.getByLabel("What it is for").inputValue()];
+            """,
+        )
+    assert "creator" not in said[0]  # one of the users in the list
+    assert said[1] == "half typed"
+
+
+@needs_browser
+def test_a_new_users_token_and_a_form_stay_while_the_data_changes(ctx: AppContext) -> None:
+    import threading
+
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        adding = threading.Timer(4, lambda: access.add_user(ctx, "meanwhile", "super_admin"))
+        adding.start()
+        said = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "boss")}); await page.locator("#me summary").waitFor();
+            await page.goto(`${{url}}/?group=sales#/users`);
+            const name = page.locator("form.access-form").first().getByLabel("Name", {{ exact: true }});
+            await name.fill("dana");
+            await page.getByRole("button", {{ name: "Add user" }}).click();
+            await page.locator(".new-token").waitFor();
+            await until(async () => (await page.evaluate(() => fetch("api/users").then((r) => r.text()))).includes("meanwhile"));
+            await page.evaluate(() => resume()); // as when somebody comes back to the tab
+            await page.locator('tr[data-id="user meanwhile"]').waitFor();
+            const token = await page.locator(".new-token").count();
+            await name.fill("half");
+            await page.evaluate(() => fetch("api/groups", {{ method: "POST", headers: {{ "content-type": "application/json" }}, body: '{{"name": "new"}}' }}));
+            await page.evaluate(() => resume());
+            await page.waitForTimeout(500);
+            const typedName = await name.inputValue();
+            await page.evaluate(() => {{ typed = false; location.hash = "#/members"; }});
+            await page.getByRole("heading", {{ name: "Members" }}).waitFor();
+            await page.evaluate(() => {{ location.hash = "#/users"; }});
+            await page.getByRole("heading", {{ name: "Users and groups" }}).waitFor();
+            return [token, typedName, await page.locator(".new-token").count()];
+            """,
+        )
+        adding.join()
+    assert said == [1, "half", 0]
+
+
+@needs_browser
+def test_drafts_of_the_default_group_have_one_place(ctx: AppContext) -> None:
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        kept = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "boss")}); await page.locator("#me summary").waitFor();
+            const at = [];
+            for (const query of ["", "?group=default", "?group=sales"]) {{
+              await page.goto(`${{url}}/${{query}}#/settings`); await page.locator("h1").waitFor();
+              at.push(await page.evaluate(() => groupKey("draft")));
+            }}
+            return at;
+            """,
+        )
+    assert kept == ["draft", "draft", "draft.sales"]
+
+
+@needs_browser
+def test_a_proxys_unknown_user_is_told_why(tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "s.sqlite", login=True, trusted_proxies=["127.0.0.1"], user_header="X-User"
+    )
+    access.add_user(app.state.ctx, "boss", "super_admin")
+    with _serving(app) as url:
+        said = in_browser(
+            url,
+            """
+            await context.setExtraHTTPHeaders({ "X-User": "stranger" });
+            await open("#/login"); await page.getByRole("heading", { name: "Log in" }).waitFor();
+            return page.locator("main").textContent();
+            """,
+        )
+    assert "stranger" in said

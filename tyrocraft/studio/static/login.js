@@ -11,11 +11,27 @@ async function loadSession() {
     let answer = await (await plainFetch("api/session")).json();
     // Without a role in the page's group, only the address without it says who it is
     if (GROUP && !answer.name) answer = { ...await (await plainFetch("api/session", {}, false)).json(), role: null };
-    if (answer.error) return;
-    Object.assign(session, answer);
-    if (before && before.name === session.name && before.role !== session.role) roleChanged();
+    if (answer.error) { session.error = answer.error; showSession(); return; } // e.g. the proxy's user isn't one here
+    if (before && !answer.name) { // the session ended: what was typed stays
+      session.name = null;
+      if (!asking) askForLogin().then(() => { if (session.name !== before.name) personChanged(); });
+      return;
+    }
+    Object.assign(session, answer, { error: null });
+    if (before && before.name !== session.name) personChanged();
+    else if (before && before.role !== session.role) roleChanged();
   } catch { /* offline: the page says so */ }
   showSession();
+}
+
+// Somebody else logged in, in another tab: nothing of the person before stays on screen
+function personChanged() {
+  ownTokens = [];
+  shownToken = null;
+  fill(document.getElementById("notice"));
+  loadTokens().then(showSession);
+  route();
+  announce(`You are logged in as ${session.name} now`);
 }
 
 // Somebody changed the role while the page is open. What is typed there stays; without a role,

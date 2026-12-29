@@ -14,7 +14,8 @@ const EXPIRES_SOON = 14 * 86400e3;
 
 // The group whose project the page shows: in its address, so that a link and a tab keep theirs
 const GROUP = new URLSearchParams(location.search).get("group");
-const groupKey = (name) => (GROUP ? `${name}.${GROUP}` : name); // what the browser keeps for one group
+// What the browser keeps for one group; for default as without groups
+const groupKey = (name) => (GROUP && GROUP !== "default" ? `${name}.${GROUP}` : name);
 const groupLink = (name, hash = "#/") => `?group=${encodeURIComponent(name)}${hash}`;
 
 // An address of the API for the page's group, unless it names one
@@ -216,7 +217,7 @@ function renderMembers(data) {
 
 // ---------------------------------------------------------------- users and groups, for super admins
 
-let shownToken = null; // of the user just made, until the page is left
+let shownToken = null; // of the user just made, until route() leaves the page
 async function loadUsers() {
   const [{ users }, { groups }] = await Promise.all([fetchJson("api/users"), fetchJson("api/groups")]);
   return { users, groups };
@@ -226,7 +227,6 @@ function renderUsers({ users, groups }) {
   const message = el("div", { role: "alert" });
   const done = (answer) => { if (answer) { typed = false; route(); } };
   const token = shownToken;
-  shownToken = null;
   const name = el("input", { type: "text", required: "", autocomplete: "off", spellcheck: "false" });
   const role = select(ROLES.map((r) => [r, `${roleName(r)}: ${ROLE_WORDS[r]}`]));
   role.value = "runner";
@@ -285,8 +285,9 @@ function renderUsers({ users, groups }) {
     el("h2", {}, "Users"),
     el("form", { class: "access-form", "data-unsaved": "", onsubmit: async (event) => {
       event.preventDefault();
-      shownToken = await change(message, "POST", `api/users?group=${encodeURIComponent(group.value)}`, { name: name.value, role: role.value });
-      done(shownToken);
+      const made = await change(message, "POST", `api/users?group=${encodeURIComponent(group.value)}`, { name: name.value, role: role.value });
+      if (made) shownToken = made;
+      done(made);
     } },
     labelled("Name", name), labelled("Role", role), labelled("Group", group),
     el("button", { type: "submit", class: "primary" }, icon("plus"), "Add user")),
