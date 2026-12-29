@@ -114,6 +114,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `schema_resolver.py`: SchemaResolver: turns a workflow's schema and prompt sources into schemas and prompt text.
   - `schema_utils.py`: Shared helpers for field paths in schemas and data, schema types and traversal.
   - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
+  - `sqlcipher_engine.py`: Encrypted SQLite stores (`sqlcipher:///path`), on SQLCipher.
   - `status_logger.py`: Workflow status logging.
   - `subworkflows.py`: Workflow nodes: a node that runs another workflow (#256).
   - `tool_failures.py`: Unreliable tools: tool nodes whose calls often fail with the same kind of error.

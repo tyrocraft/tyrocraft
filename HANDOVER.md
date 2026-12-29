@@ -16,11 +16,13 @@ with a pull request to `integration/access`, merged when CI passes.
 | Issue | PR | Notes for the next tasks |
 |---|---|---|
 | #47 | access/47 | `application/roles.py`: role table `OPERATIONS`, `Caller` (`role_in(group)`, `check(operation, group)`), `caller()` (a context variable; unset = whoever runs the process = super admin), `acting_as(caller)`. `application/access.py`: class `Access` (`ctx.access`, `authenticate(token)`, `person(user_id, only_group, max_role)`, `note()`), use cases, error `Unauthorized` (401). `ctx.group` is `default`. `/api/users...` answers this machine only (`_only_here` in `interfaces/api/access.py`): #52 removes that. Docs: `docs/guide/access.md` (starts with "Not enforced yet") |
+| #48 | access/48 | `core/sqlcipher_engine.py`: `SQLCipherEngine`, `store_key()` (from `TYROCRAFT_STORE_KEY`, the one place for #55 to find a default key), errors `StoreKeyError` < `StoreFormatError`. In `nosql_engine.py`: `SQLCIPHER_SCHEME`, `_scheme()`; `SQLiteEngine.driver` and `backup()`. `tyrocraft store backup [SOURCE] TARGET`. `Access` still always uses `sqlite:///`: #55 changes `application/access.py: location` |
 
 ## Lessons
 
 - `scripts/ci_local.sh` takes 7 minutes: run it in the background with everything committed. Tests alone: `.venv/bin/pytest -q --no-cov -n 4 --dist loadgroup FILES`.
 - A new operation needs: use case, `Operations`, route, `commands.COMMANDS`, `command_help`, the role table, a test in `client_contract.py`, the number of routes in `test_api.py`, `WRITES` in `test_cli.py`; then `generate_docs`. Helpers in a use case module: `HELPERS` in `test_client_local.py`.
+- `store.transaction()` holds the engine's lock: never take another lock inside it that is held around `close()`.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.
 
 ## Open ends

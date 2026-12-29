@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -663,6 +664,9 @@ class SQLiteEngine(NoSQLEngine):
         >>> engine.insert("users", {"name": "Alice", "age": 30})
     """
 
+    #: The database module, with its own error classes
+    driver: Any = sqlite3
+
     def __init__(self, db_path: str = ":memory:", auto_create_dir: bool = True):
         """Open (or create) the database."""
         self._db_path = db_path
@@ -673,13 +677,30 @@ class SQLiteEngine(NoSQLEngine):
         if db_path != ":memory:" and auto_create_dir:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with _open_sqlite_lock:
-            self._conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+            self._check_open_elsewhere(db_path)
+            self._conn = self._connect(db_path)
             _open_sqlite.add(self)
         try:
             self._prepare()
         except BaseException:
             self.close()
             raise
+
+    def _check_open_elsewhere(self, db_path: str) -> None:
+        """Refuse a file that this process has open with another library or key: the two don't
+        know of each other's locks, and a failed attempt would delete the ``-wal`` in use."""
+        mine = self.driver, getattr(self, "_key", None)
+        for engine in _open_sqlite:
+            if (engine.driver, getattr(engine, "_key", None)) != mine and _is_same_file(
+                Path(db_path), engine._db_path
+            ):
+                raise StoreKeyError(f"{db_path} is open already, with another key or without one")
+
+    def _connect(self, db_path: str) -> sqlite3.Connection:
+        connection: sqlite3.Connection = self.driver.connect(
+            db_path, isolation_level=None, check_same_thread=False
+        )
+        return connection
 
     def _prepare(self) -> None:
         """Configure the connection; create the table if it is missing."""
@@ -710,8 +731,11 @@ class SQLiteEngine(NoSQLEngine):
             try:
                 self._conn.execute("PRAGMA journal_mode = WAL")
                 return
-            except sqlite3.OperationalError as error:
-                busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY  # any kind of it
+            except self.driver.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", None)  # sqlcipher3 may not give one
+                busy = (  # any kind of it
+                    "locked" in str(error) if code is None else code & 0xFF == sqlite3.SQLITE_BUSY
+                )
                 if not busy or time.monotonic() >= deadline:
                     raise
             time.sleep(0.005)
@@ -758,6 +782,21 @@ class SQLiteEngine(NoSQLEngine):
         with self.transaction():
             self._conn.execute("PRAGMA analysis_limit = 400")  # rows per index: takes ms
             self._conn.execute("ANALYZE")
+
+    def backup(self, target: Path) -> None:
+        """Copy the database to a new file ``target`` while others use it, encrypted with the
+        same key if this one is. Raises ``FileExistsError``."""
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL, 0o600))
+        try:
+            copy = self._connect(str(target))
+            try:
+                with self._lock:
+                    self._conn.backup(copy)
+            finally:
+                copy.close()
+        except BaseException:
+            target.unlink()
+            raise
 
     def _create_wanted_indexes(self) -> None:
         # Only inside a write transaction: creating an index needs the write
@@ -1051,6 +1090,9 @@ def _setter(update: Dict[str, Any]) -> Tuple[str, List[Any]]:
 
 
 SQLITE_SCHEME = "sqlite:///"
+#: An encrypted SQLite file (:mod:`.sqlcipher_engine`)
+SQLCIPHER_SCHEME = "sqlcipher:///"
+_SCHEMES = (SQLITE_SCHEME, SQLCIPHER_SCHEME)
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
 # The SQLite engines open in this process. Closing any descriptor of a file drops
@@ -1107,7 +1149,12 @@ UPGRADES: Dict[int, Callable[[NoSQLEngine], None]] = {1: _lesson_changes}
 
 
 class StoreFormatError(ValueError):
-    """The store was written by a newer version of the framework, or can't be upgraded."""
+    """The store was written by a newer version of the framework, can't be upgraded, or can't
+    be read at all."""
+
+
+class StoreKeyError(StoreFormatError):
+    """An encrypted store can't be opened with the key there is, or there is none."""
 
 
 def check_format(store: NoSQLEngine) -> None:
@@ -1126,7 +1173,7 @@ def check_format(store: NoSQLEngine) -> None:
     check_not_newer(store)
     try:
         _set_format(store, __version__)
-    except (sqlite3.OperationalError, OSError) as e:
+    except (getattr(store, "driver", sqlite3).OperationalError, OSError) as e:
         read_only = isinstance(e, PermissionError) or "readonly" in str(e)
         if not read_only:
             raise
@@ -1221,16 +1268,26 @@ def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
 def store_file(location: Union[str, Path]) -> str:
     """The file (or ":memory:") a store location names, without its scheme."""
     location = str(location)
-    return location[len(SQLITE_SCHEME) :] if location.startswith(SQLITE_SCHEME) else location
+    return location.removeprefix(_scheme(location))
+
+
+def _misspelled(location: Union[str, Path]) -> Optional[str]:
+    """The scheme that ``location`` starts with but for its slashes or case, also after it was
+    made absolute. As a file's name it would create a store that isn't encrypted."""
+    found = re.search(r"(?:^|/)(sqlite|sqlcipher):", store_file(location), re.IGNORECASE)
+    return f"{found[1].lower()}:///" if found else None
+
+
+def _scheme(location: Union[str, Path]) -> str:
+    return next((s for s in _SCHEMES if str(location).startswith(s)), "")
 
 
 def resolve_store(root: Path, location: Optional[str]) -> Optional[str]:
-    """``location`` with its path resolved against ``root``; ``sqlite:///`` is kept,
+    """``location`` with its path resolved against ``root``; a scheme such as ``sqlite:///`` is kept,
     as ``Path`` would fold its slashes. None and ":memory:" are returned as they are."""
     if location is None or store_file(location) == ":memory:":
         return location
-    scheme = SQLITE_SCHEME if location.startswith(SQLITE_SCHEME) else ""
-    return scheme + str(root / Path(store_file(location)).expanduser())
+    return _scheme(location) + str(root / Path(store_file(location)).expanduser())
 
 
 def _is_same_file(path: Path, other: str) -> bool:
@@ -1241,13 +1298,13 @@ def _is_same_file(path: Path, other: str) -> bool:
 
 
 def is_sqlite_store(location: Union[str, Path]) -> bool:
-    """Whether :func:`open_store` opens ``location`` with :class:`SQLiteEngine`.
+    """Whether :func:`open_store` opens ``location`` with :class:`SQLiteEngine`, or its encrypted kind.
 
-    ``sqlite:///path`` always does. Otherwise an existing, non-empty file is
+    ``sqlite:///path`` and ``sqlcipher:///path`` always do. Otherwise an existing, non-empty file is
     SQLite if it starts with SQLite's header; a new or empty file is SQLite
     unless its name ends in .json. Everything else is TinyDB.
     """
-    if str(location).startswith(SQLITE_SCHEME):
+    if _scheme(location):
         return True
     if str(location) == ":memory:":
         return False
@@ -1283,8 +1340,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
             return None
         if creatable:
             return f"not a file: {path}"
-    if creatable and path.name.startswith("sqlite:"):
-        return f"write {SQLITE_SCHEME}path, with three slashes"
+    if creatable and (scheme := _misspelled(location)):
+        return f"write {scheme}path, with three slashes"
     if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"
@@ -1293,8 +1350,27 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
 def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
     """:func:`open_store` without a look at the format, for a store that is open already: a
     second instance that reads a TinyDB file mustn't do so while the first one writes it."""
-    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
-    return engine(db_path=store_file(location), auto_create_dir=auto_create_dir)
+    if scheme := _misspelled(location):
+        raise StoreFormatError(f"{location}: write {scheme}path, with three slashes")
+    engine: Callable[..., NoSQLEngine]
+    if _scheme(location) == SQLCIPHER_SCHEME:
+        from .sqlcipher_engine import SQLCipherEngine as engine
+    else:
+        engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
+    path = store_file(location)
+    try:
+        return engine(db_path=path, auto_create_dir=auto_create_dir)
+    except sqlite3.DatabaseError as e:
+        if "not a database" not in str(e):
+            raise
+        raise _unreadable(path) from e
+
+
+def _unreadable(path: str) -> StoreFormatError:
+    return StoreFormatError(
+        f"{path} is encrypted, damaged or no store. An encrypted one opens as "
+        f"{SQLCIPHER_SCHEME}{path}"
+    )
 
 
 def open_store(
@@ -1309,19 +1385,23 @@ def open_store(
 
     Args:
         location: A file path, ``sqlite:///path`` (``sqlite:///:memory:`` for
-            an SQLite store that is not kept), or ``":memory:"`` for a TinyDB
+            an SQLite store that is not kept), ``sqlcipher:///path`` for an encrypted one, or ``":memory:"`` for a TinyDB
             store that is not kept
         auto_create_dir: Create the file's parent directory if it is missing
 
     Raises:
         StoreFormatError: A newer version of the framework wrote it, or it is an older one that
-            can only be read (:func:`check_format`)
+            can only be read (:func:`check_format`); or it is no store
+        StoreKeyError: It is encrypted, and there is no key or another one
     """
     with _one_at_a_time(location):
         store = open_engine(location, auto_create_dir)
         if store_file(location) != ":memory:":
             try:
                 check_format(store)
+            except UnicodeDecodeError as e:  # TinyDB's file is text
+                store.close()
+                raise _unreadable(store_file(location)) from e
             except BaseException:
                 store.close()
                 raise

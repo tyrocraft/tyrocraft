@@ -7,6 +7,7 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 | Location | Engine |
 |---|---|
 | `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
+| `sqlcipher:///path` | `SQLCipherEngine`: an [encrypted](#encrypted-stores) SQLite file |
 | an existing file, whatever its name | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
 | a new or empty file ending in `.json`, and `":memory:"` | `TinyDBEngine` |
 | any other new or empty file | `SQLiteEngine` |
@@ -27,9 +28,30 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 
 **Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics, recommendations and lessons, and a worker takes the queued jobs of every project. Copies of one template have the same `workflow_id`, so a lesson that a person approved for one project, perhaps with business data, would be in the prompts of the other. If projects have to share a store, give their workflows different IDs.
 
+## Encrypted stores
+
+`sqlcipher:///path` keeps the same documents in a file encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) (AES-256), as its `-wal` file. It needs the `studio` extra and a key of 32 random bytes in `TYROCRAFT_STORE_KEY`:
+
+```bash
+openssl rand -hex 32 > store.key && chmod 600 store.key   # outside the project's folder
+export TYROCRAFT_STORE_KEY=file:$PWD/store.key            # or the key itself
+tyrocraft store copy ./runs.sqlite sqlcipher:///data/runs.sqlite
+tyrocraft studio --store sqlcipher:///data/runs.sqlite
+```
+
+- **A lost key means lost data.** Nobody can restore it. Keep a copy of the key, but not with the store or its backups.
+- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, `access.sqlite`, workflows in folders.
+- Without the key, or with a wrong one, the store doesn't open. It is never opened or created unencrypted instead. An unencrypted file isn't converted: use `store copy`, both ways.
+- Writes take about twice as long as without encryption, reads about the same.
+- `sqlcipher3` has the zlib licence, SQLCipher in it a BSD one: whoever passes on an image or bundle with it includes its notice.
+
+## Backup
+
+`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`.
+
 ## The NoSQLEngine interface
 
-`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
+`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine`, `SQLiteEngine` and `SQLCipherEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). All are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
 
 **Methods**:
 - `insert(collection, document)`: Insert a single document, returns document ID
