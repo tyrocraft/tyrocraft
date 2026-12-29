@@ -38,6 +38,7 @@ from ..core.nosql_engine import (
     resolve_store,
     same_store,
     store_exists,
+    store_file,
     store_problem,
 )
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
@@ -116,6 +117,10 @@ class SettingsError(ValueError):
     def __init__(self, errors: Dict[str, str]):
         super().__init__("; ".join(f"{name}: {why}" for name, why in errors.items()))
         self.errors = errors
+
+
+class StoreMissing(SettingsError):
+    """There is no store where the settings file says."""
 
 
 #: The framework's own MCP server in the bundled ``mcp.json``
@@ -668,6 +673,7 @@ def latest_limits(
     moved. Where none are kept, those of ``settings`` count.
 
     Raises:
+        StoreMissing: There is no store where the file says, so nobody knows them
         SettingsError: The file, or the store that it names, can't be read
     """
     if path is None or not path.is_file():
@@ -682,6 +688,10 @@ def latest_limits(
             elif store_exists(named):
                 with open_engine(named, auto_create_dir=False) as other:  # only read: no upgrade
                     found = stored_settings(other)
+            elif store_file(named) != ":memory:" and all(
+                getattr(kept, name) is None for name in SERVER_WIDE_SETTINGS
+            ):  # a volume that isn't mounted, or the store was moved by hand
+                raise StoreMissing({"store": "there is none where the settings file says"})
             kept = with_stored(kept, found) if found else kept
         except SettingsError:
             raise
@@ -721,9 +731,13 @@ def _keep(store: NoSQLEngine, document: Dict[str, Any]) -> None:
 
 
 def with_stored(settings: StudioSettings, stored: Dict[str, Any]) -> StudioSettings:
-    """The stored settings, with the server's from ``settings``."""
+    """The stored settings, with the server's from ``settings``. Raises ``SettingsError``."""
     own = {name: getattr(settings, name) for name in SERVER_SETTINGS}
-    return replace(StudioSettings.from_dict(json.loads(stored["settings"])), **own)
+    try:
+        document = json.loads(stored["settings"])
+    except ValueError as e:
+        raise SettingsError({"settings": f"those in the store are damaged: {e}"}) from e
+    return replace(StudioSettings.from_dict(document), **own)
 
 
 def save_server_settings(path: Path, settings: StudioSettings) -> None:
