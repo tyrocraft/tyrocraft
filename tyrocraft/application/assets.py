@@ -21,6 +21,8 @@ from ..core.nosql_engine import (
     open_engine,
     open_store,
     resolve_store,
+    same_store,
+    store_exists,
     store_file,
     store_problem,
 )
@@ -143,10 +145,7 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
     location = resolve_store(ctx.root, target.strip())
     assert location is not None
     problem = store_problem(location, creatable=True)
-    if (
-        not problem
-        and Path(store_file(location)).resolve() == Path(store_file(ctx.store)).resolve()
-    ):
+    if not problem and same_store(location, ctx.store):
         problem = "it is the store in use"
     if problem:
         raise Invalid(f"Target store: {problem}")
@@ -161,7 +160,7 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
                     if c not in NOT_COPIED and (n := source.count(c))
                 }
         # Before its format is looked at: a store that isn't copied to mustn't be upgraded
-        if Path(store_file(location)).is_file():
+        if store_file(location) != ":memory:" and store_exists(location):
             with open_engine(location, auto_create_dir=False) as existing:
                 check_empty(existing)
                 check_not_newer(existing)

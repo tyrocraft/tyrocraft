@@ -35,6 +35,7 @@ from ..core.nosql_engine import (
     StoreFormatError,
     open_engine,
     open_store,
+    store_exists,
     store_file,
     store_problem,
 )
@@ -85,8 +86,10 @@ def _file_id(store: str) -> Optional[Tuple[int, int]]:
 
 def _check_store(store: str) -> None:
     """Upgrade the store at a location if need be, or say at once that it can't be used."""
-    if Path(store_file(store)).is_file():
+    if store_file(store) != ":memory:":
         try:
+            if not store_exists(store):
+                return
             open_store(store, auto_create_dir=False).close()
         except StoreFormatError as e:
             raise SettingsError({"store": str(e)}) from e
@@ -116,9 +119,8 @@ def _settings_in_store(
     location = initial.resolve_store(root, initial.store)
     if location is None or store_file(location) == ":memory:":
         return None
-    exists = Path(store_file(location)).is_file()
     moves = settings_path is not None and settings_path.is_file() and not reads
-    if not (exists or moves) or store_problem(location, creatable=True):
+    if store_problem(location, creatable=True) or not (moves or store_exists(location)):
         return None
     with open_store(location, auto_create_dir=False) as store:
         with store.transaction():

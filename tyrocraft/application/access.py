@@ -25,9 +25,12 @@ from ..core.nosql_engine import (
     SQLCIPHER_SCHEME,
     SQLITE_SCHEME,
     NoSQLEngine,
+    beside,
+    is_database,
     is_open_store,
     is_sqlite_store,
     open_store,
+    store_exists,
     store_file,
 )
 from ..core.user_folder import only_one_process
@@ -87,6 +90,8 @@ def now() -> datetime:
 def location(settings_path: Optional[Path], store: str) -> Optional[str]:
     """Where a project's :class:`Access` is: beside its settings, else beside its store;
     encrypted if the store is, with the same key."""
+    if is_database(store):  # for every machine that uses it
+        return beside(store, "access")
     scheme = SQLCIPHER_SCHEME if store.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
     if settings_path is not None:
         return f"{scheme}{settings_path.resolve().parent / ACCESS_FILE}"
@@ -117,6 +122,8 @@ def _session_over(session: Dict[str, Any]) -> bool:
 
 def _as_it_is(location: str) -> str:
     """The users of a project that went back to an unencrypted store stay encrypted."""
+    if is_database(location):
+        return location
     file = Path(store_file(location))
     if location.startswith(SQLCIPHER_SCHEME) or not file.stat().st_size or is_sqlite_store(file):
         return location
@@ -178,6 +185,8 @@ class Access:
 
     def _file(self) -> Optional[Tuple[int, int]]:
         """Which file the store is now; None: there is none."""
+        if self.location is not None and is_database(self.location):
+            return (0, 0) if self._opened or store_exists(self.location) else None
         try:
             found = os.stat(store_file(self.location or ""))
         except OSError:
@@ -203,10 +212,12 @@ class Access:
                 if found is None:
                     if not create:
                         return None
-                    path = Path(store_file(self.location))
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    os.close(os.open(path, os.O_CREAT, 0o600))  # nobody else reads who has access
-                    found = self._file()
+                    if not is_database(self.location):
+                        path = Path(store_file(self.location))
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        # Nobody else reads who has access
+                        os.close(os.open(path, os.O_CREAT, 0o600))
+                    found = self._file() or (0, 0)
                 if self._opened is None:
                     if _encrypt(self.location):
                         found = self._file()
@@ -457,7 +468,7 @@ def _release_claims_in(ctx: "AppContext", name: str) -> None:
         return
     except ApplicationError:
         pass
-    if store_file(ctx.store) != ":memory:" and Path(store_file(ctx.store)).is_file():
+    if store_exists(ctx.store):
         by = caller().name
         if released := EscalationStore(ctx.run_store()).release_claims(name, by):
             logger.info("%d requests that %s had claimed are open again", released, name)

@@ -11,11 +11,10 @@ import logging
 import threading
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.log_handler import DEFAULT_LOG_COLLECTION, QueuedLogHandler, last_log_seq
-from ..core.nosql_engine import NoSQLEngine, open_store, store_file
+from ..core.nosql_engine import NoSQLEngine, open_store, store_exists
 from ..core.status_logger import STATUS_LOGGER_NAME, WorkflowStatusLogger, current_run_id
 from .errors import BadRequest
 from .models import LogEntry, LogPage
@@ -207,7 +206,7 @@ def logs(
         caller().check("server_log", ctx.group)
         ctx.groups.flush_server_log()
         location = ctx.groups.server_log()
-        if location is None or not Path(store_file(location)).is_file():
+        if location is None or not store_exists(location):
             return LogPage(
                 records=[],
                 next_after=0,

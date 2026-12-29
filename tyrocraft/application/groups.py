@@ -24,6 +24,9 @@ from ..core.nosql_engine import (
     SQLCIPHER_SCHEME,
     SQLITE_SCHEME,
     StoreFormatError,
+    beside,
+    drop_store,
+    is_database,
     open_store,
     store_file,
 )
@@ -40,7 +43,13 @@ from .errors import (
     Unavailable,
 )
 from .logs import ProjectLogs, logged_for
-from .project_settings import SETTINGS_FILE, SettingsError, create_served_project
+from .project_settings import (
+    SETTINGS_FILE,
+    SettingsError,
+    StudioSettings,
+    create_served_project,
+    save_settings,
+)
 from .roles import DEFAULT_GROUP, acting_as, caller
 
 if TYPE_CHECKING:
@@ -115,7 +124,23 @@ class Groups:
         location = self.default.access.location
         if location is None:
             raise Unavailable("Groups need a project with a settings file or a store in a file")
+        if is_database(location):  # the groups' settings files name their schemas
+            path = self.default.settings_path
+            if path is None:
+                raise Unavailable("Groups need a project with a settings file")
+            return path.resolve().parent / "groups"
         return Path(store_file(location)).parent / "groups"
+
+    def _make_files(self, group_id: str) -> None:
+        """Make the group's folder with its settings file: that of an encrypted project, or in a
+        database, whose groups another machine may have made, one with the group's schema."""
+        folder = self.folder() / group_id
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if is_database(self.default.store):
+            settings = StudioSettings(store=beside(self.default.store, group_id), assets="store")
+            save_settings(folder / SETTINGS_FILE, settings)
+        else:
+            create_served_project(folder / SETTINGS_FILE)
 
     # ------------------------------------------------------------------ their projects
 
@@ -155,6 +180,8 @@ class Groups:
         from .context import AppContext
 
         default = self.default
+        if is_database(default.store) and not (self.folder() / group_id / SETTINGS_FILE).is_file():
+            self._make_files(group_id)
         ctx = AppContext.from_settings(settings_path=self.folder() / group_id / SETTINGS_FILE)
         ctx.join(self, group_id)
         ctx.login, ctx.run_worker = default.login, default.run_worker
@@ -230,6 +257,8 @@ class Groups:
         location = self.default.access.location
         if location is None:
             return None
+        if is_database(self.default.store):
+            return beside(self.default.store, "server")
         scheme = SQLCIPHER_SCHEME if location.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
         return f"{scheme}{self.folder().parent / SERVER_LOG}"
 
@@ -287,8 +316,7 @@ class Groups:
         group_id: str = uuid.uuid4().hex[:12]
         folder = self.folder() / group_id
         try:
-            folder.mkdir(mode=0o700, parents=True)
-            create_served_project(folder / SETTINGS_FILE)
+            self._make_files(group_id)
             with store.transaction():
                 self._check_name(name)  # nobody took it meanwhile
                 created = {"group_id": group_id, "name": name, "created_at": now().isoformat()}
@@ -346,6 +374,12 @@ class Groups:
         folder = self.folder() / group_id
         with self._guard:
             self._close(group_id)
+            if is_database(self.default.store):
+                try:
+                    drop_store(beside(self.default.store, group_id))
+                except Exception:
+                    logger.exception("The data of a deleted group can't be removed")
+                    return
             shutil.rmtree(folder, ignore_errors=True)
         store = self.default.access.store()
         if folder.exists() or store is None:
