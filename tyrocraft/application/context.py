@@ -61,6 +61,7 @@ from .project_settings import (
     settings_lock,
     store_settings,
     stored_settings,
+    usable_changes,
     with_stored,
 )
 from .roles import DEFAULT_GROUP
@@ -399,7 +400,9 @@ class AppContext:
                 if not found.get("in_file"):
                     settings = with_stored(self.settings, found)
                 elif self.settings_path is not None:
-                    settings = self.settings_seen_in_file = load_settings(self.settings_path)
+                    settings = self._moved_to_file(load_settings(self.settings_path))
+                    # Without what can't be used: a save names it then
+                    self.settings_seen_in_file = settings
                 else:
                     return
             except SettingsError as e:
@@ -419,6 +422,19 @@ class AppContext:
                 self.apply(settings, keep_client=keep, trusted=found["send_key"])
                 if not first:
                     logger.info("Settings changed by another process")
+
+    def _moved_to_file(self, file: StudioSettings) -> StudioSettings:
+        """The settings of the ``file`` that another process moved them to, with those in effect
+        where they can't be used. Raises ``SettingsError`` if the move itself can't be followed."""
+        now = file.to_dict()
+        values = {n: v for n, v in now.items() if v != getattr(self.settings, n)}
+        usable = usable_changes(self.settings, values, self.root)
+        bad = {name: "can't be used" for name in values if name not in usable}
+        if "assets" in bad:
+            raise SettingsError(bad)
+        if bad:
+            logger.warning("Changed settings that can't be used: %s", ", ".join(bad))
+        return replace(self.settings, **usable)
 
     def key_confirmed(self) -> bool:
         """Whether the API key may go to the server of the base URL, also if there is no key in

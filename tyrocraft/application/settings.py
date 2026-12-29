@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
@@ -47,6 +47,7 @@ from .project_settings import (
     load_settings,
     settings_lock,
     store_settings,
+    usable_changes,
 )
 from .roles import ADMIN, DEFAULT_GROUP, at_least, caller, confirm
 from .visibility import mark_scheduled
@@ -276,11 +277,12 @@ def _save(
         settings_lock(ctx.settings_path, make_folder=ctx.group == DEFAULT_GROUP),
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
+        unused: Dict[str, Any] = {}
         try:
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
             limits = latest_limits(ctx.settings, ctx.settings_path, ctx.store, ctx.run_store)
-            changed, hidden = _take_over(ctx, ctx.settings_path, partial)
+            changed, hidden, unused = _take_over(ctx, ctx.settings_path)
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
                 raise Invalid("The settings in the store can't be read", e.errors) from e
@@ -290,6 +292,8 @@ def _save(
             latest = {name: getattr(limits, name) for name in SERVER_WIDE_SETTINGS}
             if any(getattr(ctx.settings, name) != limit for name, limit in latest.items()):
                 ctx.apply(replace(ctx.settings, **latest), keep_client=True, trusted=False)
+            if partial:  # it keeps those in the store
+                hidden = [name for name in hidden if name not in unused]
             if hidden or (changed and not partial and replaces is None):
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
@@ -299,22 +303,26 @@ def _save(
                         else "load the settings again"
                     )
                 )
-        if partial:
-            document = {**ctx.settings.to_dict(), **document}
-        return _save_settings(ctx, document, send_key, replaces)
+        if not partial:
+            return _save_settings(ctx, document, send_key, replaces)
+        base = replace(ctx.settings, **unused)
+        return _save_settings(ctx, {**base.to_dict(), **document}, send_key, replaces, base)
 
 
-def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str], List[str]]:
+def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str], Dict[str, Any]]:
     """Put into effect what another process or an editor changed in the settings file since this
     one last read it, except where a flag counts or the value can't be used: the names of the
     settings that changed, and of those among them that saving would overwrite all the same.
+
+    And the settings in the store that this process doesn't use, as it was started with folders of
+    its own: what it saves replaces them, so a save of some settings has to keep them.
 
     Raises:
         SettingsError: The file, or the settings in the store that it points to, can't be read
         Conflict: The settings moved into the store or out of it, which takes a restart
     """
     if not path.is_file():
-        return [], []
+        return [], [], {}
     mine, seen = ctx.settings, ctx.settings_seen_in_file
     in_store = mine.assets == "store"  # then they are up to date (AppContext.refresh_settings)
     now, found = kept_settings(path, ctx.store, ctx.run_store)
@@ -327,58 +335,28 @@ def _take_over(ctx: "AppContext", path: Path, partial: bool) -> Tuple[List[str],
             "to use the settings from there"
         )
     changed = [name for name, value in now.to_dict().items() if value != getattr(seen, name)]
-    # Started with folders of its own, a process doesn't use the settings in the store. What it
-    # saves replaces them, so a save of some of them keeps the others that can be used here
-    unused = seen.assets == "store" and not in_store and partial
     taken = {
-        name: value
-        for name, value in now.to_dict().items()
-        if name not in ctx.flags
-        and value != getattr(mine, name)
-        and (getattr(mine, name) == getattr(seen, name) or unused and name not in SERVER_SETTINGS)
+        name: getattr(now, name)
+        for name in changed
+        if name not in ctx.flags and getattr(mine, name) == getattr(seen, name)
     }
-    usable = _usable(mine, taken, ctx.root)
-    if "base_url" in taken and "base_url" not in usable:  # else the old server gets the new key
-        usable = {n: v for n, v in usable.items() if n not in ("api_key_env", "model")}
+    usable = usable_changes(mine, taken, ctx.root)
     if bad := [name for name in taken if name not in usable]:
-        logger.warning("Kept settings that can't be used here: %s", ", ".join(bad))
+        logger.warning("Changed settings that can't be used: %s", ", ".join(bad))
     taken = usable
     if taken:
         # Not trusted: nobody confirmed that a new server gets the API key
         ctx.apply(replace(mine, **taken), trusted=False)
         logger.info("Settings changed in the file: %s", ", ".join(taken))
     ctx.settings_seen_in_file = now
-    kept = ctx.settings
-    return changed, [n for n in changed if getattr(kept, n) != getattr(now, n)]
-
-
-def _usable(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[str, Any]:
-    """Those of ``values`` that can be put into ``mine`` without a new problem, also with another
-    setting: a model needs its base URL."""
-
-    def problems(settings: StudioSettings) -> Set[str]:
-        try:
-            return set(settings.problems(root))
-        except (OSError, RuntimeError, ValueError):  # a path that is none
-            return {"?"}
-
-    known = problems(mine)
-
-    def fits(some: Dict[str, Any]) -> bool:
-        return not (problems(replace(mine, **some)) - (known - set(some)))
-
-    if fits(values):
-        return values
-    blamed = problems(replace(mine, **values))
-    values = {name: value for name, value in values.items() if name not in blamed}
-    if fits(values):
-        return values
-    usable: Dict[str, Any] = {}
-    while more := next(
-        (n for n in values if n not in usable and fits({**usable, n: values[n]})), None
-    ):  # one by one, as one may need another
-        usable[more] = values[more]
-    return usable
+    kept, unused = ctx.settings, {}
+    if now.assets == "store" and not in_store:
+        unused = {
+            name: value
+            for name, value in now.to_dict().items()
+            if name not in SERVER_SETTINGS and name not in ctx.flags
+        }
+    return changed, [n for n in changed if getattr(kept, n) != getattr(now, n)], unused
 
 
 def _readable(path: Optional[Path]) -> bool:
@@ -389,9 +367,15 @@ def _readable(path: Optional[Path]) -> bool:
 
 
 def _save_settings(
-    ctx: "AppContext", document: Any, send_key: bool, replaces: Optional[str]
+    ctx: "AppContext",
+    document: Any,
+    send_key: bool,
+    replaces: Optional[str],
+    base: Optional[StudioSettings] = None,
 ) -> SettingsView:
-    before, in_process = ctx.settings, caller().user_id is None
+    """``base``: the settings that ``document`` changes, if they aren't those in effect."""
+    in_effect, in_process = ctx.settings, caller().user_id is None
+    before = base or in_effect
     if replaces is not None and replaces != before.version():
         raise Conflict("Somebody else changed the settings meanwhile: load them again")
     try:
@@ -434,7 +418,7 @@ def _save_settings(
     try:
         keep_settings(ctx, settings)
     except Exception:
-        ctx.apply(before, trusted=False)  # its server is one already if it was confirmed
+        ctx.apply(in_effect, trusted=False)  # its server is one already if it was confirmed
         raise
     ctx.settings_seen_in_file = settings
     if changed:

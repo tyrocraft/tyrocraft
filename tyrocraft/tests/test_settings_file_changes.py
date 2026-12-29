@@ -2,6 +2,7 @@
 
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -11,7 +12,7 @@ from tyrocraft import cli
 from tyrocraft.application import settings as settings_uc
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict, Invalid
-from tyrocraft.application.project_settings import load_settings, settings_lock
+from tyrocraft.application.project_settings import load_settings, settings_lock, stored_settings
 
 
 @pytest.fixture
@@ -196,7 +197,7 @@ def test_a_command_with_flags_on_a_project_in_the_store(
         if whole:
             settings_uc.save_settings(ctx, {"store": "runs.sqlite", "max_jobs": 3})
         else:
-            settings_uc.import_settings(ctx, {"max_jobs": 3})
+            settings_uc.import_settings(ctx, {"max_jobs": 3, "mcp": None})
         kept = load_settings(in_store)
         assert (kept.max_jobs, kept.max_token_days) == (3, 9)
         assert (kept.log_retention_days, kept.model) == ((None, None) if whole else (5, "flag"))
@@ -285,7 +286,7 @@ def test_a_command_with_flags_and_another_store(
         if whole:
             settings_uc.save_settings(ctx, {"store": "runs.sqlite", "max_jobs": 3})
         else:
-            settings_uc.import_settings(ctx, {"max_jobs": 3})
+            settings_uc.import_settings(ctx, {"max_jobs": 3, "mcp": None})
         assert load_settings(in_store).max_jobs == 3
     finally:
         ctx.close()
@@ -339,3 +340,54 @@ def test_the_old_server_doesnt_get_the_key_of_a_new_one(
     kept = load_settings(path)
     assert (kept.base_url, kept.model) == (old["base_url"], old["model"])
     assert (kept.api_key_env, kept.max_jobs) == ("OPENAI_API_KEY", 2)
+
+
+@pytest.mark.parametrize("bad", [{}, {"max_jobs": -1, "mcp": None}])
+def test_a_refused_import_changes_nothing_in_the_store_or_in_effect(
+    in_store: Path, bad: Any
+) -> None:
+    """Without ``mcp``: a project with files can't keep the configuration in the store."""
+    own = AppContext.from_settings(
+        settings_path=in_store, workflows_dir=in_store.parent / "workflows"
+    )
+    try:
+        before, text = own.settings, in_store.read_text()
+        with pytest.raises(Invalid) as refused:
+            settings_uc.import_settings(own, {"log_retention_days": 4, **bad})
+        assert list(refused.value.errors or {}) == ["max_jobs" if bad else "mcp"]
+        # The limit counts for every process
+        assert own.settings == replace(before, max_token_days=9) and own.llm_client is None
+        assert in_store.read_text() == text
+        assert stored_settings(own.run_store()) is not None
+        (in_store.parent / "mcp.json").write_text(json.dumps({"mcpServers": {}}))
+        settings_uc.import_settings(own, {"mcp": "mcp.json"})
+        assert (load_settings(in_store).mcp, own.settings.model) == ("mcp.json", "kept")
+    finally:
+        own.close()
+
+
+@pytest.mark.parametrize("bad", [{"base_url": "http://x:abc/v1"}, {"schemas": ["missing"]}])
+def test_a_move_to_files_isnt_undone_for_a_bad_value(in_store: Path, bad: Any) -> None:
+    slow, other = (AppContext.from_settings(settings_path=in_store) for _ in range(2))
+    try:
+        document = {**other.settings.to_dict(), "assets": "files", "mcp": None}
+        settings_uc.save_settings(other, document)
+        _edit(in_store, analytics_last_runs=7, api_key_env="NEW_KEY", **bad)
+        with pytest.raises(Conflict, match=next(iter(bad))):
+            settings_uc.import_settings(slow, {"max_jobs": 3})
+        if "base_url" in bad:
+            assert slow.settings.api_key_env == "OPENAI_API_KEY"
+        settings_uc.import_settings(slow, {"max_jobs": 3})
+        kept = load_settings(in_store)
+        assert (kept.assets, kept.analytics_last_runs, kept.max_jobs) == ("files", 7, 3)
+        assert kept.base_url == "http://kept.example/v1"
+    finally:
+        slow.close()
+        other.close()
+
+
+def test_a_path_of_nobody_is_named(ctx: AppContext) -> None:
+    for name in ("workflows", "mcp", "model_registry"):
+        with pytest.raises(Invalid) as refused:
+            settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: "~nosuchuser/x"})
+        assert list(refused.value.errors or {}) == [name]

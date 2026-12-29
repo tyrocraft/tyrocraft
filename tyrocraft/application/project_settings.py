@@ -14,7 +14,7 @@ import re
 import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from .. import __version__
@@ -109,6 +109,7 @@ ADMIN_SETTINGS = frozenset(
 #: What counts for the whole server, thus only in its own project, the group ``default``. It
 #: doesn't move to another project with ``settings export``
 SERVER_WIDE_SETTINGS = ("max_token_days",)
+_NO_PATH = "not a path that can be used: is there such a user?"
 #: What the settings file says once they are in the store
 IN_STORE_NOTE = "The other settings are in the store: tyrocraft settings get, or the Studio"
 
@@ -523,7 +524,10 @@ class StudioSettings:
 
     def with_mcp_document(self, root: Path) -> "StudioSettings":
         """These settings with the content of the MCP configuration instead of its path."""
-        path = self.resolve(root, self.mcp)
+        try:
+            path = self.resolve(root, self.mcp)
+        except RuntimeError as e:
+            raise SettingsError({"mcp": _NO_PATH}) from e
         inline = (self.mcp or "").lstrip().startswith("{")
         if path is None or inline or not _holds(Path.is_file, path):
             return self
@@ -580,12 +584,16 @@ class StudioSettings:
             (root / (folder if isinstance(folder, str) else folder[0])).mkdir(exist_ok=True)
         return replace(self, **unset)
 
-    def problems(self, root: Path) -> Dict[str, str]:
-        """Each field that can't be used as it is, and why (missing paths, ...)."""
+    def _path_problems(self, root: Path) -> Dict[str, str]:
+        """The part of :meth:`problems` about stores, files and folders."""
         errors: Dict[str, str] = {}
         for name in ("store", "model_registry"):
-            location = self.resolve_store(root, getattr(self, name))
-            if location is not None and (problem := store_problem(location, name == "store")):
+            try:
+                location = self.resolve_store(root, getattr(self, name))
+                problem = location and store_problem(location, name == "store")
+            except (OSError, RuntimeError, ValueError):  # no such user, a null byte
+                problem = _NO_PATH
+            if problem:
                 errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]
         if self.mcp and self.mcp.lstrip().startswith("{"):
@@ -599,17 +607,30 @@ class StudioSettings:
         else:
             checks += [("mcp", self.mcp, Path.is_file, "file")]
         for name, value, exists, kind in checks:
-            path = self.resolve(root, value)
+            try:
+                path = self.resolve(root, value)
+            except RuntimeError:
+                errors[name] = _NO_PATH
+                continue
             if path is not None and not _holds(exists, path):
                 errors[name] = f"no {kind} at {path}"
         for name in ("schemas", "prompts"):
-            missing = [
-                str(p)
-                for v in getattr(self, name)
-                if not _holds(Path.is_dir, p := root / Path(v).expanduser())
-            ]
+            try:
+                missing = [
+                    str(p)
+                    for v in getattr(self, name)
+                    if not _holds(Path.is_dir, p := root / Path(v).expanduser())
+                ]
+            except RuntimeError:
+                errors[name] = _NO_PATH
+                continue
             if missing:
                 errors[name] = f"no directory at {', '.join(missing)}"
+        return errors
+
+    def problems(self, root: Path) -> Dict[str, str]:
+        """Each field that can't be used as it is, and why (missing paths, ...)."""
+        errors = self._path_problems(root)
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
         limit = self.max_builder_workflows or MAX_BUILDER_WORKFLOWS
@@ -646,6 +667,29 @@ def _holds(check: Callable[[Path], bool], path: Path) -> bool:
         return check(path)
     except (OSError, ValueError):
         return False
+
+
+def usable_changes(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[str, Any]:
+    """Those of ``values`` that can be put into ``mine`` without a new problem, also with another
+    setting: a model needs its base URL. Without a new base URL, its API key and model aren't
+    taken either: the old server would get the new key."""
+    known = set(mine.problems(root))
+
+    def new_problems(some: Dict[str, Any]) -> Set[str]:
+        return set(replace(mine, **some).problems(root)) - (known - set(some))
+
+    if not (blamed := new_problems(values)):
+        return values
+    usable = {name: value for name, value in values.items() if name not in blamed}
+    if new_problems(usable):  # with other settings: one by one, as one may need another
+        rest, usable = usable, {}
+        while more := next(
+            (n for n in rest if n not in usable and not new_problems({**usable, n: rest[n]})), None
+        ):
+            usable[more] = rest[more]
+    if "base_url" in values and "base_url" not in usable:
+        return {n: v for n, v in usable.items() if n not in ("api_key_env", "model")}
+    return usable
 
 
 def load_settings(path: Path) -> StudioSettings:
