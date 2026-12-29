@@ -8,6 +8,7 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 |---|---|
 | `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
 | `sqlcipher:///path` | `SQLCipherEngine`: an [encrypted](#encrypted-stores) SQLite file |
+| `postgresql://user@host/database?schema=name` | `PostgresEngine`: a schema in [PostgreSQL](#postgresql), for several machines |
 | an existing file, whatever its name | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
 | a new or empty file ending in `.json`, and `":memory:"` | `TinyDBEngine` |
 | any other new or empty file | `SQLiteEngine` |
@@ -67,13 +68,44 @@ tyrocraft studio
 
 `../old` is the folder you came from. Delete it, and its backups, once everything works: they aren't encrypted. A project of an earlier version whose workflows are in the store already needs only `tyrocraft store copy sqlcipher:///encrypted.sqlite`, and that location as its store in the settings.
 
+## PostgreSQL
+
+SQLite is the right store for a Studio on one machine, whatever its size. PostgreSQL is for workers on several machines. It needs the `postgres` extra (`pip install -e ".[postgres]"` in a checkout; the container image has it) and PostgreSQL 15 or newer.
+
+1. Create a database and a login that owns it:
+
+   ```sql
+   CREATE ROLE tyrocraft LOGIN PASSWORD '...';
+   CREATE DATABASE tyrocraft OWNER tyrocraft ENCODING 'UTF8' TEMPLATE template0;
+   ```
+
+2. Put the password into `TYROCRAFT_STORE_PASSWORD`, or `file:PATH` with the path of a file that has it. The usual places of PostgreSQL (`PGPASSWORD`, `~/.pgpass`) work too. A location with a password is refused, as locations are in settings and logs.
+3. Name the store in the project's `studio.json`:
+
+   ```json
+   {"assets": "store", "store": "postgresql://tyrocraft@db.example.com/tyrocraft"}
+   ```
+
+4. Start the Studio with `--settings studio.json`. It creates its tables. To bring a project along, run `tyrocraft store copy postgresql://tyrocraft@db.example.com/tyrocraft` in it before step 3, with the Studio stopped. It copies one project, without its users and groups. The same command with a `sqlite:///` or `sqlcipher:///` location brings it back.
+
+**What is where.** The option `schema` (default `tyrocraft`) names the project's schema. Others belong to it: `tyrocraft_access` (users, tokens, groups), `tyrocraft_server` (the server's log) and one per [group](access.md#groups). Several Studios can share a database if each has a `schema` of its own.
+
+**Security.** Everything in the database can be read by whoever administers it.
+
+- A connection to another machine needs TLS. By default the server's certificate is checked against the authorities that your machine trusts. For an authority of your own, add `&sslmode=verify-full&sslrootcert=/path/ca.crt`. `sslmode=require` encrypts without a check of who answers. Anything less is refused.
+- Encryption at rest is a matter of the database: an encrypted disk, or that of your provider.
+
+**When the connection is lost**, the Studio and the workers try for 30 seconds to get it back. What was being written in that moment fails, and a run with it, with the reason; nothing is stored by halves. You can [resume](running-workflows.md) such a run. A pooler such as PgBouncer has to work per transaction or session, not per statement.
+
+Why it is built this way: [ADR 0002](../adr/0002-postgresql.md).
+
 ## Backup
 
-`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key: keep a copy of the key too, but elsewhere. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`.
+`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key: keep a copy of the key too, but elsewhere. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`. For PostgreSQL, use its own tools: `pg_dump --schema 'tyrocraft*' DATABASE > backup.sql` has the project with its users and all groups.
 
 ## The NoSQLEngine interface
 
-`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine`, `SQLiteEngine` and `SQLCipherEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). All are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
+`NoSQLEngine` (`tyrocraft.core.nosql_engine`) is the abstract document store; `TinyDBEngine`, `SQLiteEngine`, `SQLCipherEngine` and `PostgresEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). All are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
 
 **Methods**:
 - `insert(collection, document)`: Insert a single document, returns document ID
@@ -91,12 +123,13 @@ tyrocraft studio
 - `drop_collection(collection)`: Remove an entire collection
 - `list_collections()`: List all collection names
 - `close()`: Close database connection
-- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite)
-- `snapshot()`: Context manager whose reads all see one state while others write (SQLite), or `None` if the engine can't
+- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite, across machines for PostgreSQL)
+- `snapshot()`: Context manager whose reads all see one state while others write (SQLite, PostgreSQL), or `None` if the engine can't
 - `optimize()`: Speed up queries, for regular maintenance (SQLite samples its indexes to choose the best one; TinyDB does nothing). The Studio and workers call it about once an hour; call it yourself for a store only your application uses
+- `undone(error)`: Whether the error is a lost connection in a transaction of which nothing was stored (PostgreSQL), so that it can be done again
 - `refresh()`: Drop cached data so the next read sees other processes' writes (TinyDB clears its query caches; SQLite needs nothing)
 
-**Query Operators** (TinyDB and SQLite implementations):
+**Query Operators:**
 - `$eq`: Equal (default if no operator specified)
 - `$gt`: Greater than
 - `$gte`: Greater than or equal

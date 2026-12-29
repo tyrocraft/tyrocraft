@@ -18,7 +18,8 @@ PYPROJECT = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text(encoding
 def test_every_imported_package_is_declared() -> None:
     project = PYPROJECT["project"]
     extras = project["optional-dependencies"]
-    requirements = project["dependencies"] + extras["openapi"] + extras["studio"]
+    needed = ("openapi", "studio", "postgres")
+    requirements = project["dependencies"] + [r for name in needed for r in extras[name]]
     declared = {re.split(r"[<>=!~\[; ]", r)[0].replace("-", "_") for r in requirements}
 
     imported = {}

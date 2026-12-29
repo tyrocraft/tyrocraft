@@ -100,9 +100,7 @@ def test_everything_comes_back_and_is_found(new: Callable[..., str]) -> None:
             assert [d["v"] for d in engine.find("c")] == ODD, with_index
             for n, value in enumerate(ODD):
                 same = [m for m, other in enumerate(ODD) if other == value]
-                assert [d["n"] for d in engine.find("c", {"v": value})] == same or value == {}, (
-                    value
-                )
+                assert [d["n"] for d in engine.find("c", {"v": {"$eq": value}})] == same, value
                 assert [d["n"] for d in engine.find("c", {"v": {"$in": [value]}})] == same, value
                 assert n not in [d["n"] for d in engine.find("c", {"v": {"$ne": value}})], value
                 engine.update("c", {"n": n}, {"again": value})

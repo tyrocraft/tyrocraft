@@ -99,6 +99,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `node_executor.py`: NodeExecutor: runs one node by its type and applies its error handling.
   - `nodes/`: The node types: one module each, with a class that `NodeExecutor` inherits.
   - `nosql_engine.py`: Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
+  - `postgres_engine.py`: Stores in PostgreSQL (`postgresql://user@host/database?schema=name`).
   - `prebuilt_agent_component.py`: PrebuiltAgentComponent: an AgentComponent that loads its schemas and prompts by name.
   - `prompt_loader.py`: PromptLoader: cached prompt files and template rendering.
   - `recommendations.py`: Recommendations: what to change in a workflow, from its recorded runs.

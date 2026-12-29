@@ -95,8 +95,21 @@ secrets:
   tyrocraft_store_key: {file: ~/tyrocraft-key/store.key}
 ```
 
-- All of them share one store, which has to be SQLite **on a local disk of one machine**: SQLite's locks don't work reliably on network drives.
+- All of them share one store: with SQLite **on a local disk of one machine**, as its locks don't work reliably on network drives, or in PostgreSQL for [workers on several machines](#workers-on-several-machines).
 - SIGTERM hands a worker's runs back, and another one goes on with them. If a worker dies, that happens after its lease (30 seconds).
+
+### Workers on several machines
+
+Keep the project in [PostgreSQL](stores.md#postgresql). Each machine then needs only:
+
+- a folder with the same `studio.json`, which names the store. It may be empty otherwise: settings, workflows, users and groups are in the database. Workers make the groups' folders themselves.
+- `TYROCRAFT_STORE_PASSWORD`, and the keys that the workflows use, such as `OPENAI_API_KEY`
+- `TYROCRAFT_MCP_URL=https://studio.example.com/mcp`, if workflows use the framework's own tools: the Studio's address as this machine reaches it
+- a clock that is right within a few seconds, as from NTP
+
+Then run `tyrocraft worker --settings studio.json`. The workers share the runs. If one dies, another one goes on with its runs after 30 seconds.
+
+In the container, add `TYROCRAFT_STORE_PASSWORD=file:/run/secrets/store_password` with a secret of that name, and write `studio.json` into the volume before the first start. Without it, the container uses encrypted SQLite and needs no database.
 
 ## Health
 
