@@ -332,6 +332,15 @@ def test_a_stopping_studio_fails_no_run_that_calls_it(ctx: AppContext, monkeypat
     assert jobs == {asks: "queued", started[0]: "queued"}
 
 
+def test_no_worker_starts_for_a_group_that_is_opened_at_the_end(ctx: AppContext) -> None:
+    with TestClient(ctx.app):  # type: ignore[attr-defined]
+        groups.create_group(ctx, "early")
+        ctx.hand_back()
+        groups.create_group(ctx, "late")
+        started = {name: _in(ctx, name)._worker is not None for name in ("early", "late")}
+    assert started == {"early": True, "late": False}
+
+
 def test_whoever_isnt_logged_in_learns_no_names(ctx: AppContext) -> None:
     http = TestClient(ctx.app)  # type: ignore[attr-defined]
     for token in ("junk", "tyro_junk", "tyrorun_junk"):

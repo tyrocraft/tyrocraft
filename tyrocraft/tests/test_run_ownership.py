@@ -24,9 +24,10 @@ from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict
 from tyrocraft.interfaces import commands
 from tyrocraft.interfaces.client import LocalClient
-from tyrocraft.runtime.worker import JOBS_COLLECTION
+from tyrocraft.runtime.worker import JOBS_COLLECTION, JobQueue
 from tyrocraft.studio import create_app
 from tyrocraft.tests.test_example_workflows import EXAMPLES_DIR
+from tyrocraft.tests.test_mcp_tools import _workflow
 
 FLOW = "expense_approval.json"
 MAIN = "from tyrocraft.cli import main; main()"
@@ -283,6 +284,53 @@ def test_no_worker_takes_what_a_stopping_studio_handed_back(
     time.sleep(0.5)
     jobs = ctx.run_store().find(JOBS_COLLECTION)
     assert {job["run_id"]: job["status"] for job in jobs} == dict.fromkeys(ids, "queued")
+
+
+def test_a_request_that_waits_for_a_worker_ends_when_the_studio_stops(
+    contexts: Callable[[], AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = contexts()
+    monkeypatch.setattr(JobQueue, "claim", lambda *_: None)  # the worker is slow
+    ctx.worker()
+    request = threading.Thread(target=runs_uc.start_run, args=(ctx, FLOW, _input()))
+    request.start()
+    request.join(1)
+    assert request.is_alive()
+    ctx.hand_back()
+    request.join(5)
+    assert not request.is_alive()
+
+
+@pytest.mark.parametrize("handling", [{"strategy": "fail"}, {"max_retries": 1}])
+def test_a_run_whose_mcp_server_is_starting_is_handed_back(
+    project: Path, contexts: Callable[[], AppContext], handling: Dict[str, Any]
+) -> None:
+    """That its run is cancelled isn't a failure of the server."""
+    node = {
+        "node_id": "call",
+        "node_type": "tool",
+        "dependencies": [],
+        "tool_config": {"server": "slow", "tool": "any"},
+        "input_mapping": {},
+        "error_handling": {"strategy": "retry", **handling},
+    }
+    (project / "workflows" / "call.json").write_text(json.dumps(_workflow(node)))
+    ctx = contexts()
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    ctx.mcp_servers = {"slow": {"command": slow[0], "args": slow[1:]}}
+    run_id = str(runs_uc.start_run(ctx, "call.json", {}))
+    _wait_for(lambda: [n for n in runs_uc.get_run(ctx, run_id).nodes if n.status == "running"])
+    time.sleep(1)  # it waits for the server
+    began = time.monotonic()
+    ctx.hand_back()
+    ctx.close()
+    assert time.monotonic() - began < 6  # nor does it wait for the server any more
+
+    (after := contexts()).run_worker = False
+    run = runs_uc.get_run(after, run_id)
+    assert (run.status, run.error) == ("running", None)
+    [job] = after.run_store().find(JOBS_COLLECTION)
+    assert job["status"] == "queued"
 
 
 @pytest.mark.parametrize("run_worker", [True, False])

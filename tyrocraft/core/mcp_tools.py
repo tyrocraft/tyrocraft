@@ -538,6 +538,8 @@ class _Connection:
 
     async def close(self) -> None:
         self._stop.set()
+        if self._ready.cancel():  # it is still starting, and nobody waits for that any more
+            self._task.cancel()
         try:
             await asyncio.wait_for(self._task, 10)
         except Exception:  # noqa: BLE001 - best effort, includes TimeoutError
@@ -641,6 +643,9 @@ class MCPToolManager:
             except MCPConfigError:
                 raise
             except BaseException as e:
+                task = asyncio.current_task()
+                if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
+                    raise  # who waits for the server was cancelled: that isn't its failure
                 self._connections.pop(server, None)
                 if (wrong := _config_error(e)) is not None:
                     raise wrong from e

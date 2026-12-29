@@ -228,6 +228,8 @@ class Worker:
             return
         running = dict(self.jobs)
         for job, execution in running.values():
+            if job.get(HANDED_OVER):
+                continue  # cancelled already: a second time would disturb how it ends
             job[HANDED_OVER] = True
             try:
                 self._loop.call_soon_threadsafe(execution.cancel)

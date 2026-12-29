@@ -309,7 +309,7 @@ def create_app(
             if schedule_interval_seconds is not None:
                 schedules_uc.ship_schedules(project)
                 scheduler.start()
-            if project.run_worker:  # also picks up runs queued while no worker ran
+            if ctx.run_worker:  # also picks up runs queued while no worker ran
                 project.worker()
             return scheduler
 

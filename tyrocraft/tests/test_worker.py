@@ -96,6 +96,33 @@ def test_a_released_job_is_queued_again(queue: JobQueue) -> None:
     assert (queue.claim("w2") or {})["job_id"] == job_id
 
 
+def test_a_second_stop_doesnt_cancel_a_job_again(queue: JobQueue, monkeypatch: Any) -> None:
+    """The Studio stops its workers when it hands their runs back, and when it closes."""
+    monkeypatch.setattr("tyrocraft.runtime.worker.CANCEL_SECONDS", 0.2)
+    started = threading.Event()
+    seen: List[str] = []
+
+    async def execute(job: Any) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            await asyncio.sleep(1)  # it records something
+            seen.append("recorded")
+            raise
+
+    job_id = queue.enqueue("r1", "run", {})
+    worker = Worker(queue.store, execute)
+    worker.start()
+    assert started.wait(10)
+    worker.stop(release=True)
+    worker.stop(release=True)
+    worker.join(10)
+    assert seen == ["cancelled", "recorded"]
+    assert (queue.get(job_id) or {})["status"] == QUEUED
+
+
 def test_a_worker_executes_jobs_and_renews_their_lease(tmp_path: Path) -> None:
     store = SQLiteEngine(str(tmp_path / "jobs.db"))
     done: List[Dict[str, Any]] = []
