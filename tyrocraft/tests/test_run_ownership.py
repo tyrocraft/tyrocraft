@@ -534,6 +534,27 @@ def test_the_mcp_server_ends_on_sigterm_while_its_client_is_connected(project: P
         process.kill()
 
 
+@pytest.mark.parametrize("held", ["threading.Lock()", "threading._active_limbo_lock"])
+def test_a_signal_may_come_while_the_main_thread_holds_a_lock(held: str) -> None:
+    """One that closing needs, or that Python needs to start a thread."""
+    code = f"""
+import os, signal, threading, time
+from tyrocraft.cli import _exit_on_signals
+lock = {held}
+def close():
+    with lock:
+        print("closed", flush=True)
+_exit_on_signals(close)
+with lock:
+    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(0.01)
+time.sleep(60)
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=8)
+    assert (done.returncode, done.stdout) == (0, "closed\n"), done.stderr
+
+
 def test_the_commands_to_go_on_keep_every_option() -> None:
     args = argparse.Namespace(store="s.db", schemas=[Path("a"), Path("b c")], mcp=Path("m.json"))
     run = {"run_id": "r1", "escalations": []}

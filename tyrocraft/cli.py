@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import json
 import os
+import queue
 import shlex
 import signal
 import socket
@@ -781,16 +782,22 @@ def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
 
 def _exit_on_signals(close: Callable[[], None]) -> None:
     """End the process on SIGTERM and Ctrl-C, after ``close``. A stdio server waits for its
-    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself."""
+    client's next line in a thread that nothing can interrupt, so it wouldn't end by itself.
 
-    def end(*_: Any) -> None:
-        closing = threading.Thread(target=close, daemon=True)  # the signal may have come
-        closing.start()  # while this thread held a lock that closing needs
+    The signal only wakes a thread that waits for it. The main thread goes on, as it may have
+    been interrupted while it held a lock that closing needs, or that starting a thread needs."""
+    came: queue.SimpleQueue[None] = queue.SimpleQueue()  # its put() may interrupt itself
+
+    def end() -> None:
+        came.get()
+        closing = threading.Thread(target=close, daemon=True)
+        closing.start()
         closing.join(10)
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, end)
-    signal.signal(signal.SIGINT, end)
+    threading.Thread(target=end, name="exit-on-signal", daemon=True).start()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: came.put(None))
 
 
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

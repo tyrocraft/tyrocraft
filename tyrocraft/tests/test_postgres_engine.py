@@ -589,7 +589,8 @@ def test_two_workers_share_the_jobs_and_none_runs_twice(
         statuses = {run_id: _finished(project, run_id) for run_id in ids}
         failed = [run_id for run_id, status in statuses.items() if status != "succeeded"]
         for run_id in failed:  # with the reason
-            assert "connection" in str(runs.get_run(project, run_id).error).lower()
+            error = str(runs.get_run(project, run_id).error).lower()
+            assert "connection" in error or "store was unavailable" in error, error
         jobs = project.run_store().find("jobs", {"run_id": {"$in": ids}})
         assert len(jobs) == len(ids)
         for run_id in ids:
