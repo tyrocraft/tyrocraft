@@ -328,23 +328,56 @@ def test_a_new_name_each_time_doesnt_hide_refusals(ctx: AppContext) -> None:
 
 def test_whoever_has_a_token_cant_silence_its_warnings(ctx: AppContext) -> None:
     leaked = access.create_token(ctx, "leaked", "alex").token
+    second = access.create_token(ctx, "leaked, too", "alex").token
     thief = _from(ctx, "203.0.113.9", leaked)
     backdoor = thief.post("/api/tokens", json={"name": "backdoor"}).json()["token"]
-    for n, token in enumerate((leaked, backdoor)):  # from other addresses, too
-        http = _from(ctx, f"203.0.113.{n + 20}", token)
+    for token in (leaked, second, backdoor):
+        http = _from(ctx, "203.0.113.9", token)
         until = http.get("/api/logins").json()["until"]
-        assert http.post("/api/logins/seen", json={"until": until}).status_code == 200
-        assert http.get("/api/logins").json()["warnings"] == []
-    for own in (leaked, access.create_token(ctx, "mine", "alex").token):
-        mine = _from(ctx, "10.0.0.1", own)
-        found = mine.get("/api/logins").json()
-        assert [w["kind"] for w in found["warnings"]] == ["created"]
+        assert not http.post("/api/logins/seen", json={"until": until}).json()["warnings"]
     changes = access.token_changes(ctx, "alex").changes
-    assert "from 203.0.113.21 with curl" in changes[1].change
-    until = found["until"]
+    assert "from 203.0.113.9 with curl" in changes[0].change
+    mine = _from(ctx, "10.0.0.1", second)
+    found = mine.get("/api/logins").json()
+    assert [w["kind"] for w in found["warnings"]] == ["created"]
+    seen = {"until": found["until"]}
+    assert not mine.post("/api/logins/seen", json=seen).json()["warnings"]
+    assert mine.get("/api/logins").json()["warnings"] == []
+
+
+def test_refusals_that_go_on(ctx: AppContext) -> None:
+    """They can be dismissed while the program goes on, and warn again when there are far more."""
+    narrow = _from(ctx, "10.0.0.6", access.create_token(ctx, "n", "alex", max_role="viewer").token)
+    mine = _from(ctx, "10.0.0.1", access.create_token(ctx, "mine", "alex").token)
+
+    def tries(times: int) -> List[str]:
+        for _ in range(times):
+            narrow.get("/api/users")
+        return [w["text"] for w in mine.get("/api/logins").json()["warnings"]]
+
+    assert "6 times" in tries(6)[0]
+    until = mine.get("/api/logins").json()["until"]
+    tries(1)
     assert not mine.post("/api/logins/seen", json={"until": until}).json()["warnings"]
-    # With a login that has nothing to do with it, it counts everywhere
-    assert _from(ctx, "10.0.0.2", own).get("/api/logins").json()["warnings"] == []
+    _store(ctx).delete(uses.USES, {"address": "10.0.0.6"})  # as after 90 days
+    assert tries(42) == []
+    assert "50 times" in tries(1)[0]
+
+
+def test_one_of_many_places_that_comes_back_is_no_news(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(uses, "MOST_PLACES", 3)
+    monkeypatch.setattr(uses, "USE_EVERY", 0.0)
+    gone = access.create_token(ctx, "gone", "alex")
+    access.revoke_token(ctx, gone.token_id)
+    mine = _from(ctx, "10.0.0.1", access.create_token(ctx, "mine", "alex").token)
+    for n in range(5):
+        _from(ctx, f"10.0.1.{n}", gone.token).get("/api/workflows")
+    until = mine.get("/api/logins").json()["until"]
+    assert mine.post("/api/logins/seen", json={"until": until}).json()["warnings"] == []
+    _from(ctx, "10.0.1.0", gone.token).get("/api/workflows")
+    assert mine.get("/api/logins").json()["warnings"] == []
 
 
 def test_a_forgotten_program_warns_once(ctx: AppContext) -> None:

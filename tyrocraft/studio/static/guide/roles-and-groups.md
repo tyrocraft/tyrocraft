@@ -58,7 +58,7 @@ On the same page, **Where you are logged in** lists the browsers you are logged 
 A red dot on the person icon means that you should look: somebody made a token for you, a token that has ended is still tried, or a token tried what it may not do.
 
 1. If you don't know it, revoke the token, with its runs. **Log out** ends a browser's login.
-2. If it was you, or once you did that, click **I know about this**. The dot goes, and the list stays.
+2. If it was you, or once you did that, click **I know about this**. The dot goes, and the list stays. In another network, the Studio shows the warnings once more: somebody else can't hide them from you.
 
 Often it is harmless: a program on another computer that still has the old token, or your laptop in another network.
 

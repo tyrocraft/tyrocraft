@@ -91,12 +91,12 @@ Everybody makes and revokes their own tokens, whatever their role; for others, a
 The Studio shows everybody where their tokens and logins were used, below their tokens, and `tyrocraft logins list` does with `--server`: the address, the program, first and last use, and how many requests were refused as not allowed. It is one record for each place, not a log of requests: nothing of what was asked is kept.
 
 - **Warnings**, also as a red dot on the person icon: a token was made for you by somebody or from somewhere else than where you are looking; a token is still tried after it was revoked or has expired; a token tried five times what it may not do. The first is a reason to revoke it if it isn't yours. The second is often a program of your own that nobody told.
-- **I know about this** (`logins seen UNTIL`) ends the warnings so far. A token that has ended only warns again if it is tried from a new place. The record stays, and the changes to your access say when and from where that was said. If it was said with the token that the warning is about, or one that belongs together with it, it only counts at the same address: whoever stole the token can't silence the warning for you.
+- **I know about this** (`logins seen UNTIL`) ends the warnings so far, for the address where you say so: whoever stole a token can't silence the warning for you. At another address, you see them once more. A token that has ended only warns again if it is tried from a new place, one that tries what it may not do again at ten times as many. The record stays, and the changes to your access say when and from where that was said.
 - **Browsers** in which you are logged in are listed, and each can be logged out (`logins end LOGIN_ID`). That also covers logins with a link, which have no token.
 - **Who sees it:** everybody their own, super admins also that of others (`logins list --user alex`). A token with limits doesn't.
 - **How long:** 90 days after the last use, also what is known of revoked tokens. Deleting a user deletes it at once.
 - **What it can't tell.** Programs say themselves what they are. Somebody on your own computer or network has your address. Of an IPv6 address the network is kept (`/64`), as computers change the rest. For each token or login, 50 places are kept apart; those unused the longest are counted together.
-- **Behind a proxy**, the address is the one that the proxy adds last to `X-Forwarded-For`, which only counts if it comes from `--trusted-proxy`, or without that option from this machine. In a container without it, everybody has the address of the proxy.
+- **Behind a proxy**, the address is the one that the proxy adds last to `X-Forwarded-For`, which only counts if it comes from `--trusted-proxy`, or without that option from this machine. In a container without it, everybody has the address of the proxy: then somebody else can also end the warnings for you.
 
 ### A limit for the whole server
 

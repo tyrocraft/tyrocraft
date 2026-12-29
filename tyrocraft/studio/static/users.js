@@ -273,7 +273,7 @@ function activitySection() {
         el("p", {}, "If that isn't you or a program of yours, revoke the token if it still works, with its runs. If it is, or once you did, it needs no more warning."),
         el("button", { type: "button", onclick: async () => {
           const answer = await change(message, "POST", "api/logins/seen", { until });
-          if (answer) { activity = answer; draw(); shown.focus(); showSession(); announce("The warnings are gone"); }
+          if (answer) { activity = answer; draw(); shown.focus(); showSession(); announce(answer.warnings.length ? "There are new warnings" : "The warnings are gone"); }
         } }, icon("check"), "I know about this")) : null,
       logins.length ? [el("h4", {}, "Browsers you are logged in with"), el("table", { class: "runs plain" },
         el("thead", {}, el("tr", {}, ["Browser", "Since", "Last used", ""].map((h) => el("th", {}, h || el("span", { class: "sr-only" }, "Actions"))))),

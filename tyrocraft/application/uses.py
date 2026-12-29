@@ -34,6 +34,9 @@ USE_EVERY, REFUSAL_EVERY = 300.0, 10.0
 #: So many places are kept apart for each token or login; further ones are counted as one
 MOST_PLACES = 50
 OTHER_PLACES, OTHER_PROGRAMS = "other places", "other programs"
+#: From so many refusals on, a token gets a warning (one or two are a mistake), and again at ten
+#: times as many
+REFUSED_OFTEN = 5
 #: Why a token was refused, if not for what it may do
 ENDED_TOKEN = "ended"
 #: So many places are remembered in between
@@ -255,13 +258,34 @@ class Uses:
             if where["program"] != OTHER_PLACES:
                 _make_room(store, own)
             found = where | new | {"refused_at": None}
+            if others := store.find_one(USES, own | {"program": OTHER_PLACES}):
+                # It may be one of them that comes back, so it is no news
+                reasons = {n: others[n] for n in ("ended_at",) if others.get(n)}
+                found |= {"back": True, **reasons}
             store.insert(USES, found)
         change: Dict[str, Any] = {"last_at": moment}
         if refused:
             change |= {"refused": found["refused"] + refused, "refused_at": moment}
             if waiting.reason and not found.get(f"{waiting.reason}_at"):
                 change[f"{waiting.reason}_at"] = moment  # the first time
+            if kind == TOKEN and not waiting.reason:
+                _count(store, login_id, refused, moment)
         store.update(USES, where, change)
+
+
+def _count(store: NoSQLEngine, token_id: str, refused: int, moment: str) -> None:
+    """Count what a token tried and may not do, wherever that was, and since when it is often."""
+    token = store.find_one("tokens", {"token_id": token_id})
+    if token is None:
+        return
+    before = token.get("refused") or 0
+    often = REFUSED_OFTEN
+    while often <= before:
+        often *= 10
+    change: Dict[str, Any] = {"refused": before + refused}
+    if before + refused >= often:
+        change["refused_often_at"] = moment
+    store.update("tokens", {"token_id": token_id}, change)
 
 
 def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
