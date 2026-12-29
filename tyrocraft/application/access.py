@@ -98,27 +98,33 @@ class Access:
             if create:
                 raise Unavailable("Users need a project with a settings file or a store in a file")
             return None
-        with self._guard:
-            found = self._file()
-            if self._opened and self._opened[0] != found:  # deleted or replaced meanwhile
-                self._opened[1].close()
-                self._opened = None
-            if found is None:
-                if not create:
-                    return None
-                path = Path(store_file(self.location))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                os.close(os.open(path, os.O_CREAT, 0o600))  # nobody else reads who has access
+        outdated: Optional[NoSQLEngine] = None
+        try:
+            with self._guard:
                 found = self._file()
-            if self._opened is None:
-                self._opened = found, open_store(self.location, auto_create_dir=False)
-            return self._opened[1]
+                if self._opened and self._opened[0] != found:  # deleted or replaced meanwhile
+                    outdated, self._opened = self._opened[1], None
+                if found is None:
+                    if not create:
+                        return None
+                    path = Path(store_file(self.location))
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    os.close(os.open(path, os.O_CREAT, 0o600))  # nobody else reads who has access
+                    found = self._file()
+                if self._opened is None:
+                    self._opened = found, open_store(self.location, auto_create_dir=False)
+                return self._opened[1]
+        finally:
+            if (
+                outdated is not None
+            ):  # without the guard: it waits for a transaction that may need it
+                outdated.close()
 
     def close(self) -> None:
         with self._guard:
-            if self._opened:
-                self._opened[1].close()
-            self._opened = None
+            opened, self._opened = self._opened, None
+        if opened:
+            opened[1].close()
 
     # ------------------------------------------------------------------ reading
 
@@ -440,8 +446,10 @@ def create_token(
         NotFound: No such user
     """
     owner = _own_or_any(ctx, user)
-    if not isinstance(name, str) or not name.strip():
-        raise BadRequest("Give the token a name, such as what it is for")
+    if not isinstance(name, str) or not (
+        name.strip() and len(name) <= 100 and name.strip().isprintable()
+    ):
+        raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
     expires_at = _expiry(expires)
     if only_group is not None and only_group not in ctx.access.groups():
         raise BadRequest(f"There is no group {only_group!r}")
