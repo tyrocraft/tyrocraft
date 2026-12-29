@@ -210,9 +210,9 @@ class Access:
     def start_session(
         self, caller: Caller, replaces: Optional[str] = None, token_expires: Optional[str] = None
     ) -> str:
-        """A new session for ``caller``: the secret for the browser's cookie. The session the
+        """A new session for ``caller``: its random ID for the browser's cookie. The session the
         browser had (``replaces``) ends."""
-        secret, store = secrets.token_urlsafe(32), self.store(create=True)
+        session_id, store = secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         moment = now()
         with store.transaction():
@@ -226,7 +226,7 @@ class Access:
             store.insert(
                 "sessions",
                 {
-                    "hash": digest(secret),
+                    "hash": digest(session_id),
                     "user_id": caller.user_id,
                     "token_id": caller.token_id,
                     "token_expires": token_expires,
@@ -236,16 +236,16 @@ class Access:
                     "last_used_at": moment.isoformat(),
                 },
             )
-        return secret
+        return session_id
 
-    def session(self, secret: str) -> Caller:
+    def session(self, session_id: str) -> Caller:
         """Whose session it is, as they are now.
 
         Raises:
             Unauthorized: It has ended: by time or logout, with its token, or its user is disabled
         """
         store = self.store()
-        found = store.find_one("sessions", {"hash": digest(secret)}) if store else None
+        found = store.find_one("sessions", {"hash": digest(session_id)}) if store else None
         if (
             store is None
             or found is None
@@ -260,9 +260,9 @@ class Access:
             )
         return replace(person, token_id=found["token_id"])
 
-    def end_session(self, secret: str) -> None:
+    def end_session(self, session_id: str) -> None:
         if store := self.store():
-            store.delete("sessions", {"hash": digest(secret)})
+            store.delete("sessions", {"hash": digest(session_id)})
 
     def add_link(self, user_id: str) -> Tuple[str, str]:
         """A code that logs the user in once, and until when it works."""
@@ -547,7 +547,7 @@ def access_changes(ctx: "AppContext", limit: int = 100) -> models.AccessChanges:
 
 
 def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str]) -> str:
-    """Start a session with a personal token, or the code of a one-time link: its secret.
+    """Start a session with a personal token, or the code of a one-time link: its random ID.
     Raises ``Unauthorized``, ``BadRequest``."""
     if (asked.token is None) == (asked.code is None):
         raise BadRequest("Send either a token or a code")

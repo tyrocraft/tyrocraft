@@ -51,17 +51,17 @@ async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
     """Log a browser in with a personal token or a one-time code: it gets a session cookie."""
     asked = await request_model(request, LoginRequest)
     before = session_cookie(request, await run_in_threadpool(ctx.access.studio_id))
-    secret = await run_in_threadpool(access_uc.log_in, ctx, asked, before)
+    session_id = await run_in_threadpool(access_uc.log_in, ctx, asked, before)
     name = cookie_name(request, await run_in_threadpool(ctx.access.studio_id))
     response.set_cookie(
         name,
-        secret,
+        session_id,
         max_age=int(access_uc.SESSION_LONGEST.total_seconds()),
         secure=request.url.scheme == "https",
         httponly=True,
         samesite="strict",
     )
-    person = await run_in_threadpool(ctx.access.session, secret)
+    person = await run_in_threadpool(ctx.access.session, session_id)
     with acting_as(person):
         return await run_in_threadpool(access_uc.whoami, ctx)
 
@@ -70,8 +70,8 @@ async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
 async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
     """End this browser's session."""
     studio = await run_in_threadpool(ctx.access.studio_id)
-    if secret := session_cookie(request, studio):
-        await run_in_threadpool(ctx.access.end_session, secret)
+    if session_id := session_cookie(request, studio):
+        await run_in_threadpool(ctx.access.end_session, session_id)
     response.delete_cookie(
         cookie_name(request, studio),
         secure=request.url.scheme == "https",

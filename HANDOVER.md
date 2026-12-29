@@ -22,6 +22,8 @@ with a pull request to `integration/access`, merged when CI passes.
 
 ## Lessons
 
+- Run the whole suite before the first push of a PR: tests that list all scripts, header parts, files or routes fail for every new one.
+- Before the PR also run `scripts/check_codeql.sh` (1 minute): variables named `secret` or `password` that reach a cookie, log or file are alerts.
 - `scripts/ci_local.sh` takes 7 minutes: run it in the background with everything committed. Tests alone: `.venv/bin/pytest -q --no-cov -n 4 --dist loadgroup FILES`.
 - A new operation needs: use case, `Operations`, route, `commands.COMMANDS`, `command_help`, the role table, a test in `client_contract.py`, the number of routes in `test_api.py`, `WRITES` in `test_cli.py`; then `generate_docs`. Helpers in a use case module: `HELPERS` in `test_client_local.py`.
 - `store.transaction()` holds the engine's lock: never take another lock inside it that is held around `close()`.
