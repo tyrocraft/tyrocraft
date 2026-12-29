@@ -370,6 +370,7 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     assert http.post("/api/session", json={"token": new.token}).status_code == 200
 
 
+@pytest.mark.parametrize("login", [True, False])
 @pytest.mark.parametrize(
     "method, path, body",
     [
@@ -379,12 +380,24 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     ],
 )
 def test_nothing_changes_in_a_group_that_was_deleted_meanwhile(
-    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any
+    ctx: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: Any,
+    login: bool,
 ) -> None:
     http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    if not login:
+        app = create_app(settings_path=ctx.settings_path, login=False)
+        request.addfinalizer(app.state.ctx.close)
+        ctx, http = app.state.ctx, TestClient(app)
+    before = access.list_users(ctx).users
     _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
-    assert http.request(method, f"{path}?group=sales", json=body).status_code == 404
-    assert "eve" not in [u.name for u in access.list_users(ctx).users]
+    answer = http.request(method, f"{path}?group=sales", json=body)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert access.list_users(ctx).users == before
 
 
 @pytest.mark.parametrize(
