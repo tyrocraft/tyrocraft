@@ -1,6 +1,7 @@
 """The Studio's pages for users, groups and tokens, and what each role is offered, in a browser."""
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -16,6 +17,7 @@ from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
 from tyrocraft.tests.test_groups import _as, _in, _waiting  # noqa: E402
+from tyrocraft.tests.test_studio_access import AXE  # noqa: E402
 from tyrocraft.tests.test_studio_ui import _serving  # noqa: E402
 
 SUMMARY = "prebuilt:templates/single_task_summary.json"
@@ -313,3 +315,33 @@ def test_a_token_that_expires_soon_is_announced(ctx: AppContext) -> None:
         after = in_browser(url, steps.replace("{link}", _login(ctx, "boss")))
     assert before == ["Logged in as boss", []]
     assert after[0] == "Logged in as boss, a token expires soon" and "ci expires" in after[1][0]
+
+
+@needs_browser
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_what_only_a_login_shows_is_accessible(ctx: AppContext, theme: str) -> None:
+    if not AXE.exists() and not os.environ.get("REQUIRE_BROWSER"):
+        pytest.skip("needs axe-core: scripts/check_js.sh installs it")
+    access.set_role(_in(ctx, "support"), "viewer", "viewer")
+    access.create_token(ctx, "ci", "viewer", 5)
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        problems = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "viewer")}); await page.locator("#me summary").waitFor();
+            await page.evaluate(() => localStorage.setItem("studio-theme", "{theme}"));
+            const found = [];
+            for (const [hash, menu] of [["/", "#groups"], ["/settings", "#me"], ["/workflows", null], ["/logs", null]]) {{
+              await page.goto("about:blank");
+              await page.goto(`${{url}}/?group=sales#${{hash}}`);
+              await page.locator("main h1").waitFor();
+              await page.waitForTimeout(500);
+              if (menu) await page.locator(`${{menu}} summary`).click();
+              await page.addScriptTag({{ path: {json.dumps(str(AXE))} }});
+              const result = await page.evaluate(() => axe.run(document, {{ runOnly: ["wcag2a", "wcag2aa", "wcag21aa"] }}));
+              found.push(...result.violations.map((v) => `${{hash}} ${{v.id}}: ${{v.nodes[0].html.slice(0, 200)}}`));
+            }}
+            return found;
+            """,
+        )
+    assert problems == []
