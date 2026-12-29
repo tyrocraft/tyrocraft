@@ -19,7 +19,8 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..application.context import AppContext
-from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthorized
+from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthorized, Unavailable
+from ..application.logs import logged_for
 from ..application.roles import Caller, ConfirmationNeeded, acting_as
 from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
 
@@ -131,6 +132,8 @@ _LOGIN_PATH = "/api/session"
 
 #: In a request's scope: who sent it, as :class:`LoginGuard` found out, and how to find out again
 CALLER, FIND_CALLER = "tyrocraft.caller", "tyrocraft.find_caller"
+#: In a request's scope: the project of the group it names
+PROJECT = "tyrocraft.project"
 #: In a request's scope: the user's name, from a trusted proxy (:class:`ProxyLogin`)
 PROXY_USER = "tyrocraft.proxy_user"
 
@@ -242,7 +245,7 @@ class LoginGuard:
             find = await run_in_threadpool(self._how, request, mcp)
             changes = scope["method"] not in ("GET", "HEAD", "OPTIONS")
             by_page = "origin" in request.headers or "sec-fetch-site" in request.headers
-            with_cookie = find is not None and getattr(find, "func", None) is not bearer
+            with_cookie = find is not None and getattr(find, "func", None) != self._bearer
             if changes and (with_cookie or (own and by_page)) and from_another_site(request):
                 error = "Another website can't change anything here"
                 await _refuse(Forbidden(error))(scope, receive, send)
@@ -252,18 +255,44 @@ class LoginGuard:
             person = await run_in_threadpool(find)
             if CONFIRM_HEADER in request.headers:
                 person = await run_in_threadpool(self._confirmed, person, request)
+            ctx = await run_in_threadpool(self._project, request, person)
         except ConfirmationNeeded as e:
             await _refuse(e)(scope, receive, send)
             return
-        except (Unauthorized, NotFound, Forbidden) as e:
+        except (Unauthorized, NotFound, Forbidden, Unavailable) as e:
             if own and not isinstance(e, Forbidden):
                 await self.app(scope, receive, send)
             else:
                 await _refuse(e)(scope, receive, send)
             return
-        scope[CALLER], scope[FIND_CALLER] = person, find
-        with acting_as(person):
+        scope[CALLER], scope[FIND_CALLER], scope[PROJECT] = person, find, ctx
+        with acting_as(person), logged_for(ctx):
             await self.app(scope, receive, send)
+
+    def _group(self, request: Request) -> Optional[str]:
+        """The ID of the group that the request's address names; None if it names none.
+
+        Raises:
+            NotFound: No such group, or several
+        """
+        named = request.query_params.getlist("group")
+        if len(named) > 1:
+            raise NotFound("Not found")
+        return self.ctx.groups.find(named[0]) if named else None
+
+    def _project(self, request: Request, person: Optional[Caller]) -> AppContext:
+        """The project of that group, else the server's own.
+
+        Raises:
+            NotFound: No such group, or the person has no role in it: the same answer
+            Unavailable: It can't be opened
+        """
+        group_id = self._group(request)
+        if group_id is None:
+            return self.ctx
+        if person is not None and person.role_in(group_id) is None and person.run_id is None:
+            raise NotFound("Not found")
+        return self.ctx.groups.open(group_id)
 
     def _confirmed(self, person: Caller, request: Request) -> Caller:
         """The person, if the token sent besides is theirs and not limited."""
@@ -283,11 +312,13 @@ class LoginGuard:
 
             async def as_starter(scope: Scope, receive: Receive, send: Send) -> None:
                 try:
-                    person = await run_in_threadpool(bearer, self.ctx, header, True)
-                except Unauthorized as e:
+                    ctx = await run_in_threadpool(self._project, request, None)
+                    person = await run_in_threadpool(bearer, ctx, header, True)
+                except (Unauthorized, NotFound, Unavailable) as e:
                     await _refuse(e)(scope, receive, send)
                     return
-                with acting_as(person):
+                scope[PROJECT] = ctx
+                with acting_as(person), logged_for(ctx):
                     await self.app(scope, receive, send)
 
             return as_starter
@@ -295,7 +326,18 @@ class LoginGuard:
         if not is_local(request) or request.scope.get("http_version") == "1.0":
             error = "This Studio runs without a login (--no-login): only for this machine"
             return _refuse(Forbidden(error))
-        return self.app
+
+        async def in_project(scope: Scope, receive: Receive, send: Send) -> None:
+            try:
+                ctx = await run_in_threadpool(self._project, request, None)
+            except (NotFound, Unavailable) as e:
+                await _refuse(e)(scope, receive, send)
+                return
+            scope[PROJECT] = ctx
+            with logged_for(ctx):
+                await self.app(scope, receive, send)
+
+        return in_project
 
     def _how(self, request: Request, mcp: bool) -> Optional[Callable[[], Caller]]:
         """How to find out who sent the request; None if it doesn't say."""
@@ -303,13 +345,18 @@ class LoginGuard:
         header = request.headers.get("authorization")
         # Next to the proxy's header, another scheme than ours is the proxy's own login
         if header is not None and (by_proxy is None or header.lower().startswith("bearer ")):
-            return partial(bearer, self.ctx, header, mcp)
+            return partial(self._bearer, request, header, mcp)
         if mcp:
             return None
         if by_proxy is not None:
             return partial(self.ctx.access.by_name, by_proxy)
         session_id = session_cookie(request, self.ctx.access.studio_id())
         return partial(self.ctx.access.session, session_id) if session_id else None
+
+    def _bearer(self, request: Request, header: str, mcp: bool) -> Caller:
+        """:func:`bearer` in the project of the request's group, which has the tokens of runs."""
+        group_id = self._group(request) if mcp else None
+        return bearer(self.ctx.groups.open(group_id) if group_id else self.ctx, header, mcp)
 
 
 def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
@@ -330,7 +377,7 @@ def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
 def _refuse(error: ApplicationError) -> JSONResponse:
     if isinstance(error, Unauthorized):
         return JSONResponse({"error": error.message}, 401, {"WWW-Authenticate": "Bearer"})
-    status = 404 if isinstance(error, NotFound) else 403
+    status = {NotFound: 404, Unavailable: 503}.get(type(error), 403)
     return JSONResponse({"error": error.message, **(error.details or {})}, status)
 
 

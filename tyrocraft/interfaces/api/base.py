@@ -20,7 +20,7 @@ from ...application.errors import (
     Unavailable,
 )
 from ...application.roles import WITHOUT_LOGIN, Caller
-from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN
+from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -78,8 +78,9 @@ def invalid_request(errors: Any) -> BadRequest:
 
 
 def context(request: Request) -> AppContext:
-    """The app's :class:`AppContext` (a FastAPI dependency)."""
-    return cast(AppContext, request.app.state.ctx)
+    """The project of the group that the request names (a FastAPI dependency):
+    :class:`~..guard.LoginGuard` found it."""
+    return cast(AppContext, request.scope.get(PROJECT) or request.app.state.ctx)
 
 
 def authorize(request: Request) -> None:

@@ -1,0 +1,429 @@
+"""Groups: each is a project of its own, with its own store, settings, MCP configuration, worker,
+scheduler and log. So nothing has to remember to keep them apart.
+
+The group ``default`` is the server's own project. Every other one lives in the folder
+``groups/<id>`` beside the users (``access.sqlite``), which also knows its name. Folders, roles and
+tokens go by the ID, so a group can be renamed, and one of the same name made later has nothing
+of an earlier one.
+"""
+
+import json
+import logging
+import re
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
+
+from ..core.escalations import EscalationStore
+from ..core.nosql_engine import (
+    SQLCIPHER_SCHEME,
+    SQLITE_SCHEME,
+    StoreFormatError,
+    open_store,
+    store_file,
+)
+from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
+from . import models
+from .access import now
+from .errors import (
+    ApplicationError,
+    BadRequest,
+    Conflict,
+    Forbidden,
+    Invalid,
+    NotFound,
+    Unavailable,
+)
+from .logs import ProjectLogs
+from .project_settings import SETTINGS_FILE, SettingsError, create_served_project
+from .roles import DEFAULT_GROUP, acting_as, caller
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+logger = logging.getLogger(__name__)
+
+#: How often a server looks for groups that another process made, renamed or deleted
+SYNC_SECONDS = 2.0
+#: How long deleting a group waits for its runs to stop
+STOP_SECONDS = 10.0
+SERVER_LOG = "server.sqlite"
+#: How other parts name an unfinished run
+_UNFINISHED = {"$in": [QUEUED, RUNNING, SUSPENDED]}
+
+_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+_ID = re.compile(r"[0-9a-f]{12}")
+
+#: Starts what a project does by itself (its worker, its schedules); returns how to stop it
+Start = Callable[["AppContext"], Callable[[], None]]
+
+
+class Groups:
+    """The groups of the server whose own project is ``default``; their contexts, opened on first
+    use, or all once :meth:`start` was called."""
+
+    def __init__(self, default: "AppContext") -> None:
+        self.default = default
+        #: Why the projects of some groups can't be used, by ID
+        self.problems: Dict[str, str] = {}
+        #: Most runs at a time in all groups together (None: no limit), beside each one's own
+        self.max_jobs: Optional[int] = None
+        self._open: Dict[str, AppContext] = {}
+        self._stops: Dict[str, Callable[[], None]] = {}
+        self._start: Optional[Start] = None
+        self._guard = threading.RLock()
+        self._stopped = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._several = False
+        self._server_log: Optional[ProjectLogs] = None
+
+    # ------------------------------------------------------------------ which there are
+
+    def names(self) -> Dict[str, str]:
+        """The name of each group by its ID."""
+        store = self.default.access.store()
+        found = [d for d in store.find("groups") if not d.get("deleting")] if store else []
+        self._several = bool(found)
+        others = {d["group_id"]: d["name"] for d in found}
+        return {DEFAULT_GROUP: DEFAULT_GROUP, **dict(sorted(others.items(), key=lambda g: g[1]))}
+
+    @property
+    def several(self) -> bool:
+        """Whether there is another group than ``default``, as last seen."""
+        return self._several
+
+    def find(self, name: Any) -> str:
+        """The ID of the group with this name, or ID. Raises ``NotFound``."""
+        names = self.names()
+        if isinstance(name, str):
+            if name in names:
+                return name
+            for group_id, known in names.items():
+                if known == name:
+                    return group_id
+        raise NotFound("Not found")
+
+    def folder(self) -> Path:
+        """Where the groups are. Raises ``Unavailable`` without a place for them."""
+        location = self.default.access.location
+        if location is None:
+            raise Unavailable("Groups need a project with a settings file or a store in a file")
+        return Path(store_file(location)).parent / "groups"
+
+    # ------------------------------------------------------------------ their projects
+
+    def open(self, group_id: str) -> "AppContext":
+        """The project of a group.
+
+        Raises:
+            NotFound: There is no such group (any more)
+            Unavailable: Its project can't be opened (:attr:`problems` says why)
+        """
+        if group_id == DEFAULT_GROUP:
+            return self.default
+        from .context import AppContext
+
+        if group_id not in self.names():
+            raise NotFound("Not found")
+        with self._guard:
+            if (known := self._open.get(group_id)) is not None:
+                return known
+            default = self.default
+            try:
+                ctx = AppContext.from_settings(
+                    settings_path=self.folder() / group_id / SETTINGS_FILE
+                )
+                ctx.join(self, group_id)
+                ctx.login, ctx.run_worker = default.login, default.run_worker
+                ctx.own_runs = None if default.own_runs is None else set()
+                ctx.terminal_logs = default.terminal_logs
+                if self._start is not None:
+                    self._stops[group_id] = self._start(ctx)
+                else:
+                    ctx.check_run_store()
+            except Exception as e:  # damaged, without its key, its folder is gone: others go on
+                if self.problems.get(group_id) != str(e):
+                    logger.error("The group %s can't be opened: %s", self.names()[group_id], e)
+                self.problems[group_id] = str(e)
+                raise Unavailable(
+                    "The project of this group can't be opened: ask a super admin"
+                ) from e
+            self.problems.pop(group_id, None)
+            self._open[group_id] = ctx
+            return ctx
+
+    def every(self) -> Iterator["AppContext"]:
+        """The projects of all groups that can be opened."""
+        for group_id in self.names():
+            try:
+                yield self.open(group_id)
+            except ApplicationError:
+                continue
+
+    def start(self, start: Start) -> None:
+        """Open every group but ``default`` and ``start`` it, now and as groups are made."""
+        self._start = start
+        self._stopped.clear()
+        self.sync()
+        self._thread = threading.Thread(target=self._keep_in_sync, name="groups", daemon=True)
+        self._thread.start()
+
+    def _keep_in_sync(self) -> None:
+        while not self._stopped.wait(SYNC_SECONDS):
+            try:
+                self.sync()
+            except Exception:  # e.g. the users can't be read for a moment
+                logger.exception("Looking for groups failed")
+
+    def sync(self) -> None:
+        """Start the projects of new groups, and close those of deleted ones."""
+        names = self.names()
+        with self._guard:
+            for group_id in [g for g in self._open if g not in names]:
+                self._close(group_id)
+        for _ in self.every():
+            pass
+        self._start_server_log()
+
+    def _start_server_log(self) -> None:
+        """What isn't about one group belongs into a log of the server, once there are several."""
+        if not self._several or self._server_log is not None or self._start is None:
+            return
+        location = self.server_log()
+        assert location is not None
+        level = self.default.settings.stored_log_level()
+        self._server_log = ProjectLogs(
+            None, open_store(location), level, False, process=lambda: self._several
+        )
+
+    def server_log(self) -> Optional[str]:
+        """Where the server's log is."""
+        location = self.default.access.location
+        if location is None:
+            return None
+        scheme = SQLCIPHER_SCHEME if location.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
+        return f"{scheme}{self.folder().parent / SERVER_LOG}"
+
+    def flush_server_log(self) -> None:
+        if self._server_log is not None:
+            self._server_log.flush()
+
+    def _close(self, group_id: str) -> None:
+        ctx, stop = self._open.pop(group_id, None), self._stops.pop(group_id, None)
+        if stop is not None:
+            stop()
+        if ctx is not None:
+            ctx.close()
+
+    def stop(self) -> None:
+        """Close every project but ``default``."""
+        self._stopped.set()
+        if self._thread is not None:
+            self._thread.join(5)
+            self._thread = None
+        with self._guard:
+            self._start = None
+            for group_id in list(self._open):
+                self._close(group_id)
+        if self._server_log is not None:
+            self._server_log.stop()
+            self._server_log = None
+
+    def full(self) -> bool:
+        """Whether the runs of all groups leave no room for another (:attr:`max_jobs`)."""
+        if self.max_jobs is None:
+            return False
+        return sum(c.active_jobs() for c in [self.default, *self._open.values()]) >= self.max_jobs
+
+    # ------------------------------------------------------------------ changing them
+
+    def _check_name(self, name: Any) -> str:
+        name = name.strip().lower() if isinstance(name, str) else ""
+        if not _NAME.fullmatch(name) or _ID.fullmatch(name):
+            raise BadRequest(
+                "A group's name has up to 40 letters, digits, - and _, and starts with a letter or "
+                "digit"
+            )
+        if name in self.names().values():
+            raise Conflict(f"There is a group {name} already")
+        return name
+
+    def create(self, name: Any) -> str:
+        """Make a group with an encrypted project of its own; its ID."""
+        if self.default.settings.assets != "store":
+            raise Conflict("A project with files is for one person: groups need a served one")
+        store = self.default.access.store(create=True)
+        assert store is not None
+        name = self._check_name(name)
+        group_id: str = uuid.uuid4().hex[:12]
+        folder = self.folder() / group_id
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+            create_served_project(folder / SETTINGS_FILE)
+            with store.transaction():
+                self._check_name(name)  # nobody took it meanwhile
+                created = {"group_id": group_id, "name": name, "created_at": now().isoformat()}
+                store.insert("groups", created)
+                self.default.access.note(store, f"made the group {name}")
+        except Exception as e:
+            shutil.rmtree(folder, ignore_errors=True)
+            if isinstance(e, (OSError, StoreFormatError, SettingsError)):
+                raise Unavailable(f"The project of the group can't be made: {e}") from e
+            raise
+        self.sync()
+        return group_id
+
+    def rename(self, name: str, new_name: Any) -> str:
+        group_id = self.find(name)
+        if group_id == DEFAULT_GROUP:
+            raise Conflict("The group default keeps its name")
+        new_name, store = self._check_name(new_name), self.default.access.store()
+        assert store is not None
+        with store.transaction():
+            self._check_name(new_name)
+            store.update("groups", {"group_id": group_id}, {"name": new_name})
+            self.default.access.note(store, f"renamed the group {name} to {new_name}")
+        return group_id
+
+    def delete(self, group_id: str) -> None:
+        """Stop a group's runs, take away its roles and tokens, and remove its data."""
+        name, store = self.names()[group_id], self.default.access.store()
+        assert store is not None
+        try:
+            ctx: Optional[AppContext] = self.open(group_id)
+        except Unavailable:  # damaged: there is nothing to stop
+            ctx = None
+        # From here on it is gone for everybody, and other processes close it (sync)
+        with store.transaction():
+            store.update("groups", {"group_id": group_id}, {"deleting": True})
+            for user in store.find("users"):
+                if group_id in user["groups"]:
+                    left = {g: r for g, r in user["groups"].items() if g != group_id}
+                    store.update("users", {"user_id": user["user_id"]}, {"groups": left})
+            for collection in ("tokens", "sessions"):
+                store.delete(collection, {"only_group": group_id})
+            self.default.access.note(store, f"deleted the group {name}")
+        if ctx is not None:
+            _stop_runs(ctx)
+        with self._guard:
+            self._close(group_id)
+        shutil.rmtree(self.folder() / group_id, ignore_errors=True)
+        store.delete("groups", {"group_id": group_id})
+        self.sync()
+
+
+def _stop_runs(ctx: "AppContext") -> None:
+    """Cancel every unfinished run of a project, and wait a while until they have stopped."""
+    store = ctx.run_store()
+    runs = WorkflowStatusLogger(store=store).runs_collection
+    asked = EscalationStore(store)
+    for run in store.find(runs, {"status": _UNFINISHED}):
+        try:
+            asked.cancel_run(run["run_id"], caller().name)
+        except Exception as e:  # it ended just now
+            logger.info("Run %s: %s", run["run_id"], e)
+    deadline = time.monotonic() + STOP_SECONDS
+    while time.monotonic() < deadline and store.count("jobs", {"status": "claimed"}):
+        time.sleep(0.05)
+
+
+# ---------------------------------------------------------------------- use cases
+
+
+def list_groups(ctx: "AppContext") -> models.GroupList:
+    """The groups in which the caller has a role, with how many requests wait there."""
+    from .escalations import list_escalations
+
+    person, groups = caller(), ctx.groups
+    listed = []
+    for group_id, name in groups.names().items():
+        role = person.role_in(group_id)
+        if role is None:
+            continue
+        problem, count = None, 0
+        try:
+            count = list_escalations(groups.open(group_id), limit=1).open_count
+        except ApplicationError as e:
+            problem = groups.problems.get(group_id, e.message)
+        except Exception as e:  # its store broke while it was open
+            problem = str(e) or type(e).__name__
+        if problem is not None and not person.super_admin:
+            problem = "The project of this group can't be opened: ask a super admin"
+        listed.append(
+            models.Group(name=name, group_id=group_id, role=role, open_count=count, problem=problem)
+        )
+    return models.GroupList(groups=listed)
+
+
+def _manages() -> None:
+    if caller().limited:
+        raise Forbidden("A limited token can't manage groups")
+
+
+def _group(ctx: "AppContext", group_id: str) -> models.Group:
+    name = ctx.groups.names()[group_id]
+    role = caller().role_in(group_id) or "none"
+    return models.Group(name=name, group_id=group_id, role=role, open_count=0, problem=None)
+
+
+def create_group(ctx: "AppContext", name: Any) -> models.Group:
+    """Make a group with a project of its own. Raises ``BadRequest``, ``Conflict``,
+    ``Unavailable`` (its store can't be made)."""
+    _manages()
+    return _group(ctx, ctx.groups.create(name))
+
+
+def rename_group(ctx: "AppContext", name: str, new_name: Any) -> models.Group:
+    """Give a group another name. Raises ``NotFound``, ``BadRequest``, ``Conflict``."""
+    _manages()
+    return _group(ctx, ctx.groups.rename(name, new_name))
+
+
+def delete_group(ctx: "AppContext", name: str, confirm: Any) -> models.Deleted:
+    """Stop a group's runs and delete all of its data. ``confirm``: its name once more.
+
+    Raises:
+        NotFound: No such group
+        BadRequest: ``confirm`` isn't its name
+        Conflict: It is ``default``, the server's own project
+    """
+    _manages()
+    group_id = ctx.groups.find(name)
+    if group_id == DEFAULT_GROUP:
+        raise Conflict("The group default is the server's own project and stays")
+    if confirm != ctx.groups.names()[group_id]:
+        raise BadRequest("confirm has to be the group's name: deleting it can't be undone")
+    ctx.groups.delete(group_id)
+    return models.Deleted(deleted=True)
+
+
+def copy_workflow(
+    ctx: "AppContext", file: str, to_group: str, name: Optional[str] = None
+) -> models.SavedWorkflow:
+    """Copy a workflow to another group, as a new file there, with the schemas and prompts it
+    refers to in it. The caller needs to be creator there.
+
+    Raises:
+        NotFound: No such workflow, or no role in such a group
+        Forbidden: The role there is too low
+        Conflict: There is a file of that name
+        Invalid: References that resolve to nothing, or it isn't valid there
+    """
+    from .workflows import export_workflow, save_workflow
+
+    target_id = ctx.groups.find(to_group)
+    person = caller()
+    person.check("save_workflow", target_id)
+    exported = export_workflow(ctx, file, "self_contained")
+    target = ctx.groups.open(target_id)
+    if name is None:
+        name = file.removeprefix("prebuilt:").rpartition("/")[2]
+    text = json.dumps(json.loads(exported.content), indent=2)
+    try:
+        with acting_as(person):
+            return save_workflow(target, name, text.encode("utf-8"), None, person.name)
+    except Invalid as e:
+        raise Invalid(f"It isn't valid there: {e.message}", e.errors) from e

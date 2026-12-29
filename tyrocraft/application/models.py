@@ -1683,3 +1683,39 @@ class PreferencesRequest(_Strict):
     """``PUT /api/session``: what the user wants by default."""
 
     claim_requests: bool
+
+
+class Group(Model):
+    """A group, and what the caller is in it."""
+
+    name: str
+    group_id: str
+    role: str
+    open_count: int = Field(description="Requests that wait there, as the caller sees them")
+    problem: Optional[str] = Field(description="Why its project can't be used")
+
+
+class GroupList(Model):
+    """``GET /api/groups``: the groups in which the caller has a role."""
+
+    groups: List[Group]
+
+
+class GroupRequest(_Strict):
+    """``POST /api/groups``, ``PUT /api/groups/{name}``."""
+
+    name: str
+
+
+class DeleteGroupRequest(_Strict):
+    """``POST /api/groups/{name}/delete``."""
+
+    confirm: str = Field(description="The group's name")
+
+
+class CopyWorkflowRequest(_Strict):
+    """``POST /api/workflow-copies``."""
+
+    file: str
+    to_group: str
+    name: Optional[str] = Field(None, description="The file there; default: as here")

@@ -120,11 +120,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_allowed_host(studio)
     _add_no_worker(studio)
+    _add_max_server_jobs(studio)
     worker = commands.add_parser(
         "worker",
         help="Execute queued runs of the studio's store (SQLite to share it between processes)",
     )
     _add_studio_options(worker)
+    _add_group(worker)
     worker.add_argument(
         "--lease-seconds",
         type=float,
@@ -137,14 +139,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         metavar="N",
         help="Most runs to execute at a time; runs waiting for a person don't count "
-        "(default: the setting max_jobs, else no limit)",
+        "(default: the setting max_jobs, else no limit); in each group",
     )
+    _add_max_server_jobs(worker)
     mcp = commands.add_parser(
         "mcp",
         help="Serve the framework as an MCP server (stdio): list, build, save, validate and run "
         "workflows, with the studio's settings, store and runs",
     )
     _add_studio_options(mcp)
+    _add_group(mcp)
     mcp.add_argument(
         "--http", action="store_true", help="Serve streamable HTTP (at /mcp) instead of stdio"
     )
@@ -256,6 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_studio_options(project)
     _add_server_option(project)
+    _add_group(project)
     add_commands(commands, common)
     parser.description = _overview({a.dest: a.help or "" for a in commands._choices_actions})
     return parser
@@ -443,6 +448,16 @@ def _add_no_worker(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_max_server_jobs(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-server-jobs",
+        type=_positive_int,
+        metavar="N",
+        help="Most runs that this process executes at a time in all groups together (default: no "
+        "limit)",
+    )
+
+
 def _add_allowed_host(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--allowed-host",
@@ -559,19 +574,44 @@ def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[st
     )
 
 
+def _add_group(parser: argparse._ActionsContainer) -> None:
+    parser.add_argument(
+        "--group",
+        metavar="NAME",
+        help="The group whose project to work on (default: the server's own, the group default)",
+    )
+
+
+def _in_group(parser: argparse.ArgumentParser, ctx: Any, group: Optional[str]) -> Any:
+    """The project of the group, or ``ctx`` itself without one."""
+    from .application.errors import ApplicationError, NotFound
+
+    if group is None:
+        return ctx
+    try:
+        return ctx.groups.open(ctx.groups.find(group))
+    except NotFound:
+        ctx.close()
+        parser.error(f"--group: there is no group {group}")
+    except ApplicationError as e:
+        problem = ", ".join(ctx.groups.problems.values()) or e.message
+        ctx.close()
+        parser.error(f"--group {group}: {problem}")
+
+
 def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
     """An ``HttpClient`` for ``--server``, else a ``LocalClient`` on the studio options."""
     from .interfaces.client import HttpClient, LocalClient
 
     if args.server:
-        return HttpClient(args.server)
+        return HttpClient(args.server, group=args.group)
     from .application.context import AppContext
 
     command = getattr(args, "client_command", None)
     reads = command is not None and command.reads
     ctx = _from_studio_options(parser, args, AppContext.from_settings, reads)
     ctx.own_runs = set()  # a command executes what it starts, not what others left behind
-    return LocalClient(ctx)
+    return LocalClient(_in_group(parser, ctx, args.group))
 
 
 def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -608,6 +648,7 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
         ),
     )
     app.state.ctx.terminal_logs = True
+    app.state.ctx.groups.max_jobs = args.max_server_jobs
     return app
 
 
@@ -646,18 +687,32 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
     ctx.terminal_logs = True
     _stop_on_sigterm()
-    max_jobs = args.max_jobs or ctx.settings.max_jobs
-    worker = ctx.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
-    print(f"Worker {worker.name} on {ctx.store}", flush=True)
+    ctx.groups.max_jobs = args.max_server_jobs
+    only = _in_group(parser, ctx, args.group) if args.group else None
+
+    def start(project: Any) -> Any:
+        max_jobs = args.max_jobs or project.settings.max_jobs
+        worker = project.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
+        print(f"Worker {worker.name} on {project.store}", flush=True)
+        return worker
+
+    worker = start(only or ctx)
+    if only is None:  # also those of groups that are made while it runs
+        ctx.groups.start(lambda project: partial(_nothing, start(project)))
     try:
         while worker.is_alive():
             worker.join(1.0)
+        ctx.close()
     except KeyboardInterrupt:
         ctx.close()
         # Everything is stored. Python would now wait for threads that run what can't be
         # cancelled, such as a function of a workflow
         sys.stdout.flush()
         os._exit(0)
+
+
+def _nothing(*_: Any) -> None:
+    """How to stop a worker that its project stops when it closes."""
 
 
 def _from_studio_options(
@@ -771,12 +826,13 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     offer = Offer([*sets, *([READ_ONLY] if args.read_only else [])], args.workflow_tool)
     client: Any
     if args.server:
-        client = AsyncHttpClient(args.server)
+        client = AsyncHttpClient(args.server, group=args.group)
     else:
         from .application.context import AppContext
 
         ctx = _from_studio_options(parser, args, AppContext.from_settings)
         ctx.run_worker = not args.no_worker
+        ctx = _in_group(parser, ctx, args.group)
         client = AsyncLocalClient(ctx)
 
     token = os.environ.get(MCP_TOKEN_VARIABLE)
@@ -862,6 +918,8 @@ class _Store:
     def close(self) -> None:
         if self._engine is not None:
             self._engine.close()
+
+    close_server = close
 
 
 def _store_client(

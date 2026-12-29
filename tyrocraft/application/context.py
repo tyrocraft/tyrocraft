@@ -45,7 +45,7 @@ from ..core.workflow_validator import WorkflowValidator
 from . import workflows
 from .access import Access
 from .access import location as access_location
-from .logs import ProjectLogs
+from .logs import ProjectLogs, project_context
 from .project_settings import (
     OWN_MCP_SERVER,
     SERVER_SETTINGS,
@@ -62,6 +62,7 @@ from .visibility import for_caller
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
+    from .groups import Groups
 
 logger = logging.getLogger(__name__)
 
@@ -191,8 +192,9 @@ class AppContext:
         self.flags: Dict[str, Any] = {}
         self._settings_seen: Any = None  # the stored settings in effect
         self._settings_checked = 0.0
-        #: The group whose project this is
+        #: The ID of the group whose project this is
         self.group = DEFAULT_GROUP
+        self._groups: Optional[Groups] = None
         #: Whether the server asks for a login (:class:`~..interfaces.guard.LoginGuard`)
         self.login = False
         #: The users, their roles and tokens
@@ -383,6 +385,9 @@ class AppContext:
             headers = {"Authorization": f"Bearer {run_token}"}
             bundled[OWN_MCP_SERVER] = replace(bundled[OWN_MCP_SERVER], headers=headers)
         configured = load_mcp_config(self.mcp_servers) if self.mcp_servers else {}
+        if self.group != DEFAULT_GROUP and OWN_MCP_SERVER in bundled:
+            own = bundled[OWN_MCP_SERVER]
+            bundled[OWN_MCP_SERVER] = replace(own, url=f"{own.url}&group={self.group}")
         return switch_off({**bundled, **configured}, self.settings.mcp_disabled)
 
     def run_store(self) -> NoSQLEngine:
@@ -400,13 +405,43 @@ class AppContext:
         if _file_id(self.store) != self._run_store_file:
             raise FileNotFoundError(f"{self.store} isn't the file that was opened any more")
 
+    @property
+    def groups(self) -> "Groups":
+        """The groups of the server that this project belongs to."""
+        if self._groups is None:
+            from .groups import Groups
+
+            self._groups = Groups(self)
+        return self._groups
+
+    def join(self, groups: "Groups", group_id: str) -> None:
+        """Be the project of a group: with the server's users, not some beside its own files."""
+        self._groups, self.group = groups, group_id
+        self.access = groups.default.access
+
+    def _keeps_process_log(self) -> bool:
+        """Whether what belongs to no project is in its log: as long as it is the only group."""
+        return self.group == DEFAULT_GROUP and not self.groups.several
+
+    def active_jobs(self) -> int:
+        """How many runs its worker executes that don't wait for a person."""
+        from .runs import count_waiting
+
+        worker = self._worker
+        run_ids = [job["run_id"] for job, _ in list(worker.jobs.values())] if worker else []
+        return len(run_ids) - (count_waiting(self.run_store(), run_ids) if run_ids else 0)
+
     def start_logs(self) -> None:
         """Store this process's log in the run store (:mod:`.logs`) until :meth:`close`."""
         store = self.run_store()
         with self._run_stores_guard:
             if self._logs is None:
                 self._logs = ProjectLogs(
-                    self, store, self.settings.stored_log_level(), self.terminal_logs
+                    self,
+                    store,
+                    self.settings.stored_log_level(),
+                    self.terminal_logs,
+                    process=self._keeps_process_log,
                 )
 
     def flush_logs(self) -> None:
@@ -436,9 +471,15 @@ class AppContext:
                 options.setdefault("max_jobs", self.settings.max_jobs)
                 options.setdefault("waiting", partial(count_waiting, store))
                 options.setdefault("run_ids", self.own_runs)
+                options.setdefault("full_elsewhere", self.groups.full)
+                options.setdefault("context", project_context(self))
                 self._worker = Worker(store, partial(execute_job, self), **options)
                 self._worker.start()
             return self._worker
+
+    def close_server(self) -> None:
+        """:meth:`close` this project, and the others of the server if it is one of its groups."""
+        (self._groups.default if self._groups is not None else self).close()
 
     def close(self) -> None:
         """Stop the worker and the logs, and close the run store; they start again on next use.
@@ -455,7 +496,10 @@ class AppContext:
         for store in self._run_stores:
             store.close()
         self._run_stores.clear()
-        self.access.close()
+        if self.group == DEFAULT_GROUP:  # else they are the server's
+            if self._groups is not None:
+                self._groups.stop()
+            self.access.close()
 
     @contextmanager
     def status(self, everything: bool = False) -> Iterator[WorkflowStatusLogger]:

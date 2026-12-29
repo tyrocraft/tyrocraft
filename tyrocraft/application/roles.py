@@ -21,9 +21,9 @@ DEFAULT_GROUP = "default"
 
 _BY_ROLE: Dict[str, str] = {
     # Personal tokens; what the caller may do with them, the use cases check
-    ANYONE: "list_tokens create_token revoke_token",
+    ANYONE: "list_tokens create_token revoke_token list_groups",
     VIEWER: """
-        list_workflows get_workflow export_workflow list_schemas get_schema asset_history
+        copy_workflow list_workflows get_workflow export_workflow list_schemas get_schema asset_history
         list_runs get_run get_node_run resume_plan
         events run_events all_events event_log run_event_log
         analytics_overview workflow_analytics workflow_history node_analysis
@@ -43,7 +43,8 @@ _BY_ROLE: Dict[str, str] = {
     ADMIN: "save_settings list_members set_role",
     SUPER_ADMIN: """
         list_users add_user disable_user enable_user remove_user login_link access_changes
-        browse copy_assets copy_store export_settings import_settings""",
+        browse copy_assets copy_store export_settings import_settings
+        create_group rename_group delete_group server_log""",
 }
 #: Routes that nobody needs to be logged in for: those of the login itself
 WITHOUT_LOGIN = frozenset({"whoami", "log_in", "log_out", "set_preferences"})

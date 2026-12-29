@@ -842,3 +842,19 @@ class ClientContract:
         client.save_settings(whole, replaces=view.version)
         with self.raises(Conflict):
             client.save_settings(whole, replaces=view.version)
+
+    # Groups
+
+    def test_groups(self, client: Client) -> None:
+        with self.raises(Conflict):
+            client.create_group("sales")  # a project with files is for one person
+        assert [(g.name, g.role) for g in client.list_groups().groups] == [
+            ("default", "super_admin")
+        ]
+        for call in (
+            lambda: client.rename_group("sales", "x"),
+            lambda: client.delete_group("sales", "sales"),
+            lambda: client.copy_workflow("prebuilt:clarify_task.json", "sales"),
+        ):
+            with self.raises(NotFound):
+                call()

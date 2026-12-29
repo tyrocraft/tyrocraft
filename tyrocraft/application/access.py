@@ -43,7 +43,6 @@ from .errors import (
 )
 from .roles import (
     ADMIN,
-    DEFAULT_GROUP,
     GROUP_ROLES,
     SUPER_ADMIN,
     Caller,
@@ -242,10 +241,6 @@ class Access:
             raise NotFound(f"There is no user {name!r}")
         return found
 
-    def groups(self) -> List[str]:
-        """The groups there are."""
-        return [DEFAULT_GROUP]
-
     # ------------------------------------------------------------------ who calls
 
     def authenticate(self, token: str) -> Caller:
@@ -423,7 +418,7 @@ class Access:
             "max_role": max_role,
         }
         store.insert("tokens", document)
-        return models.NewToken(token=token, **_token(document).model_dump())
+        return models.NewToken(token=token, **_token(document, {}).model_dump())
 
 
 # ---------------------------------------------------------------------- use cases: users
@@ -451,7 +446,12 @@ def _keep_a_super_admin(store: NoSQLEngine, user: Dict[str, Any]) -> None:
 
 
 def _release_claims(ctx: "AppContext", name: str) -> None:
-    """Open what a user holds in the Inbox who can't answer (any more)."""
+    """Open what a user holds in the Inboxes of groups in which they can't answer (any more)."""
+    for project in ctx.groups.every():
+        _release_claims_in(project, name)
+
+
+def _release_claims_in(ctx: "AppContext", name: str) -> None:
     try:
         ctx.access.person(ctx.access.user(name)["user_id"]).check("act_on_escalation", ctx.group)
         return
@@ -469,13 +469,20 @@ def _end_logins(store: NoSQLEngine, user_id: str) -> None:
     store.delete("links", {"user_id": user_id})
 
 
-def _user(document: Dict[str, Any]) -> models.User:
-    return models.User(**{name: document[name] for name in models.User.model_fields})
+def _user(ctx: "AppContext", document: Dict[str, Any]) -> models.User:
+    fields = {name: document[name] for name in models.User.model_fields}
+    return models.User(**{**fields, "groups": _by_name(ctx, document["groups"])})
+
+
+def _by_name(ctx: "AppContext", roles: Dict[str, str]) -> Dict[str, str]:
+    """Roles by the names of their groups, instead of the IDs."""
+    names = ctx.groups.names()
+    return {names[group_id]: role for group_id, role in roles.items() if group_id in names}
 
 
 def list_users(ctx: "AppContext") -> models.UserList:
     """Every user with their roles."""
-    return models.UserList(users=[_user(u) for u in ctx.access.users()])
+    return models.UserList(users=[_user(ctx, u) for u in ctx.access.users()])
 
 
 def list_members(ctx: "AppContext") -> models.MemberList:
@@ -485,7 +492,7 @@ def list_members(ctx: "AppContext") -> models.MemberList:
         for u in ctx.access.users()
         if ctx.group in u["groups"] and not u["super_admin"]
     ]
-    return models.MemberList(group=ctx.group, members=members)
+    return models.MemberList(group=ctx.groups.names()[ctx.group], members=members)
 
 
 def _new_user(name: str, role: Optional[str], group: str) -> Dict[str, Any]:
@@ -534,7 +541,7 @@ def add_user(
         store.insert("users", user)
         access.note(store, f"added the user {name}{f' as {role}' if role else ''}")
         token = access.add_token(store, user, "first token", expires_at)
-    return models.NewUser(user=_user(user), token=token)
+    return models.NewUser(user=_user(ctx, user), token=token)
 
 
 def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
@@ -570,9 +577,12 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
         if role == SUPER_ADMIN:
             access.note(store, f"made {user['name']} super admin")
         else:
-            access.note(store, f"set the role of {user['name']} in {ctx.group} to {role or 'none'}")
+            access.note(
+                store,
+                f"set the role of {user['name']} in {ctx.groups.names()[ctx.group]} to {role or 'none'}",
+            )
     _release_claims(ctx, user["name"])
-    return _user({**user, **change})
+    return _user(ctx, {**user, **change})
 
 
 def disable_user(ctx: "AppContext", name: str) -> models.User:
@@ -599,7 +609,7 @@ def _set_disabled(ctx: "AppContext", name: str, disabled: bool) -> models.User:
         store.update_one("users", {"user_id": user["user_id"]}, {"disabled": disabled})
         access.note(store, f"{'disabled' if disabled else 'enabled'} the user {user['name']}")
     _release_claims(ctx, user["name"])
-    return _user({**user, "disabled": disabled})
+    return _user(ctx, {**user, "disabled": disabled})
 
 
 def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
@@ -742,7 +752,7 @@ def whoami(ctx: "AppContext") -> models.Session:
         name=person.name,
         role=person.role_in(ctx.group),
         super_admin=person.super_admin and not person.limited,
-        groups={g: r for g in ctx.access.groups() if (r := person.role_in(g))},
+        groups={n: r for g, n in ctx.groups.names().items() if (r := person.role_in(g))},
         limited=person.limited,
         by_proxy=person.by_proxy,
         claim_requests=claims_by_default(ctx),
@@ -765,8 +775,10 @@ def _expiry(expires: Union[str, int, None]) -> Optional[datetime]:
         raise BadRequest(f"expires: a number of days from 1, or {NEVER}, not {expires!r}") from None
 
 
-def _token(document: Dict[str, Any]) -> models.Token:
-    return models.Token(**{name: document[name] for name in models.Token.model_fields})
+def _token(document: Dict[str, Any], names: Dict[str, str]) -> models.Token:
+    fields = {name: document[name] for name in models.Token.model_fields}
+    group_id = document["only_group"]
+    return models.Token(**{**fields, "only_group": group_id and names.get(group_id, group_id)})
 
 
 def _own_or_any(ctx: "AppContext", user: Optional[str]) -> Dict[str, Any]:
@@ -788,7 +800,7 @@ def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenLi
         query = {"user_id": _own_or_any(ctx, user)["user_id"]}
     store = ctx.access.store()
     found = store.find("tokens", query) if store else []
-    return models.TokenList(tokens=[_token(t) for t in found])
+    return models.TokenList(tokens=[_token(t, ctx.groups.names()) for t in found])
 
 
 def create_token(
@@ -807,28 +819,35 @@ def create_token(
         NotFound: No such user
     """
     owner = _own_or_any(ctx, user)
+    own_only = not caller().super_admin
     if not isinstance(name, str) or not (
         name.strip() and len(name) <= 100 and name.strip().isprintable()
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
     expires_at = _expiry(expires)
-    if only_group is not None and only_group not in ctx.access.groups():
-        raise BadRequest(f"There is no group {only_group!r}")
+    group_id = None
+    if only_group is not None:
+        try:
+            group_id = ctx.groups.find(only_group)
+            if own_only and caller().role_in(group_id) is None:
+                raise NotFound("Not found")  # nor do they learn that there is one
+        except NotFound:
+            raise BadRequest(f"There is no group {only_group!r}") from None
     store = ctx.access.store(create=True)
     assert store is not None
     with store.transaction():
         owner = ctx.access.user(owner["name"])
         own = Caller(owner["name"], super_admin=owner["super_admin"], groups=owner["groups"])
-        roles = [own.role_in(g) for g in ([only_group] if only_group else ctx.access.groups())]
+        roles = [own.role_in(g) for g in ([group_id] if group_id else ctx.groups.names())]
         if only_group is not None and roles == [None]:
             raise BadRequest(f"{owner['name']} has no role in the group {only_group}")
         if max_role is not None and max_role not in GROUP_ROLES:
             raise BadRequest(f"Unknown role {max_role!r}: choose {', '.join(GROUP_ROLES)}")
         if max_role is not None and not any(at_least(role, max_role) for role in roles):
             raise BadRequest(f"{owner['name']} isn't {max_role}: choose a lower role")
-        token = ctx.access.add_token(store, owner, name.strip(), expires_at, only_group, max_role)
+        token = ctx.access.add_token(store, owner, name.strip(), expires_at, group_id, max_role)
         ctx.access.note(store, f"created the token {token.token_id} of {owner['name']}")
-    return token
+    return token.model_copy(update={"only_group": only_group})
 
 
 def revoke_token(ctx: "AppContext", token_id: str) -> models.Deleted:

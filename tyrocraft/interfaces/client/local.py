@@ -34,7 +34,7 @@ class LocalClient(Client):
         self.close()
 
     def close(self) -> None:
-        self.ctx.close()
+        self.ctx.close_server()
 
     def send(self, call: Call[M]) -> M:
         """The result of ``call``'s use case on the context, if the caller may use it: whoever
@@ -62,7 +62,7 @@ class AsyncLocalClient(AsyncClient):
         await self.close()
 
     async def close(self) -> None:
-        await anyio.to_thread.run_sync(self.ctx.close)
+        await anyio.to_thread.run_sync(self.ctx.close_server)
 
     async def send(self, call: Call[M]) -> M:
         """The result of ``call``'s use case, run in a worker thread."""
