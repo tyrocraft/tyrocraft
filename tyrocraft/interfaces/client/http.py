@@ -104,9 +104,10 @@ def _options(
     base_url: str, timeout: float, token: Optional[str], group: Optional[str]
 ) -> Dict[str, Any]:
     url = httpx.URL(base_url)
-    options: Dict[str, Any] = {"timeout": timeout}
+    # By this name, people find it among the programs that use their tokens
+    options: Dict[str, Any] = {"timeout": timeout, "headers": {"User-Agent": "tyrocraft"}}
     if token := token or os.environ.get(TOKEN_VARIABLE, "").strip():
-        options["headers"] = {"Authorization": f"Bearer {token}"}
+        options["headers"]["Authorization"] = f"Bearer {token}"
     elif not url.userinfo:  # else httpx sends that
         url = _address(url)
         options["auth"] = _KeptToken(str(url))

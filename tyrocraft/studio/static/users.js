@@ -89,8 +89,21 @@ const endsSoon = (token) => {
   return ends > Date.now() && ends - Date.now() < Math.min(EXPIRES_SOON, (ends - made) / 4);
 };
 
+let activityLimit = 100;
+let activity = null; // where the tokens and logins are used, with warnings; null: not known
+async function loadActivity() {
+  if (!session.name || session.limited) { activity = null; return; }
+  const { name } = session;
+  try {
+    const found = await fetchJson(`api/logins?limit=${activityLimit}`);
+    if (session.name === name) activity = found; // else somebody else logged in meanwhile
+  } catch { /* the next time */ }
+}
+
 async function loadTokens() {
   if (!session.name) return;
+  if (session.limited) { ownTokens = []; tokenLimits = {}; return; } // it may not see them
+  loadActivity().then(showSession); // not waited for: the page would be drawn again while somebody types
   try { ({ tokens: ownTokens, ...tokenLimits } = await fetchJson("api/tokens")); } catch { ownTokens = []; tokenLimits = {}; }
 }
 
@@ -238,6 +251,53 @@ function tokensSection(changes) {
   drawLimits("90");
   loadTokens().then(() => { draw(); drawLimits(); });
   changes.load();
+  return section;
+}
+
+// Where the tokens and logins are used, and what may be somebody else's doing
+function activitySection() {
+  const section = el("section", { class: "settings-card", "aria-label": "Where you are logged in" });
+  const message = el("div", { role: "alert" });
+  const shown = el("div", { tabindex: "-1" });
+  let all = false;
+  const place = (p) => [p.address ?? (p.more ? "several" : "not known"), p.here ? el("span", { class: "muted small" }, " (you, now)") : null,
+    p.new ? [" ", el("strong", {}, "new")] : null];
+  const what = (p) => (p.kind === "token" ? `Token ${p.name ?? "that has ended"}` : p.kind === "proxy" ? "Login of your organisation" : "Browser");
+  const draw = () => {
+    if (!activity) return void fill(shown, el("p", { class: "muted" }, "This can't be shown right now."));
+    const { warnings, logins, places, total, until } = activity; // until: of what is shown, not of a later one
+    const some = all ? places : places.slice(0, 10);
+    fill(shown,
+      warnings.length ? el("div", { class: "notice warning" },
+        el("ul", {}, warnings.map((w) => el("li", {}, w.text, " (", time(w.at), ")"))),
+        el("p", {}, "If that isn't you or a program of yours, revoke the token if it still works, with its runs. If it is, or once you did, it needs no more warning."),
+        el("button", { type: "button", onclick: async () => {
+          const answer = await change(message, "POST", "api/logins/seen", { until });
+          if (answer) { activity = answer; draw(); shown.focus(); showSession(); announce(answer.warnings.length ? "There are new warnings" : "The warnings are gone"); }
+        } }, icon("check"), "I know about this")) : null,
+      logins.length ? [el("h4", {}, "Browsers you are logged in with"), el("table", { class: "runs plain" },
+        el("thead", {}, el("tr", {}, ["Browser", "Since", "Last used", ""].map((h) => el("th", {}, h || el("span", { class: "sr-only" }, "Actions"))))),
+        el("tbody", {}, logins.map((l) => el("tr", { "data-id": l.login_id },
+          el("td", {}, l.program ?? "not known", l.address ? el("div", { class: "muted small" }, l.address) : null, l.token ? el("div", { class: "muted small" }, `ends with the token ${l.token}`) : null),
+          el("td", {}, time(l.created_at)), el("td", {}, time(l.last_used_at)),
+          el("td", { class: "row-action" }, l.here ? el("span", { class: "muted" }, "this one") : el("button", { type: "button", "aria-label": `Log out ${l.program ?? "the browser"} of ${new Date(l.created_at).toLocaleString()}`, onclick: async () => {
+            if (await change(message, "DELETE", `api/logins/${encodeURIComponent(l.login_id)}`)) await reload();
+          } }, "Log out"))))))] : null,
+      el("h4", {}, "Used from"),
+      places.length ? el("table", { class: "runs plain" },
+        el("thead", {}, el("tr", {}, ["Address", "Program", "Login", "Last", "Refused"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, some.map((p) => el("tr", {}, el("td", {}, place(p)), el("td", {}, p.program),
+          el("td", {}, what(p), p.ended ? el("span", { class: "muted small" }, " (ended)") : null),
+          el("td", {}, time(p.last_at), el("div", { class: "muted small" }, "since ", time(p.first_at))), el("td", { class: "num" }, p.refused || ""))))) : el("p", { class: "empty" }, "Nothing yet."),
+      some.length < places.length ? el("button", { type: "button", onclick: () => { all = true; draw(); shown.focus(); } }, `Show ${places.length} of ${total}`)
+        : places.length < total ? el("button", { type: "button", onclick: async () => { activityLimit = total; await loadActivity(); draw(); shown.focus(); } }, `Show all ${total}`) : null);
+  };
+  const reload = async () => { const restore = keepFocus(section); await loadActivity(); draw(); restore(); showSession(); };
+  fill(section, el("h3", {}, "Where you are logged in"),
+    el("p", { class: "muted" }, "From which addresses, and with which programs, your tokens and logins were used in the last 90 days. The programs say themselves what they are."),
+    message, shown);
+  if (activity) draw();
+  loadActivity().then(draw);
   return section;
 }
 

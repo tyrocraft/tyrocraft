@@ -154,7 +154,13 @@ class TestResponsesMatchTheirModels(ClientContract):
         assert http.get("/api/session").json()["name"] == "alex"
         asked = {"claim_requests": True}
         assert http.put("/api/session", json=asked).json()["claim_requests"] is True
+        until = http.get("/api/logins").json()["until"]
+        assert http.post("/api/logins/seen", json={"until": until}).json()["logins"][0]["here"]
         assert http.delete("/api/session").json()["name"] is None
+        code = login_link(app.state.ctx, "alex").path[8:]
+        http.post("/api/session", json={"code": code})
+        [login] = http.get("/api/logins").json()["logins"]
+        assert http.delete(f"/api/logins/{login['login_id']}").json()["deleted"]
 
     def test_groups_are_made_and_deleted(self, tmp_path: Path) -> None:
         pytest.importorskip("sqlcipher3")

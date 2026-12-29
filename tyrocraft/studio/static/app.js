@@ -4675,6 +4675,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
 setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); if (session.name && !document.hidden) loadSession(); }, 15000); // hidden: only to notify
+setInterval(() => { if (session.name && !document.hidden) loadActivity().then(showSession); }, 300000);
 setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();

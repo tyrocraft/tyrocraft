@@ -11,6 +11,7 @@ import pytest
 from tyrocraft.application import (
     AppContext,
     access,
+    activity,
     analytics,
     assets,
     bpmn,
@@ -41,6 +42,7 @@ HELPERS = {
     "location",
     "now",
     "digest",
+    "session_name",
     "logged_for",
     "count_documents",
     "copy_server",  # copy_store(with_groups=True)
@@ -99,6 +101,7 @@ HELPERS = {
 }
 MODULES: List[ModuleType] = [
     access,
+    activity,
     analytics,
     assets,
     bpmn,

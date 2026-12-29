@@ -12,7 +12,9 @@ import anyio.to_thread
 from pydantic import BaseModel
 
 from tyrocraft.application.context import AppContext
+from tyrocraft.application.errors import Forbidden
 from tyrocraft.application.roles import acting_as, caller
+from tyrocraft.application.uses import refused
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
 
 M = TypeVar("M", bound=BaseModel)
@@ -44,9 +46,13 @@ class LocalClient(Client):
         person = caller()
         if person.again is not None:
             person = replace(person.again(), again=person.again)
-        person.check(call.operation, self.ctx.group)
-        with acting_as(person):
-            return call.local(self.ctx)
+        try:
+            person.check(call.operation, self.ctx.group)
+            with acting_as(person):
+                return call.local(self.ctx)
+        except Forbidden:
+            refused()
+            raise
 
 
 class AsyncLocalClient(AsyncClient):

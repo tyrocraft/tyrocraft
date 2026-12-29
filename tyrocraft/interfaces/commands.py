@@ -82,7 +82,7 @@ ACTIVE = ("queued", "running")
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
     *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
-    *("access_changes", "token_changes", "token_runs", "export_settings"),
+    *("login_activity", "access_changes", "token_changes", "token_runs", "export_settings"),
 )
 
 
@@ -270,6 +270,9 @@ COMMANDS: Tuple[Command, ...] = (
     Command("groups", "rename", "rename_group"),
     Command("groups", "delete", "delete_group"),
     Command("workflows", "copy", "copy_workflow", positional=("name",)),
+    Command("logins", "list", "login_activity"),
+    Command("logins", "seen", "activity_seen"),
+    Command("logins", "end", "end_login"),
     Command("tokens", "list", "list_tokens"),
     Command("tokens", "create", "create_token"),
     Command("tokens", "revoke", "revoke_token"),

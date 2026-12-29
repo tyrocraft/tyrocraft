@@ -4,12 +4,13 @@ Shared by the Studio (its API, pages and ``/mcp``) and ``tyrocraft mcp --http``.
 These checks keep websites out, and the token strangers.
 """
 
+import contextlib
 import hmac
 import re
 from dataclasses import replace
 from functools import partial
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from typing import Callable, Collection, Optional, Sequence, Union
+from typing import Callable, Collection, ContextManager, Optional, Sequence, Union
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +24,7 @@ from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthor
 from ..application.logs import logged_for
 from ..application.roles import Caller, ConfirmationNeeded, acting_as
 from ..application.run_tokens import NO_RUN_TOKEN, RUN_TOKEN_PREFIX, run_caller
+from ..application.uses import coming_from, used_by
 
 #: The environment variable with the token that ``mcp --http`` asks for
 MCP_TOKEN_VARIABLE = "TYROCRAFT_MCP_TOKEN"
@@ -134,6 +136,8 @@ _LOGIN_PATH = "/api/session"
 CALLER, FIND_CALLER = "tyrocraft.caller", "tyrocraft.find_caller"
 #: In a request's scope: the project of the group it names
 PROJECT = "tyrocraft.project"
+#: In a request's scope: the address that the trusted proxy says it comes from
+_PROXIED_ADDRESS = "tyrocraft.proxied_address"
 #: In a request's scope: the user's name, from a trusted proxy (:class:`ProxyLogin`)
 PROXY_USER = "tyrocraft.proxy_user"
 
@@ -182,9 +186,31 @@ class ProxyLogin:
             forwarded = Headers(scope=scope).get("x-forwarded-proto", "")
             if forwarded.strip().lower() == "https":  # for the cookie's name and flags
                 scope = {**scope, "scheme": "https"}
+            scope = {**scope, _PROXIED_ADDRESS: _forwarded_address(scope)}
             if sent and (name := sent[0][1].decode("utf-8", "replace").strip()):
                 scope = {**scope, PROXY_USER: name}
         await self.app(scope, receive, send)
+
+
+def _forwarded_address(scope: Scope) -> Optional[str]:
+    """The address that a trusted proxy adds last to ``X-Forwarded-For``: what is before it, the
+    client may have sent. None without one."""
+    last = ",".join(Headers(scope=scope).getlist("x-forwarded-for")).rpartition(",")[2]
+    try:
+        return str(_plain(ip_address(last.strip())))
+    except ValueError:
+        return None
+
+
+def _place(scope: Scope) -> ContextManager[None]:
+    """Where the request comes from (:func:`~tyrocraft.application.uses.coming_from`): the address
+    of the connection, or for a trusted proxy what it says."""
+    peer = scope.get("client")
+    address = scope.get(_PROXIED_ADDRESS)
+    if address is None and peer is not None:
+        with contextlib.suppress(ValueError):
+            address = str(_plain(ip_address(peer[0])))
+    return coming_from(address, Headers(scope=scope).get("user-agent"))
 
 
 def _single_address(text: str) -> IPAddress:
@@ -226,6 +252,10 @@ class LoginGuard:
         self.app, self.ctx = app, ctx
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with _place(scope) if scope["type"] == "http" else contextlib.nullcontext():
+            await self._answer(scope, receive, send)
+
+    async def _answer(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             if scope["type"] == "lifespan":
                 await self.app(scope, receive, send)
@@ -265,7 +295,7 @@ class LoginGuard:
                 await _refuse(e)(scope, receive, send)
             return
         scope[CALLER], scope[FIND_CALLER], scope[PROJECT] = person, find, ctx
-        with acting_as(person), logged_for(ctx):
+        with acting_as(person), logged_for(ctx), used_by(self.ctx.access.uses, person):
             await self.app(scope, receive, send)
 
     def _group(self, request: Request) -> Optional[str]:
@@ -429,6 +459,10 @@ class TokenGuard:
         if scope["type"] != "http" or self.open_to_all:
             await self.app(scope, receive, send)
             return
+        with _place(scope):
+            await self._answer(scope, receive, send)
+
+    async def _answer(self, scope: Scope, receive: Receive, send: Send) -> None:
         header = Headers(scope=scope).get("authorization", "")
         scheme, _, sent = header.partition(" ")
         if (
@@ -449,5 +483,5 @@ class TokenGuard:
         except (Unauthorized, NotFound) as e:
             await _refuse(e)(scope, receive, send)
             return
-        with acting_as(person):
+        with acting_as(person), used_by(self.ctx.access.uses, person):
             await self.app(scope, receive, send)

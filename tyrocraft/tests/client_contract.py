@@ -834,6 +834,12 @@ class ClientContract:
         assert client.token_runs(token.token_id).runs == []  # one that was revoked can have some
         runs = client.token_runs(added.token.token_id)
         assert (runs.runs, runs.others, runs.problem) == ([], 0, None)
+        activity = client.login_activity("alex")
+        assert (activity.places, activity.logins, activity.warnings) == ([], [], [])
+        with self.raises(ApplicationError):  # nobody is logged in
+            client.activity_seen(activity.until)
+        with self.raises(NotFound):
+            client.end_login("nope")
         own = client.token_changes("alex", limit=2)
         assert own.total == 8 and own.changes[0].change.startswith("revoked the token")
         assert client.login_link("alex").path.startswith("#/login/")
