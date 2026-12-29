@@ -278,7 +278,7 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
             const waits = page.evaluate(() => fetch("api/runs").then((r) => r.status));
             await dialog.waitFor();
             await used.goto(`${{url}}/${{links[0][2]}}`);
-            await until(async () => (await me(used)).includes("alex"));
+            await until(async () => used.url().endsWith("#/"));
             await page.evaluate(() => window.dispatchEvent(new Event("focus")));
             out.elsewhere = await waits;
             await page.evaluate(() => fetch("api/session", {{ method: "DELETE" }}));
