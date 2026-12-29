@@ -107,6 +107,24 @@ async function loadTokens() {
   try { ({ tokens: ownTokens, ...tokenLimits } = await fetchJson("api/tokens")); } catch { ownTokens = []; tokenLimits = {}; }
 }
 
+// Coming back to the page: somebody may have logged in again in another tab, and new tokens end by that login
+let limitsChanged = null; // of the form for tokens: draws what the limits change, if they did
+async function checkLimits() {
+  if (document.hidden || !session.name || !limitsChanged) return;
+  await loadSession(); // somebody else gets a page of their own
+  const { name, limited } = session;
+  if (!name) return; // askForLogin comes back here once somebody logged in
+  try {
+    const { tokens, ...limits } = limited ? { tokens: [] } : await fetchJson("api/tokens");
+    if (session.name !== name) return;
+    ownTokens = tokens;
+    tokenLimits = limits;
+    limitsChanged();
+  } catch { /* what is shown stays, until the next time */ }
+}
+window.addEventListener("focus", checkLimits); // also from another window, while this one was in sight
+document.addEventListener("visibilitychange", checkLimits);
+
 function select(options, attrs = {}) {
   return el("select", attrs, options.map(([value, label]) => el("option", { value }, label)));
 }
@@ -205,7 +223,9 @@ function tokensSection(changes) {
   const name = el("input", { type: "text", required: "", maxlength: "80", placeholder: "e.g. laptop" });
   const expires = el("select", {});
   const limits = el("div", {});
+  let drawn = null; // the limits on screen
   const drawLimits = (chosen = expires.value) => {
+    drawn = JSON.stringify(tokenLimits);
     const choices = expiryChoices(tokenLimits.max_days);
     fill(expires, choices.map(([value, label]) => el("option", { value }, label)));
     const usual = choices.some(([value]) => value === "90") ? "90" : choices.at(-1)[0];
@@ -252,6 +272,14 @@ function tokensSection(changes) {
     shown, limits, form, message, list);
   draw();
   drawLimits("90");
+  // Only if they changed: a click that brings somebody back may be on what would be replaced
+  limitsChanged = () => {
+    if (!section.isConnected || JSON.stringify(tokenLimits) === drawn) return;
+    const restore = keepFocus(section);
+    draw();
+    drawLimits();
+    restore();
+  };
   loadTokens().then(() => { draw(); drawLimits(); });
   changes.load();
   return section;

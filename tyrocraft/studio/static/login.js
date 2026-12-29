@@ -142,7 +142,7 @@ async function renderLogin(code) {
 let asking = null;
 function askForLogin() {
   asking ??= new Promise((resolve) => {
-    const done = () => { window.removeEventListener("focus", elsewhere); dialog.remove(); asking = null; resolve(); };
+    const done = () => { window.removeEventListener("focus", elsewhere); dialog.remove(); asking = null; resolve(); checkLimits(); };
     // Somebody may have logged in in another tab
     const elsewhere = async () => { await loadSession(); if (session.name) done(); };
     const dialog = el("dialog", { class: "login-dialog", "aria-labelledby": "login-title" },
