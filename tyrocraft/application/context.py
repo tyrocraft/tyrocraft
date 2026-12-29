@@ -36,6 +36,7 @@ from ..core.nosql_engine import (
     is_database,
     open_engine,
     open_store,
+    same_store,
     store_exists,
     store_file,
     store_problem,
@@ -109,6 +110,15 @@ def _server(base_url: Optional[str]) -> Tuple[str, str]:
     return url.scheme, f"{url.hostname}:{port}"
 
 
+def _names(file: StudioSettings, root: Path, location: str) -> bool:
+    """Whether the settings file has the store at ``location``, or none of its own."""
+    try:
+        named = file.resolve_store(root, file.store)
+        return named is None or same_store(named, location)
+    except (OSError, RuntimeError, ValueError):  # what it names is no location
+        return False
+
+
 def _settings_in_store(
     root: Path,
     file: StudioSettings,
@@ -117,11 +127,17 @@ def _settings_in_store(
     reads: bool,
 ) -> Optional[StudioSettings]:
     """The settings of a project with ``assets: store``: those in its store, with the server's
-    of the file. If there are none yet, those of the ``file`` move there."""
+    of the file. If there are none yet, those of the ``file`` move there, if it names that store:
+    to another one, they would be lost for the project."""
     location = initial.resolve_store(root, initial.store)
     if location is None or store_file(location) == ":memory:":
         return None
-    moves = settings_path is not None and settings_path.is_file() and not reads
+    moves = (
+        settings_path is not None
+        and settings_path.is_file()
+        and not reads
+        and _names(file, root, location)
+    )
     if store_problem(location, creatable=True) or not (moves or store_exists(location)):
         return None
     with open_store(location, auto_create_dir=False) as store:
@@ -195,6 +211,7 @@ class AppContext:
         #: The settings given as arguments, by name
         self.flags: Dict[str, Any] = {}
         self._settings_seen: Any = None  # the stored settings in effect
+        self._settings_damaged: Any = None  # the stored settings that can't be used
         self._settings_checked = 0.0
         #: The ID of the group whose project this is
         self.group = DEFAULT_GROUP
@@ -342,7 +359,12 @@ class AppContext:
             self._logs.set_level(settings.stored_log_level())
 
     def refresh_settings(self, at_once: bool = False) -> None:
-        """Take over settings that another process stored, at most a second later."""
+        """Take over settings that another process stored, at most a second later. If they are
+        damaged, those in effect stay.
+
+        Raises:
+            SettingsError: They are damaged, and somebody needs them ``at_once``
+        """
         due = time.monotonic() - self._settings_checked >= 1
         if self.settings.assets != "store" or not (due or at_once):
             return
@@ -353,11 +375,22 @@ class AppContext:
         if found is None or found == self._settings_seen:
             return
         with self.settings_guard:
-            if not found.get("in_file"):
-                settings = with_stored(self.settings, found)
-            elif self.settings_path is not None:
-                settings = load_settings(self.settings_path)
-            else:
+            try:
+                if not found.get("in_file"):
+                    settings = with_stored(self.settings, found)
+                elif self.settings_path is not None:
+                    settings = load_settings(self.settings_path)
+                else:
+                    return
+            except SettingsError as e:
+                if at_once:
+                    raise
+                if found != self._settings_damaged:  # once, not every second
+                    self._settings_damaged = found
+                    logger.error(  # not why: that may name a path
+                        "The changed settings can't be used, the earlier ones stay: %s",
+                        ", ".join(e.errors),
+                    )
                 return
             settings = settings.merged({k: v for k, v in self.flags.items() if k != "assets"})
             first, self._settings_seen = self._settings_seen is None, found
