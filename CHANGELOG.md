@@ -30,6 +30,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Fixed:** open pages and requests kept the Studio from stopping, for 30 seconds or without end. `docker stop` killed it before it had handed its runs back. It hands them back first now, and [waits 3 seconds](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/deployment.md#container) for requests.
 - **Fixed:** a run whose worker stopped, or that somebody cancelled, while one of its MCP servers was still starting could end as failed, or as succeeded with `strategy: skip`. It goes back to the queue, or is cancelled.
 - **Fixed:** the Studio sometimes didn't start when runs that use an MCP server were queued, or such a run lost an attempt (`ImportError` or `_DeadlockError` in `mcp`).
+- **Fixed:** an MCP server started with `command` that wasn't ready within 60 seconds was given up, but its process went on, one more with each check or run. It is ended now.
 
 ## 0.2.0 (2026-12-29)
 
