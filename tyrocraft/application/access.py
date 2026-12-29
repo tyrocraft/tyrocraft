@@ -258,7 +258,9 @@ class Access:
             store.update_one(
                 "sessions", {"hash": found["hash"]}, {"last_used_at": now().isoformat()}
             )
-        return replace(person, token_id=found["token_id"])
+        # Whoever just followed a one-time link has no token at hand, and proved who they are
+        fresh = not found["token_id"] and not _is_past(_after(found["created_at"], LINK_LASTS))
+        return replace(person, token_id=found["token_id"], confirmed=fresh)
 
     def end_session(self, session_id: str) -> None:
         if store := self.store():

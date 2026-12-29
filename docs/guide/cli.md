@@ -68,7 +68,9 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft schedules delete` | `schedule_id` | all | Delete a schedule |
 | `tyrocraft schedules check` | `file` `cron` `--timezone TIMEZONE` | all | Check a cron expression and show the next times |
 | `tyrocraft settings get` |  | all | Show the project's settings |
-| `tyrocraft settings set` | `JSON` `--send-key` | all | Change settings of the project; the others stay as they are |
+| `tyrocraft settings set` | `JSON` `--send-key` `--replaces REPLACES` | all | Replace the project's settings; those left out get their default |
+| `tyrocraft settings export` |  | all | Print the settings to take to another project, with the MCP configuration |
+| `tyrocraft settings import` | `JSON` | all | Take over exported settings; those left out stay as they are |
 | `tyrocraft recommendations list` | `--status STATUS` | all | List the recommendations of all workflows |
 | `tyrocraft recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | Propose a new prompt or output schema for a step |
 | `tyrocraft recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | Mark a workflow's recommendations as seen |

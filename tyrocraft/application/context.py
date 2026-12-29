@@ -1,7 +1,9 @@
 """The state the use cases share: the live settings and the stores, assets and loaders."""
 
+import logging
 import os
 import threading
+import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
@@ -27,7 +29,15 @@ from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
 from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
 from ..core.mcp_tools import MCPServerConfig, load_mcp_config, switch_off
-from ..core.nosql_engine import NoSQLEngine, StoreFormatError, open_engine, open_store, store_file
+from ..core.nosql_engine import (
+    SETTINGS_COLLECTION,
+    NoSQLEngine,
+    StoreFormatError,
+    open_engine,
+    open_store,
+    store_file,
+    store_problem,
+)
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
@@ -36,11 +46,23 @@ from . import workflows
 from .access import Access
 from .access import location as access_location
 from .logs import ProjectLogs
-from .project_settings import OWN_MCP_SERVER, SettingsError, StudioSettings, load_settings
+from .project_settings import (
+    OWN_MCP_SERVER,
+    SERVER_SETTINGS,
+    SettingsError,
+    StudioSettings,
+    load_settings,
+    save_server_settings,
+    store_settings,
+    stored_settings,
+    with_stored,
+)
 from .roles import DEFAULT_GROUP
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
+
+logger = logging.getLogger(__name__)
 
 #: The ``mcp.json`` every project has: the framework's own MCP server and the basic tools
 BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
@@ -78,6 +100,38 @@ def _server(base_url: Optional[str]) -> Tuple[str, str]:
     url = urlsplit(base_url or "")
     port = url.port or {"http": 80, "https": 443}.get(url.scheme)
     return url.scheme, f"{url.hostname}:{port}"
+
+
+def _settings_in_store(
+    root: Path,
+    file: StudioSettings,
+    initial: StudioSettings,
+    settings_path: Optional[Path],
+    reads: bool,
+) -> Optional[StudioSettings]:
+    """The settings of a project with ``assets: store``: those in its store, with the server's
+    of the file. If there are none yet, those of the ``file`` move there."""
+    location = initial.resolve_store(root, initial.store)
+    if location is None or store_file(location) == ":memory:":
+        return None
+    exists = Path(store_file(location)).is_file()
+    moves = settings_path is not None and settings_path.is_file() and not reads
+    if not (exists or moves) or store_problem(location, creatable=True):
+        return None
+    with open_store(location, auto_create_dir=False) as store:
+        with store.transaction():
+            if found := stored_settings(store):
+                return with_stored(file, found)
+            if not moves or file.assets != "store":  # only for this launch: the file stays
+                return None
+            moved = file.with_mcp_document(root)
+            if moved.problems(root):  # stays in the file, where somebody can put it right
+                return None
+            store_settings(store, moved)
+    assert settings_path is not None
+    save_server_settings(settings_path, file)  # once the others are surely kept
+    logger.info("The settings of %s are in the store now", settings_path)
+    return moved
 
 
 class AppContext:
@@ -124,7 +178,7 @@ class AppContext:
         self._run_store_file: Optional[Tuple[int, int]] = None  # which file it was when opened
         self._run_stores_guard = threading.Lock()
         #: Held while settings are checked, written and applied
-        self.settings_guard = threading.Lock()
+        self.settings_guard = threading.RLock()
         #: Whether queued runs start this process's own worker (:meth:`worker`);
         #: off, runs wait for another process's (``tyrocraft worker``)
         self.run_worker = True
@@ -132,6 +186,10 @@ class AppContext:
         #: process that has ended left behind (long-running processes)
         self.own_runs: Optional[Set[str]] = None
         self._worker: Optional[Worker] = None
+        #: The settings given as arguments, by name
+        self.flags: Dict[str, Any] = {}
+        self._settings_seen: Any = None  # the stored settings in effect
+        self._settings_checked = 0.0
         #: The group whose project this is
         self.group = DEFAULT_GROUP
         #: Whether the server asks for a login (:class:`~..interfaces.guard.LoginGuard`)
@@ -157,10 +215,14 @@ class AppContext:
         base_url: Optional[str] = None,
         settings_path: Optional[Path] = None,
         assets: Optional[str] = None,
+        *,
+        reads: bool = False,
     ) -> "AppContext":
         """The settings file (if any) with the arguments given overriding it.
 
-        The arguments are those of :func:`tyrocraft.studio.create_app`.
+        The arguments are those of :func:`tyrocraft.studio.create_app`. The settings of a
+        project with ``assets: store`` are in its store; those that an earlier version left in
+        the file move there, unless the caller only ``reads``.
 
         Raises:
             SettingsError: The settings file can't be read, or with the
@@ -195,15 +257,29 @@ class AppContext:
             raise SettingsError({"assets": f"'store' doesn't use the {names} given: leave out one"})
         if directories and initial.assets == "store":
             overrides["assets"] = "files"  # what was given wins over the project's store
-        initial = initial.merged(overrides)
-        if settings_path and (problems := initial.problems(root)):
+        file, initial = initial, initial.merged(overrides)
+        if initial.assets == "store":
+            try:
+                kept = _settings_in_store(root, file, initial, settings_path, reads)
+            except StoreFormatError as e:
+                raise SettingsError({"store": str(e)}) from e
+            initial = kept.merged(overrides) if kept else initial
+        problems = initial.problems(root) if settings_path else {}
+        if initial.assets == "store" and kept:
+            # What is in the store can only be put right with the project open: the Studio shows it
+            given = {*SERVER_SETTINGS, *(k for k, v in overrides.items() if v not in (None, []))}
+            for name in [name for name in problems if name not in given]:
+                logger.warning("The setting %s can't be used: %s", name, problems.pop(name))
+        if problems:
             raise SettingsError(problems)
         store = initial.resolve_store(root, initial.store)
         if store is None:
             raise SettingsError({"store": "not set: pass a store or set one in the settings"})
         _check_store(store)
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
-        return cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
+        ctx = cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
+        ctx.flags = {k: v for k, v in overrides.items() if v not in (None, []) and k != "store"}
+        return ctx
 
     @classmethod
     def from_store(cls, location: Union[str, Path]) -> "AppContext":
@@ -244,9 +320,10 @@ class AppContext:
         self.schema_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.schemas) if p]
         self.prompt_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.prompts) if p]
         self.schema_dirs, self.prompt_dirs = self.schema_dirs or None, self.prompt_dirs or None
+        document = settings.mcp_document()
         self.mcp_servers: Optional[Union[Path, Dict[str, Any]]] = (
-            path(settings.mcp) or self._inline_mcp
-        )
+            document or path(settings.mcp)
+        ) or self._inline_mcp
         self.model_registry_path = settings.resolve_store(self.root, settings.model_registry)
         self.default_model = settings.model
         self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
@@ -256,6 +333,37 @@ class AppContext:
             self._worker.wake()
         if self._logs is not None:
             self._logs.set_level(settings.stored_log_level())
+
+    def refresh_settings(self, at_once: bool = False) -> None:
+        """Take over settings that another process stored, at most a second later."""
+        due = time.monotonic() - self._settings_checked >= 1
+        if self.settings.assets != "store" or not (due or at_once):
+            return
+        self._settings_checked = time.monotonic()
+        store = self.run_store()
+        store.refresh()
+        found = store.find_one(SETTINGS_COLLECTION, {})
+        if found is None or found == self._settings_seen:
+            return
+        with self.settings_guard:
+            if not found.get("in_file"):
+                settings = with_stored(self.settings, found)
+            elif self.settings_path is not None:
+                settings = load_settings(self.settings_path)
+            else:
+                return
+            settings = settings.merged({k: v for k, v in self.flags.items() if k != "assets"})
+            first, self._settings_seen = self._settings_seen is None, found
+            if settings != self.settings:
+                keep = self.llm_client is not None and settings.base_url == self.settings.base_url
+                self.apply(settings, keep_client=keep, trusted=found["send_key"])
+                if not first:
+                    logger.info("Settings changed by another process")
+
+    def key_confirmed(self) -> bool:
+        """Whether the API key may go to the server of the base URL, also if there is no key in
+        this process: another one that shares the settings may have it."""
+        return _server(self.settings.base_url) in self._key_servers
 
     def mcp_config(self, run_token: Optional[str] = None) -> Dict[str, MCPServerConfig]:
         """The MCP servers runs may use: those of the bundled ``mcp.json`` (the framework's own,

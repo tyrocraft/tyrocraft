@@ -195,7 +195,7 @@ By default a worker takes any number of runs at a time, which can be too many fo
   - The **Inbox** lists and counts proposed lessons, to approve, reworded if need be, or reject (`POST /api/lessons/{id}/approve`, `.../reject`), and lesson changes, to accept or decline (`POST /api/lessons/{id}/changes/{id}/accept`, `.../decline`).
 - **Settings** (the gear in the header): two pages, *You* (`#/settings`) and *Project* (`#/settings/project`), with a side nav of their groups. *Project* has a Save bar that stays at the bottom of the window and says when there are unsaved changes, and keeps rarely changed settings (retention, overrides, trends) folded under *Advanced*.
   - **You**, kept in this browser: your name (shown in the Inbox, editable only here), theme, how often lists refresh, runs per page, which Inbox tab opens first, whether the Inbox lists failed and successful finished runs, whether workflow pages offer a dry run first, and browser notifications of new Inbox items.
-  - **Project**, kept in `studio.json`: see [Project settings](#project-settings).
+  - **Project**, kept in `studio.json` or the store: see [Project settings](#project-settings).
   - **Server**, read-only, on the Project page: the status store, the settings file and the address, set when the studio starts.
 
 - **Your schemas and prompts.** `--schemas DIR` and `--prompts DIR` (each repeatable) add your directories before the bundled ones, as `schema_dirs` and `prompt_dirs` do for the engine, so the studio validates against, and builds prompts from, the same files as your engine. They are read fresh on each request, so edits show up.
@@ -203,9 +203,8 @@ By default a worker takes any number of runs at a time, which can be too many fo
 - **Live updates.** The store and the workflows directory are read on every request, so runs that another process is recording and files you add or change show up by themselves. The run list, a run's page and the Inbox follow the server's event stream (Server-Sent Events, `GET /api/events` and `GET /api/runs/{run_id}/events`) and redraw when it reports a change; while the stream is down they poll instead, as the workflow pages always do (lists as often as *Settings → You* says, a running run's page every 2 seconds, until the run finishes). Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
 - **Who can use it.** Everybody has to [log in](access.md), and their role says what they may do. Besides:
   - Requests are refused if they name a host other than `localhost`, an IP address or a name given with `--allowed-host` (for example that of a reverse proxy). This keeps out websites that point their own name at your computer.
-  - `api_key_env` can't be changed on the Settings page or through the API, only in `studio.json`, followed by a restart. Otherwise a caller could have any environment variable sent to a server of their choice.
-  - `unattended_tools`, `mcp` and `model_registry`, which switch off approvals, start programs and name model servers, can only be changed from the machine the Studio runs on. The same goes for copying assets and stores to files. A request from outside a container doesn't count as one, nor does any request once `--allowed-host` is given, or one that a proxy marks as passed on. So a reverse proxy has to set `X-Forwarded-For`, or the Studio needs `--allowed-host`.
-  - The API key isn't sent to a new server in `base_url` until somebody confirms it on that machine: the Settings page asks when you save, `tyrocraft settings set --server URL --send-key` does the same, and a restart confirms it too.
+  - Settings that start programs, name servers, read files or switch off approvals can only be changed by a super admin who [confirms it](access.md#settings-and-files).
+  - The API key isn't sent to a new server in `base_url` until a super admin says so: the Settings page asks when you save, `tyrocraft settings set --send-key` does the same, and a restart confirms it too.
 - **Local, and writes only new files, runs and answers.**
   - It binds to `127.0.0.1` by default (`--host`, `--port` to change).
   - The only changes it makes are saving a valid workflow as a new file from the Create page, recording the runs it starts and its log, the claims, answers and cancels made in it, and the schedules created, changed or deleted on the Schedules page; it never overwrites or deletes anything else.
@@ -255,8 +254,12 @@ Relative paths are relative to the file, so you can commit it with your workflow
 **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path).
 A path inside the settings file's folder is filled in relative to it.
 
-A setting with a flag in the table below has a command-line flag too; a flag overrides the file until you save on the Settings page.
-**Save** checks the values (directories and files must exist, a model needs a base URL), writes the file and applies it to the next request, with no restart.
+**In the store.** With `assets: store`, the store keeps the settings too. The file then only has what the server needs to open the project: `store`, `assets` and the directories. The Studio and workers of their own take over a change within a second or with their next run. The MCP configuration is kept itself, not its path (write secrets in it as `${VARIABLE}`). A project of an earlier version moves its settings there when the Studio, a worker or a command that writes opens it. With `assets: files`, the file has everything, for Git and for editing by hand.
+
+`tyrocraft settings export > settings.json` prints the settings to take to another project, and `tyrocraft settings import settings.json` takes them over there.
+
+A setting with a flag in the table below has a command-line flag too; a flag overrides the kept setting until you save on the Settings page.
+**Save** checks the values (directories and files must exist, a model needs a base URL), keeps them and applies them to the next request, with no restart.
 The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 
 <!-- BEGIN GENERATED: studio-settings -->

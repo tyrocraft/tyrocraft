@@ -1224,13 +1224,18 @@ class StoreNotEmpty(ValueError):
 def check_empty(store: NoSQLEngine) -> None:
     """Raise ``StoreNotEmpty``, naming the collections, if ``store`` holds documents."""
     if occupied := sorted(
-        c for c in store.list_collections() if c != FORMAT_COLLECTION and store.count(c)
+        c
+        for c in store.list_collections()
+        if c not in (FORMAT_COLLECTION, SETTINGS_COLLECTION) and store.count(c)
     ):
         raise StoreNotEmpty(f"the target store is not empty: {', '.join(occupied)}")
 
 
 #: Collections of process state (the scheduler's lease, the event log, tokens of runs in progress), not copied with a store,
 #: nor is its format: the new one has its own
+#: The project's settings (``application/project_settings.py``): a store that is chosen as the
+#: next one has them already, and counts as empty nevertheless
+SETTINGS_COLLECTION = "project_settings"
 RUN_TOKENS_COLLECTION = "run_tokens"
 NOT_COPIED = frozenset({"leases", "events", "events_seq", RUN_TOKENS_COLLECTION, FORMAT_COLLECTION})
 
@@ -1259,6 +1264,8 @@ def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
         check_empty(target)
         for collection, docs in documents.items():
             if docs:
+                if collection == SETTINGS_COLLECTION:
+                    target.delete(collection, {})
                 target.insert_many(collection, [dict(d) for d in docs], keep_metadata=True)
         # A source without a format may also be a new one in memory: a step finds nothing then
         for step in range(found["format"] if found else 1, STORE_FORMAT):

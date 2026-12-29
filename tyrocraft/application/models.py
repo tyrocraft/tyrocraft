@@ -1302,9 +1302,9 @@ class SettingsView(Model):
 
     file: Optional[str] = Field(description="None: started without a settings file")
     editable: bool
-    root: str
-    store: str
-    store_after_restart: str
+    root: Optional[str] = Field(description="This and other paths: null unless super admin")
+    store: Optional[str]
+    store_after_restart: Optional[str]
     settings: StudioSettings
     overridden: List[str]
     problems: Dict[str, str] = Field(description="Why a setting can't be used, by setting")
@@ -1312,9 +1312,15 @@ class SettingsView(Model):
     api_key_withheld: bool = Field(
         False, description="The base URL's server gets no key until the Studio is restarted"
     )
-    locked: List[str] = Field(
-        default_factory=list, description="Settings this caller can't change through the API"
-    )
+    locked: List[str] = Field(default_factory=list, description="Settings this caller can't change")
+    warnings: Dict[str, str] = Field(description="What should change, by setting")
+    version: str = Field(description="Of the settings, to save a change of them only if it fits")
+
+
+class SettingsExport(Model):
+    """``GET /api/settings/export``: the settings of the project, without the server's."""
+
+    settings: Dict[str, Any]
 
 
 class ListedModel(Model):

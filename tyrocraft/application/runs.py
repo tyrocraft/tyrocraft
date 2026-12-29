@@ -327,6 +327,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
 async def _execute_job(ctx: "AppContext", job: Record) -> None:
     run_id, spec = job["run_id"], job["spec"]
     store = ctx.run_store()
+    await asyncio.to_thread(ctx.refresh_settings)
     run = await asyncio.to_thread(
         WorkflowStatusLogger(store=store).get_run, run_id, include_nodes=False
     )
