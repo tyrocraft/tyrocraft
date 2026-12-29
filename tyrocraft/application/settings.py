@@ -88,6 +88,7 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
         api_key_withheld=ctx.key_withheld(),
+        locked=[],
         warnings=settings.warnings(),
         version=settings.version(),
     )
@@ -326,7 +327,8 @@ def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str
     """
     now = settings.to_dict()
     unseen = [name for name in now if name not in ADMIN_SETTINGS]
-    if refused := [n for n in unseen if document.get(n) not in (None, "", [], now[n])]:
+    shown = StudioSettings().to_dict()  # what they see instead
+    if refused := [n for n in unseen if document.get(n) not in (None, "", [], shown[n], now[n])]:
         errors = {name: "only a super admin can change this" for name in refused}
         raise Forbidden(f"Only a super admin can change {', '.join(refused)}", errors)
     return {**document, **{name: now[name] for name in unseen}}

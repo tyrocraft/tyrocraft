@@ -173,7 +173,7 @@ class AppContext:
         self._run_store_file: Optional[Tuple[int, int]] = None  # which file it was when opened
         self._run_stores_guard = threading.Lock()
         #: Held while settings are checked, written and applied
-        self.settings_guard = threading.Lock()
+        self.settings_guard = threading.RLock()
         #: Whether queued runs start this process's own worker (:meth:`worker`);
         #: off, runs wait for another process's (``tyrocraft worker``)
         self.run_worker = True

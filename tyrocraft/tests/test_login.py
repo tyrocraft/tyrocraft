@@ -332,3 +332,43 @@ def test_every_page_asks_for_the_login_first(tmp_path: Path) -> None:
         )
     broken = [hash for hash, text in found.items() if "This page can't be shown" in text]
     assert broken == ["/logs"] and "needs the role creator" in found["/logs"]
+
+
+@needs_browser
+def test_risky_settings_ask_for_the_token_again(tmp_path: Path) -> None:
+    (tmp_path / "studio.json").write_text('{"store": "s.sqlite", "assets": "store"}')
+    app = create_app(settings_path=tmp_path / "studio.json", login=True)
+    token = uc.add_user(app.state.ctx, "sue", "super_admin").token.token
+    with _serving(app) as url:
+        found = in_browser(
+            url,
+            f"""
+            const token = {json.dumps(token)};
+            await open("#/settings/project");
+            await page.getByLabel("Personal token").fill(token);
+            await page.keyboard.press("Enter");
+            const address = page.getByLabel(/^Base URL/);
+            await address.fill("http://llm.example/v1");
+            const save = page.getByRole("button", {{ name: "Save", exact: true }});
+            const dialog = page.getByRole("dialog", {{ name: "Confirm that it is you" }});
+            await save.click();
+            await dialog.waitFor();
+            await page.keyboard.press("Escape");
+            const message = page.locator(".settings-save");
+            await until(async () => (await message.innerText()).includes("Not saved"));
+            await save.click();
+            await dialog.getByLabel("Personal token").fill("wrong");
+            await page.keyboard.press("Enter");
+            await until(async () => (await dialog.getByRole("alert").innerText()).includes("isn't valid"));
+            await dialog.getByLabel("Personal token").fill(token);
+            await page.keyboard.press("Enter");
+            await until(async () => (await message.innerText()).includes("Saved."));
+            await until(async () => !(await message.innerText()).includes("Saved")); // drawn anew
+            await page.getByLabel(/^Runs at a time/).fill("3");
+            await save.click();
+            await until(async () => (await message.innerText()).includes("Saved."));
+            return [await address.inputValue(), await dialog.count()];
+            """,
+        )
+    assert found == ["http://llm.example/v1", 0]
+    assert app.state.ctx.settings.max_jobs == 3

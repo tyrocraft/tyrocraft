@@ -394,6 +394,7 @@ def _main(capsys: Any, *args: str) -> Tuple[int, str, str]:
 #: Every command that writes; a new one that only reads must be refused a missing store
 WRITES = {
     *("run", "build", "bpmn build", "show-again", "workflows save", "settings set"),
+    "settings import",
     *("runs start", "runs resume", "runs cancel", "improvement review"),
     *("escalations claim", "escalations release", "escalations resolve"),
     *("schedules create", "schedules update", "schedules delete"),

@@ -490,7 +490,8 @@ class StudioSettings:
     def with_mcp_document(self, root: Path) -> "StudioSettings":
         """These settings with the content of the MCP configuration instead of its path."""
         path = self.resolve(root, self.mcp)
-        if path is None or self.mcp_document() is not None or not _holds(Path.is_file, path):
+        inline = (self.mcp or "").lstrip().startswith("{")
+        if path is None or inline or not _holds(Path.is_file, path):
             return self
         try:
             return replace(self, mcp=path.read_text(encoding="utf-8").strip() or None)

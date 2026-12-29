@@ -295,7 +295,6 @@ function projectSection(data) {
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
-    if (locked) hint += " Only a super admin sees and changes it.";
     if (data.warnings[field.name]) hint += ` Warning: ${data.warnings[field.name]}`;
     if (field.name === "base_url" && data.api_key_withheld) hint += " This server doesn't get the API key yet: save again and confirm it, or restart the Studio.";
     if (picker) hint = [hint, picker.status];
@@ -307,7 +306,8 @@ function projectSection(data) {
       hint = [hint, notes[field.name]];
     }
     rows[field.name] = settingRow(field.label, row, hint, field.servers || field.switches ? "div" : "label");
-    (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
+    if (locked && editable) rows[field.name].hidden = true; // not theirs to see or change
+    else (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
     if (field.estimate) groups[field.group].push(extraChecksEstimate(inputs.recommendation_extra_check_share, control));
     if (field.servers) {
       const { name } = field.servers;
@@ -406,9 +406,10 @@ function projectSection(data) {
   const collect = () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {
+      if (data.locked.includes(field.name)) continue;
       if (field.servers) {
         body[field.name] = [...inputs[field.name].off];
-        body[field.servers.name] = [...inputs[field.name].unattended];
+        if (!data.locked.includes(field.servers.name)) body[field.servers.name] = [...inputs[field.name].unattended];
         continue;
       }
       if (field.switches) {

@@ -827,3 +827,18 @@ class ClientContract:
         assert client.remove_user("alex").deleted and client.list_users().users == []
         changes = client.access_changes(limit=1)
         assert len(changes.changes) == 1 and changes.total == 8
+
+    # Moving settings
+
+    def test_settings_move_and_two_people_save(self, client: Client) -> None:
+        exported = client.export_settings().settings
+        assert "store" not in exported and "max_jobs" in exported
+        view = client.import_settings({"settings": {"max_jobs": 7}})
+        assert view.settings.max_jobs == 7 and view.settings.workflows  # the rest stays
+        with self.raises(Invalid):
+            client.import_settings({"store": "x.sqlite"})
+        document = client.export_settings().settings | {"max_jobs": 8}
+        whole = {**view.model_dump()["settings"], **document}
+        client.save_settings(whole, replaces=view.version)
+        with self.raises(Conflict):
+            client.save_settings(whole, replaces=view.version)

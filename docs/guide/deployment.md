@@ -14,7 +14,7 @@ docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
 
 The log (`docker logs`) shows a link that logs you in once, as super admin; `docker exec CONTAINER tyrocraft users link NAME --store sqlite:////data/studio.sqlite` makes another. Then add users with `tyrocraft users add` in the same way.
 
-The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows and prompts, and `studio.json` with the settings. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
+The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows, prompts and settings, and `access.sqlite` with the users. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
 
 ## The Studio and workers apart
 
@@ -48,7 +48,7 @@ volumes:
 
 ## Backup, upgrade, and going back
 
-- **Back up** the store while it is in use with `tyrocraft store backup backup.sqlite` ([details](stores.md#backup)), and `access.sqlite` the same way if there is one. Keep `studio.json` with them. To restore, stop everything and put them back.
+- **Back up** the store while it is in use with `tyrocraft store backup backup.sqlite` ([details](stores.md#backup)), and `access.sqlite` the same way if there is one. Keep `studio.json`, if there is one, with them. To restore, stop everything and put them back.
 - **Upgrade:** back up, stop the Studio and all workers, start the new version. It upgrades the store if its [format](stores.md#format-version) changed.
 - **Going back:** an older version refuses a store of a newer format. Restore the backup.
 - Without a container, run the same two commands (`tyrocraft studio --no-worker`, `tyrocraft worker`) as services of your system, with the same `--store`.
