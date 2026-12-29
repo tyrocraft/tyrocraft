@@ -769,6 +769,7 @@ def save_workflow(
         logger.info("Workflow %s replaced", file)
         return result
     try:
+        ctx.groups.check(ctx.group)  # writing would make the folder of a deleted one again
         _create_file(target, body)
     except FileExistsError:
         raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None

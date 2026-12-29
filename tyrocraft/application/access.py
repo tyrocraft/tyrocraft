@@ -373,7 +373,7 @@ class Access:
         with store.transaction():
             # Revoked since it was looked up, or its group deleted: the session wouldn't work
             if caller.token_id and not store.find_one("tokens", {"token_id": caller.token_id}):
-                raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
+                raise Unauthorized("The token of this login was revoked just now")
             if replaces:
                 store.delete("sessions", {"hash": digest(replaces)})
             for old in store.find("sessions"):

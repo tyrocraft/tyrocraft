@@ -561,6 +561,66 @@ def test_a_copy_to_a_group_that_is_deleted_meanwhile(
     assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
 
 
+def test_a_copy_does_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a group with files, also if another process deleted it."""
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    for name in ("workflows", "schemas", "prompts"):
+        (folder / name).mkdir()
+    assert http.put("/api/settings?group=sales", json={"assets": "files"}).status_code == 200
+    _deleted_before(monkeypatch, ctx, workflows, "_save_path")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not list(folder.glob("workflows/*"))
+
+
+def test_a_folder_that_is_put_back_later_stays(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    groups.delete_group(ctx, "sales", "sales")
+    folder.mkdir()
+    ctx.groups.sync()
+    assert not folder.exists()
+    monkeypatch.setattr(groups, "LATE_SECONDS", 0.0)
+    folder.mkdir()
+    ctx.groups.sync()
+    assert folder.exists()
+
+
+def test_a_conflict_is_one_as_long_as_the_group_is_there(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        raise Conflict("not now")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    project = ctx.groups.open(ctx.groups.find("sales"))
+    monkeypatch.setattr(access, "list_users", refuse)
+    assert http.get("/api/users?group=sales").status_code == 409
+    with pytest.raises(Conflict), groups.acting_in(project):
+        refuse()
+    with pytest.raises(NotFound, match="deleted meanwhile"), groups.acting_in(project):
+        groups.delete_group(ctx, "sales", "sales")
+        refuse()
+
+
+def test_a_conflict_in_a_group_that_was_deleted_is_a_404(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        raise Conflict("its data is gone")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    monkeypatch.setattr(access, "list_users", refuse)
+    answer = http.get("/api/users?group=sales")
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
 def test_a_deleted_group_gets_no_new_name(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
     http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
     _deleted_before(monkeypatch, ctx, ctx.groups, "_check_name")

@@ -19,7 +19,7 @@ import uuid
 from contextvars import Context
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -77,6 +77,9 @@ SYNC_SECONDS = 2.0
 STOP_SECONDS = 10.0
 #: After this time, another process goes on with deleting a group
 DELETING = timedelta(minutes=2)
+#: How long requests that were under way may make the folder of a deleted group again. Later,
+#: whoever put it there wants it
+LATE_SECONDS = 60.0
 SERVER_LOG = "server.sqlite"
 #: How other parts name an unfinished run
 _UNFINISHED = {"$in": [QUEUED, RUNNING, SUSPENDED]}
@@ -108,7 +111,7 @@ class Groups:
         self._stopped = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._several = False
-        self._removed: Set[str] = set()  # by this process: IDs of deleted groups
+        self._removed: Dict[str, float] = {}  # by this process: deleted groups, and when
         self._server_log: Optional[ProjectLogs] = None
 
     # ------------------------------------------------------------------ which there are
@@ -269,8 +272,12 @@ class Groups:
         for left in store.find("groups") if store else []:  # by a process that ended meanwhile
             if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
                 self._remove(left["group_id"])
-        for group_id in self._removed - names.keys():  # a late request may have made it again
-            shutil.rmtree(self.folder() / group_id, ignore_errors=True)
+        for group_id, removed in list(self._removed.items()):
+            if group_id in names or time.monotonic() - removed > LATE_SECONDS:
+                self._removed.pop(group_id, None)
+            elif (folder := self.folder() / group_id).exists():
+                logger.warning("A late request made the folder of a deleted group: %s", folder)
+                shutil.rmtree(folder, ignore_errors=True)
         for _ in self.every():
             pass
         self._start_server_log()
@@ -434,7 +441,7 @@ class Groups:
             logger.error("The files of a deleted group can't be removed: %s", folder)
             return
         store.delete("groups", {"group_id": group_id})
-        self._removed.add(group_id)
+        self._removed[group_id] = time.monotonic()
 
 
 #: What a request is answered with also if its group is gone
