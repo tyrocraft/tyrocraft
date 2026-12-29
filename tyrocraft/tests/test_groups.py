@@ -42,10 +42,10 @@ from tyrocraft.application.errors import (  # noqa: E402
 from tyrocraft.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from tyrocraft.application.roles import WITHOUT_LOGIN, acting_as  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
+from tyrocraft.interfaces import guard  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
 from tyrocraft.interfaces.client import AsyncLocalClient, HttpClient  # noqa: E402
-from tyrocraft.interfaces.guard import TokenGuard  # noqa: E402
 from tyrocraft.mcp_server import build_server  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.test_claims import _human  # noqa: E402
@@ -584,6 +584,20 @@ def test_a_waiting_tool_stops_when_the_role_is_taken(ctx: AppContext, monkeypatc
     assert "Not found" in answer.text and time.monotonic() - started < 10
 
 
+def _lookups(monkeypatch: Any) -> threading.Semaphore:
+    """Released each time that an MCP server has looked up who sends a request."""
+    done, bearer = threading.Semaphore(0), guard.bearer
+
+    def counted(*args: Any) -> Any:
+        try:
+            return bearer(*args)
+        finally:
+            done.release()
+
+    monkeypatch.setattr(guard, "bearer", counted)
+    return done
+
+
 @pytest.mark.parametrize("ends", ["role", "token"])
 @pytest.mark.parametrize("late", ["the end", "the body"])
 def test_mcp_over_http_acts_for_the_sender_as_they_are_now(
@@ -609,17 +623,23 @@ def test_mcp_over_http_acts_for_the_sender_as_they_are_now(
     def sent() -> Iterator[bytes]:
         if late == "the body":
             yield body[:1].encode()
-            time.sleep(0.5)  # the server has the headers, and looked up who sends them
+            assert looked_up.acquire(timeout=20)  # by the headers
             end()
         yield body[late == "the body" :].encode()
 
+    def end_while_it_waits() -> None:
+        for _ in ("by the headers", "by the tool's first look at the run"):
+            assert looked_up.acquire(timeout=20)
+        end()
+
     app = build_server(AsyncLocalClient(sales)).streamable_http_app()
-    with serving(TokenGuard(app, None, sales), monkeypatch) as url:
+    with serving(guard.TokenGuard(app, None, sales), monkeypatch) as url:
         session = httpx.post(f"{url}/mcp", json=INITIALIZE, headers=headers)
         headers["mcp-session-id"] = session.headers["mcp-session-id"]
         ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
         assert httpx.post(f"{url}/mcp", json=ready, headers=headers).status_code == 202
-        ending = threading.Timer(1.5, end)
+        looked_up = _lookups(monkeypatch)
+        ending = threading.Thread(target=end_while_it_waits)
         if late == "the end":
             ending.start()
         started = time.monotonic()
@@ -627,12 +647,45 @@ def test_mcp_over_http_acts_for_the_sender_as_they_are_now(
         answer = httpx.post(f"{url}/mcp", content=sent(), headers=headers, timeout=40)
         if late == "the end":
             ending.join()
-        else:  # it had time to look them up before
-            assert time.monotonic() - started >= 0.5
     assert '"isError":true' in answer.text and time.monotonic() - started < 10
     expected = "Not found" if ends == "role" else "token"
     assert expected in answer.text, answer.text
     assert runs.get_run(sales, ctx.run_id).status == "suspended"  # type: ignore[attr-defined]
+
+
+def test_a_waiting_tool_of_a_run_stops_without_a_login_too(
+    ctx: AppContext, monkeypatch: Any
+) -> None:
+    """With ``--no-login``, the calls of runs still have their starter's rights, by their token."""
+    ctx.login = False
+    run_id = ctx.run_id  # type: ignore[attr-defined]
+    sales = _in(ctx, "sales")
+    job = sales.run_store().find_one("jobs", {"run_id": run_id})
+    assert job is not None
+    token = run_tokens.issue(sales, run_id, job["spec"]["starter"])
+    after = len(sales.run_store().find("events")) + 1000
+    arguments = {"run_id": run_id, "after": after, "wait_seconds": 20}
+    call = {"name": "get_execution_events", "arguments": arguments}
+    looked_up = _lookups(monkeypatch)
+
+    def end_while_it_waits() -> None:
+        for _ in ("by the headers", "by the tool's first look at the run"):
+            assert looked_up.acquire(timeout=20)
+        run_tokens.revoke(sales, token)
+
+    with serving(ctx.app, monkeypatch) as url:  # type: ignore[attr-defined]
+        ending = threading.Thread(target=end_while_it_waits)
+        ending.start()
+        started = time.monotonic()
+        answer = httpx.post(
+            f"{url}/mcp?tools=all&group=sales",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={**HEADERS, "authorization": f"Bearer {token}"},
+            timeout=40,
+        )
+        ending.join()
+    assert "isn't that of a run in progress" in answer.text, answer.text
+    assert time.monotonic() - started < 15
 
 
 def test_losing_the_role_ends_everything_at_once(ctx: AppContext, monkeypatch: Any) -> None:
