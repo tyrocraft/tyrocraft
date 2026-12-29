@@ -1,11 +1,13 @@
 """Users, their roles and personal tokens."""
 
+from dataclasses import replace
 from typing import Optional
 
 from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...application import access as access_uc
+from ...application import activity as activity_uc
 from ...application.errors import BadRequest
 from ...application.models import (
     AccessChanges,
@@ -13,6 +15,7 @@ from ...application.models import (
     CreateTokenRequest,
     Deleted,
     DisabledRequest,
+    LoginActivity,
     LoginLink,
     LoginLinkRequest,
     LoginRequest,
@@ -21,6 +24,7 @@ from ...application.models import (
     NewUser,
     PreferencesRequest,
     RoleRequest,
+    SeenRequest,
     Session,
     TokenList,
     TokenRevoked,
@@ -58,6 +62,9 @@ async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
         samesite="strict",
     )
     person = await run_in_threadpool(ctx.access.session, session_id)
+    await run_in_threadpool(ctx.access.uses.of, person)
+    if asked.token is not None:  # it was used, too, perhaps by somebody else
+        await run_in_threadpool(ctx.access.uses.of, replace(person, login_id=None))
     with acting_as(person):
         return await run_in_threadpool(access_uc.whoami, ctx)
 
@@ -154,6 +161,25 @@ async def list_members(ctx: Ctx) -> MemberList:
 async def access_changes(ctx: Ctx, limit: int = 100) -> AccessChanges:
     """Who changed which user, role or token, newest first."""
     return await run_in_threadpool(access_uc.access_changes, ctx, limit)
+
+
+@router.get("/logins", **returns(LoginActivity))
+async def login_activity(ctx: Ctx, user: Optional[str] = None, limit: int = 100) -> LoginActivity:
+    """Where the caller's tokens and logins were used, and what may be somebody else's doing."""
+    return await run_in_threadpool(activity_uc.login_activity, ctx, user, limit)
+
+
+@router.post("/logins/seen", **returns(LoginActivity), openapi_extra=body(SeenRequest))
+async def activity_seen(request: Request, ctx: Ctx) -> LoginActivity:
+    """The caller knows what they were warned of: no more warnings of what was until then."""
+    until = (await request_model(request, SeenRequest)).until
+    return await run_in_threadpool(activity_uc.activity_seen, ctx, until)
+
+
+@router.delete("/logins/{login_id}", **returns(Deleted))
+async def end_login(login_id: str, ctx: Ctx) -> Deleted:
+    """Log a browser out."""
+    return await run_in_threadpool(activity_uc.end_login, ctx, login_id)
 
 
 @router.get("/tokens", **returns(TokenList))

@@ -51,6 +51,17 @@ If runs that were started with the token aren't finished, the Studio asks whethe
 
 Below the list, **Changes to your access** says who made or revoked a token for you, made a login link for you or changed your role. If you don't know a token that was made there, revoke it, and the one it was made with.
 
+## See where you are logged in
+
+On the same page, **Where you are logged in** lists the browsers you are logged in with, and from which addresses and with which programs your tokens and logins were used in the last 90 days. Look for what you don't know: an address marked **new**, a program you don't use, or many refused requests.
+
+A red dot on the person icon means that you should look: somebody made a token for you, a token that has ended is still tried, or a token tried what it may not do.
+
+1. If you don't know it, revoke the token, with its runs. **Log out** ends a browser's login.
+2. If it was you, or once you did that, click **I know about this**. The dot goes, and the list stays.
+
+Often it is harmless: a program on another computer that still has the old token, or your laptop in another network.
+
 **Log out everywhere**, on the same page, ends your login in all browsers. Tokens go on working.
 
 ## Add people to your group

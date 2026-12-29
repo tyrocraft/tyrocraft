@@ -24,7 +24,7 @@ SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (
         "Administer",
         (
-            *("settings", "users", "groups", "tokens", "assets", "store"),
+            *("settings", "users", "groups", "tokens", "logins", "assets", "store"),
             *("mcp-servers", "builder-workflows", "browse"),
         ),
     ),
@@ -41,6 +41,7 @@ GROUP_HELP: Dict[str, str] = {
     "settings": "Show or change the project's settings",
     "users": "Who may use the Studio, and as what",
     "groups": "Teams on one Studio, each with a project of its own",
+    "logins": "Where tokens and logins are used, and by which browsers",
     "tokens": "Personal tokens, with which people and programs log in",
     "recommendations": "Suggestions to change workflows, from their analytics",
     "improvement": "What the scheduled improvement works with",
@@ -124,6 +125,9 @@ COMMAND_HELP: Dict[str, str] = {
     "groups rename": "Give a group another name",
     "groups delete": "Stop a group's runs and delete all of its data",
     "workflows copy": "Copy a workflow to another group, with the schemas and prompts it uses",
+    "logins list": "List where your tokens and logins were used, with warnings of what may not be you",
+    "logins seen": "Say that you know what logins list warned of",
+    "logins end": "Log a browser out",
     "tokens list": "List tokens: whose, what for, when last used and until when valid",
     "tokens create": "Create a token and print it, which is only possible then",
     "tokens revoke": "Make a token invalid at once, with those made with it",
@@ -171,6 +175,7 @@ PARAM_HELP: Dict[str, str] = {
     "lesson_id": "the lesson, as lessons list shows it",
     "level": "only entries of this level and above: DEBUG, INFO, WARNING or ERROR",
     "limit": "at most this many",
+    "login_id": "the browser's login, as logins list shows it",
     "max_role": "the most that the token may do: viewer, runner, creator or admin",
     "mode": "stored (the file as saved), self_contained (schema and prompt files inlined), bpmn "
     "(a diagram with the self-contained definition in it) or bpmn_diagram (only the diagram)",
@@ -214,6 +219,7 @@ PARAM_HELP: Dict[str, str] = {
     "to_group": "the group to copy it to; you have to be creator there",
     "token_id": "the token, as tokens list shows it",
     "unclaimed": "only those that nobody claimed",
+    "until": "the time that logins list gave with the warnings",
     "user": "whose token (default: yours)",
     "value": "the value of the recommendation that you decided on (default: its newest)",
     "without_model": "fail unless the workflow can run without a model",

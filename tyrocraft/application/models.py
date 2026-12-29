@@ -1638,6 +1638,57 @@ class TokenRuns(Model):
     problem: Optional[str] = Field(None, description="Why there may be more runs than these")
 
 
+class LoginPlace(Model):
+    """Where a token or a login was used."""
+
+    kind: str = Field(description="token, login (a browser's) or proxy (it logged the user in)")
+    login_id: str = Field(description="The ID of the token or login")
+    name: Optional[str] = Field(None, description="The token's name")
+    ended: bool = Field(False, description="The token or login has ended")
+    address: Optional[str] = Field(
+        None, description="IP address, of IPv6 the network; null: not known"
+    )
+    program: str = Field(description="What it said that it is: anybody can say anything")
+    more: bool = Field(False, description="Several further places, counted together")
+    first_at: str = Field(description="UTC")
+    last_at: str = Field(description="UTC, to within a few minutes")
+    refused: int = Field(0, description="Requests from there that weren't allowed")
+    new: bool = Field(False, description="The address wasn't seen before the last days")
+
+
+class BrowserLogin(Model):
+    """A browser in which somebody is logged in."""
+
+    login_id: str
+    here: bool = Field(False, description="It is the one that asks")
+    program: Optional[str] = Field(None, description="As of its latest use, like the address")
+    address: Optional[str] = None
+    token: Optional[str] = Field(None, description="The name of the token with which it ends")
+    created_at: str = Field(description="UTC")
+    last_used_at: str = Field(description="UTC, to within a few minutes")
+
+
+class LoginWarning(Model):
+    """Something that may be somebody else's doing."""
+
+    kind: str = Field(description="created, ended (still used after its end) or refused")
+    token_id: str
+    at: str = Field(description="UTC")
+    text: str
+
+
+class LoginActivity(Model):
+    """``GET /api/logins``, ``POST /api/logins/seen``."""
+
+    user: str
+    warnings: List[LoginWarning]
+    logins: List[BrowserLogin]
+    places: List[LoginPlace] = Field(description="The latest first")
+    total: int = Field(description="How many places there are, beyond those listed")
+    address: Optional[str] = Field(None, description="Where this request comes from")
+    until: str = Field(description="When this was put together, for POST /api/logins/seen")
+
+
 class AccessChange(Model):
     """A change of a user, role or token."""
 
@@ -1705,6 +1756,12 @@ class LoginLink(Model):
         None,
         description="The ID of the user's token it was made with: the login ends with that one",
     )
+
+
+class SeenRequest(_Strict):
+    """``POST /api/logins/seen``."""
+
+    until: str = Field(description="That of the answer in which the warnings were")
 
 
 class LoginLinkRequest(_Strict):

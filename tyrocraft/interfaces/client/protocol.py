@@ -52,6 +52,7 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from tyrocraft.application import access as access_uc
+from tyrocraft.application import activity as activity_uc
 from tyrocraft.application import analytics as analytics_uc
 from tyrocraft.application import assets as assets_uc
 from tyrocraft.application import bpmn as bpmn_uc
@@ -1422,6 +1423,43 @@ class Operations:
             "GET",
             "/api/access-changes",
             {"limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def login_activity(user: Optional[str] = None, limit: int = 100) -> Call[models.LoginActivity]:
+        """``GET /api/logins``: where somebody's tokens and logins were used, and what may
+        be somebody else's doing. Raises ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: activity_uc.login_activity(ctx, user, limit),
+            models.LoginActivity,
+            "GET",
+            "/api/logins",
+            {"user": user, "limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def activity_seen(until: str) -> Call[models.LoginActivity]:
+        """``POST /api/logins/seen``: the caller knows what ``login_activity`` warned of,
+        ``until`` that answer. Raises ``BadRequest``, ``Unauthorized``."""
+        return Call(
+            lambda ctx: activity_uc.activity_seen(ctx, until),
+            models.LoginActivity,
+            "POST",
+            "/api/logins/seen",
+            body={"until": until},
+        )
+
+    @operation
+    @staticmethod
+    def end_login(login_id: str) -> Call[models.Deleted]:
+        """``DELETE /api/logins/{login_id}``: log a browser out. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: activity_uc.end_login(ctx, login_id),
+            models.Deleted,
+            "DELETE",
+            f"/api/logins/{_segment(login_id)}",
         )
 
     @operation

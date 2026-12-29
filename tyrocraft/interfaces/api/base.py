@@ -21,7 +21,8 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
-from ...application.roles import WITHOUT_LOGIN, Caller, act_as
+from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
+from ...application.uses import refused
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
@@ -63,6 +64,8 @@ def error_response(error: ApplicationError) -> JSONResponse:
 
 async def application_error(request: Request, error: Exception) -> JSONResponse:
     """The exception handler for every ``ApplicationError``."""
+    if isinstance(error, Forbidden) and not isinstance(error, ConfirmationNeeded):
+        await run_in_threadpool(refused)
     return error_response(cast(ApplicationError, error))
 
 

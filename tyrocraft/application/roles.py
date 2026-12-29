@@ -21,7 +21,8 @@ DEFAULT_GROUP = "default"
 
 _BY_ROLE: Dict[str, str] = {
     # Personal tokens; what the caller may do with them, the use cases check
-    ANYONE: "list_tokens create_token revoke_token token_runs token_changes list_groups",
+    ANYONE: "list_tokens create_token revoke_token token_runs token_changes list_groups "
+    "login_activity activity_seen end_login",
     VIEWER: """
         copy_workflow list_workflows get_workflow export_workflow list_schemas get_schema asset_history
         list_runs get_run get_node_run resume_plan
@@ -83,6 +84,7 @@ class Caller:
     only_group: Optional[str] = None
     max_role: Optional[str] = None
     token_id: Optional[str] = None
+    login_id: Optional[str] = None  # a browser's session, by the name that people see
     run_id: Optional[str] = None  # a run calls, for the person who started it
     mcp: bool = False  # through the MCP server
     by_proxy: bool = False  # a trusted proxy logged them in

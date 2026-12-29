@@ -28,6 +28,7 @@ async function loadSession() {
 function personChanged() {
   ownTokens = [];
   tokenLimits = {};
+  activity = null;
   shownToken = null;
   fill(document.getElementById("notice"));
   loadTokens().then(showSession);
@@ -61,13 +62,15 @@ function showSession() {
   const restore = keepFocus(me);
   if (!session.name) return void fill(me);
   const ending = ownTokens.filter(endsSoon);
+  const warnings = activity?.warnings ?? [];
   const item = (href, label) => el("a", { href }, label);
   fill(me, el("details", { class: "menu", ...(open ? { open: "" } : {}) },
-    el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}${ending.length ? ", a token expires soon" : ""}`, title: `Logged in as ${session.name}` },
-      icon("human"), ending.length ? el("span", { class: "mark-dot" }) : null),
+    el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}${ending.length ? ", a token expires soon" : ""}${warnings.length ? ", look at your logins" : ""}`, title: `Logged in as ${session.name}` },
+      icon("human"), ending.length || warnings.length ? el("span", { class: "mark-dot" }) : null),
     el("div", { class: "menu-items" },
       el("p", {}, "You are logged in as ", el("strong", {}, session.name), session.role ? `, ${roleName(session.role)}` : null),
       ending.map((t) => el("p", { class: "error" }, `Your token ${t.name} expires on ${new Date(t.expires_at).toLocaleDateString()}.`)),
+      warnings.length ? el("p", { class: "error" }, `${warnings[0].text}.${warnings.length > 1 ? ` There ${warnings.length === 2 ? "is 1 more warning" : `are ${warnings.length - 1} more warnings`}.` : ""}`) : null,
       item("#/settings", "Your roles and tokens"),
       mayDo("admin") ? item("#/members", "Members of the group") : null,
       mayDo("super_admin") ? item("#/users", "Users and groups") : null,

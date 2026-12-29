@@ -86,7 +86,20 @@ Everybody makes and revokes their own tokens, whatever their role; for others, a
 - **Runs outlive the token.** A run goes on with the rights of its user when the token that started it ends. `tyrocraft tokens runs TOKEN_ID` lists the unfinished ones, also those started with tokens made with it, and `tokens revoke TOKEN_ID --stop-runs` stops them, also for a token that you revoked in the last 90 days. The answer says how many go on. A run doesn't count here if it was started after a login without a token (a link, a proxy), by a schedule, or by an earlier version. Schedules, workflows and lessons that somebody saved with a leaked token stay: look at them, too.
 - **Everybody sees who changed their access**, in the Studio below their tokens or with `tyrocraft tokens changes`: tokens, login links, roles and logins that were ended. Changes that an earlier version made are missing there; `users changes` has them.
 
-**A limit for the whole server.** With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
+### Where they are used
+
+The Studio shows everybody where their tokens and logins were used, below their tokens, and `tyrocraft logins list` does with `--server`: the address, the program, first and last use, and how many requests were refused as not allowed. It is one record for each place, not a log of requests: nothing of what was asked is kept.
+
+- **Warnings**, also as a red dot on the person icon: a token was made for you by somebody or from somewhere else than where you are looking; a token is still tried after it was revoked or has expired; a token tried five times what it may not do. The first is a reason to revoke it if it isn't yours. The second is often a program of your own that nobody told. **I know about this** (`logins seen UNTIL`) ends the warnings so far, but the record stays, and the changes to your access say when that was.
+- **Browsers** in which you are logged in are listed, and each can be logged out (`logins end LOGIN_ID`). That also covers logins with a link, which have no token.
+- **Who sees it:** everybody their own, super admins also that of others (`logins list --user alex`). A token with limits doesn't.
+- **How long:** 90 days after the last use, also what is known of revoked tokens. Deleting a user deletes it at once.
+- **What it can't tell.** Programs say themselves what they are. Somebody on your own computer or network has your address. Of an IPv6 address the network is kept (`/64`), as computers change the rest. For each token or login, 50 places are kept apart; further ones are counted together.
+- **Behind a proxy**, the address is the one that the proxy adds last to `X-Forwarded-For`, which only counts if it comes from `--trusted-proxy`, or without that option from this machine. In a container without it, everybody has the address of the proxy.
+
+### A limit for the whole server
+
+With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash
 tyrocraft settings import '{"max_token_days": 90}'

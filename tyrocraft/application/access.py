@@ -36,7 +36,7 @@ from ..core.nosql_engine import (
     store_file,
 )
 from ..core.user_folder import only_one_process
-from . import models, visibility
+from . import models, uses, visibility
 from .errors import (
     ApplicationError,
     BadRequest,
@@ -75,8 +75,6 @@ TOKEN_PREFIX = "tyro_"
 #: How long a token is valid unless it says otherwise, or ``max_token_days`` is less
 TOKEN_DAYS = 90
 NEVER = "never"
-#: The collection of tokens that were revoked, and how long they are kept there
-ENDED_TOKENS, ENDED_KEPT = "ended_tokens", timedelta(days=90)
 #: How many users a project can get whose workflows and settings are files
 FILE_PROJECT_USERS = 1
 MOVING = (
@@ -131,6 +129,11 @@ def _session_over(session: Dict[str, Any]) -> bool:
         or _is_past(_after(session["created_at"], SESSION_LONGEST))
         or _is_past(session["token_expires"])
     )
+
+
+def session_name(session: Dict[str, Any]) -> str:
+    """How people and the API call a session: nobody can get the cookie from it."""
+    return str(session["hash"])[:12]
 
 
 def _as_it_is(location: str) -> str:
@@ -195,6 +198,8 @@ class Access:
         self.location = location
         self._guard = threading.Lock()
         self._opened: Optional[Tuple[Any, NoSQLEngine]] = None
+        #: Where the logins are used
+        self.uses = uses.Uses(self.store)
 
     def _file(self) -> Optional[Tuple[int, int]]:
         """Which file the store is now; None: there is none."""
@@ -276,8 +281,12 @@ class Access:
         store = self.store()
         found = store.find_one("tokens", {"hash": digest(token)}) if store else None
         if store is None or found is None:
+            ended = store.find_one(uses.ENDED, {"hash": digest(token)}) if store else None
+            if ended is not None and not ended.get("local"):
+                self.uses.note(uses.TOKEN, ended["token_id"], ended["user_id"], refused=1)
             raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
         if _is_past(found["expires_at"]):
+            self.uses.note(uses.TOKEN, found["token_id"], found["user_id"], refused=1)
             raise Unauthorized(
                 "This token has expired. Ask a super admin for a login link, and create another one"
             )
@@ -388,7 +397,12 @@ class Access:
         # Whoever just followed a one-time link has no token at hand, and proved who they are
         by_link = found.get("by_link", not found["token_id"])  # not there: an earlier version's
         fresh = by_link and not _is_past(_after(found["created_at"], LINK_LASTS))
-        return replace(person, token_id=found["token_id"], confirmed=fresh)
+        return replace(
+            person,
+            token_id=found["token_id"],
+            login_id=session_name(found),
+            confirmed=fresh,
+        )
 
     def end_session(self, session_id: str) -> None:
         if store := self.store():
@@ -423,6 +437,12 @@ class Access:
             )
         return replace(self.person(found["user_id"]), token_id=found.get("made_with"))
 
+    def person_name(self, user_id: str) -> str:
+        """The name of a user, also of one who is disabled."""
+        store = self.store()
+        found = store.find_one("users", {"user_id": user_id}) if store else None
+        return str(found["name"]) if found else "somebody who was removed"
+
     # ------------------------------------------------------------------ writing
 
     def note(self, store: NoSQLEngine, change: str, user_id: Optional[str] = None) -> None:
@@ -445,9 +465,11 @@ class Access:
         max_role: Optional[str] = None,
         local: bool = False,
         made_with: Optional[str] = None,
+        made_by: Optional[Dict[str, Any]] = None,
     ) -> models.NewToken:
         """Store a new token; the only time that it is known. ``local``: for the commands on the
-        server (:func:`renew_local_token`). ``made_with``: the ID of the token it ends with."""
+        server (:func:`renew_local_token`). ``made_with``: the ID of the token it ends with.
+        ``made_by``: who made it from where, if its user should hear of it."""
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         document = {
             "token_id": uuid.uuid4().hex[:12],
@@ -462,6 +484,7 @@ class Access:
             "max_role": max_role,
             "local": local,
             "made_with": made_with,
+            "made_by": made_by,
         }
         store.insert("tokens", document)
         return models.NewToken(token=token, **_token(document, {}).model_dump())
@@ -715,7 +738,7 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
         store.delete("tokens", {"user_id": user["user_id"]})
         _end_logins(store, user["user_id"])
         store.delete("users", {"user_id": user["user_id"]})
-        store.delete(ENDED_TOKENS, {"user_id": user["user_id"]})
+        uses.forget(store, user["user_id"])
         access.note(store, f"removed the user {user['name']}")
     _release_claims(ctx, user["name"])
     return models.Deleted(deleted=True)
@@ -965,10 +988,24 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
     return min(used, key=lambda t: t["expires_at"] or "9", default=None)
 
 
+def _maker() -> Optional[Dict[str, Any]]:
+    """Who makes a token by which login and from where; None on the server itself."""
+    person, here = caller(), uses.place()
+    if person.user_id is None or here is None:
+        return None
+    return {
+        "name": person.name,
+        "login_id": person.login_id,
+        "token_id": person.token_id,
+        "address": here.area,
+        "program": here.program,
+    }
+
+
 def _with_made(store: NoSQLEngine, user_id: str, token_ids: List[str]) -> List[str]:
     """Tokens of the user, with all that were made with them, also if they have ended."""
     made: Dict[str, List[str]] = {}
-    for collection in ("tokens", ENDED_TOKENS):  # those that ended earlier have runs, too
+    for collection in ("tokens", uses.ENDED):  # those that ended earlier have runs, too
         for token in store.find(collection, {"user_id": user_id}):
             if made_with := token.get("made_with"):
                 made.setdefault(made_with, []).append(token["token_id"])
@@ -983,13 +1020,14 @@ def _bury(store: NoSQLEngine, query: Dict[str, Any]) -> int:
     """Delete tokens, and keep for a while whose they were and what they were made with: their runs
     may go on. How many tokens that were."""
     moment = now()
-    store.delete(ENDED_TOKENS, {"ended_at": {"$lt": (moment - ENDED_KEPT).isoformat()}})
+    uses.prune(store)
     ending = store.find("tokens", query)
     for token in ending:
-        kept = {
-            k: token.get(k) for k in ("token_id", "hash", "name", "user", "user_id", "made_with")
-        }
-        store.insert(ENDED_TOKENS, {**kept, "ended_at": moment.isoformat()})
+        names = ("token_id", "hash", "name", "user", "user_id", "made_with", "local")
+        kept = {name: token.get(name) for name in names}
+        store.insert(uses.ENDED, {**kept, "ended_at": moment.isoformat()})
+        if token.get("local"):  # each start of the Studio makes one, for this computer
+            store.delete(uses.USES, {"login_id": token["token_id"]})
     store.delete("tokens", query)
     return len(ending)
 
@@ -1102,7 +1140,14 @@ def create_token(
                 latest = datetime.fromisoformat(ends)
                 expires_at = min(expires_at or latest, latest)
         token = ctx.access.add_token(
-            store, owner, name.strip(), expires_at, group_id, max_role, made_with=made_with
+            store,
+            owner,
+            name.strip(),
+            expires_at,
+            group_id,
+            max_role,
+            made_with=made_with,
+            made_by=_maker(),
         )
         ctx.access.note(
             store, f"created the token {token.token_id} of {owner['name']}", owner["user_id"]
@@ -1117,7 +1162,7 @@ def _token_of(
     revoked. Raises ``NotFound``."""
     found = store.find_one("tokens", {"token_id": token_id}) if store else None
     if found is None and ended and store is not None:
-        found = store.find_one(ENDED_TOKENS, {"token_id": token_id})
+        found = store.find_one(uses.ENDED, {"token_id": token_id})
     if found is None or not person.super_admin and found["user_id"] != person.user_id:
         raise NotFound(f"There is no token {token_id!r}")
     return found
