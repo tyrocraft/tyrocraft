@@ -67,9 +67,13 @@ async def set_preferences(request: Request, ctx: Ctx) -> Session:
 
 
 @login.delete("/session", **returns(Session))
-async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
-    """End this browser's session."""
+async def log_out(
+    request: Request, response: Response, ctx: Ctx, everywhere: bool = False
+) -> Session:
+    """End this browser's session; ``everywhere``: all sessions of the user."""
     studio = await run_in_threadpool(ctx.access.studio_id)
+    if everywhere:
+        await run_in_threadpool(access_uc.log_out_everywhere, ctx)
     if session_id := session_cookie(request, studio):
         await run_in_threadpool(ctx.access.end_session, session_id)
     response.delete_cookie(

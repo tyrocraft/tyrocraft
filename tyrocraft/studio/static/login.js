@@ -1,26 +1,59 @@
 // Who is logged in, the login page, and the login that a page asks for when the session ends: what
 // was typed stays, and the request that was refused is sent again. Uses el, fill, icon, show,
-// pageHead, route and announce from app.js and access.js.
+// pageHead, route and announce from app.js and access.js, and users.js.
 "use strict";
 
 const session = { name: null, login: false }; // login: whether the Studio asks for one
 
 async function loadSession() {
-  try { Object.assign(session, await (await plainFetch("api/session")).json()); } catch { /* offline: the page says so */ }
+  try {
+    const before = session.name && { ...session };
+    let answer = await (await plainFetch("api/session")).json();
+    // Without a role in the page's group, only the address without it says who it is
+    if (GROUP && !answer.name) answer = { ...await (await plainFetch("api/session", {}, false)).json(), role: null };
+    if (answer.error) return;
+    Object.assign(session, answer);
+    if (before && before.name === session.name && before.role !== session.role) roleChanged();
+  } catch { /* offline: the page says so */ }
   showSession();
+}
+
+// Somebody changed the role while the page is open. What is typed there stays; without a role,
+// the group's data goes
+function roleChanged() {
+  if (!session.role) { route(); return; }
+  fill(document.getElementById("notice"), el("div", { class: "notice" },
+    `Your role in this group is ${roleName(session.role)} now. `,
+    el("button", { type: "button", onclick: () => { fill(document.getElementById("notice")); route(); } }, "Show the page for it")));
+}
+
+// Where somebody without a role in the default group works
+function ownGroup() {
+  const groups = Object.keys(session.groups ?? {});
+  if (GROUP || !session.name || session.role || !groups.length || location.hash.startsWith("#/login")) return false;
+  location.replace(groupLink(groups[0], location.hash || "#/"));
+  return true;
 }
 
 function showSession() {
   const me = document.getElementById("me");
   me.hidden = !session.name;
+  document.querySelector('header [data-section="logs"]').hidden = !mayDo("creator");
+  showGroups();
   fill(me);
-  if (session.name) {
-    fill(me, el("details", { class: "menu" },
-      el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}`, title: `Logged in as ${session.name}` }, icon("human")),
-      el("div", { class: "menu-items" },
-        el("p", {}, "You are logged in as ", el("strong", {}, session.name)),
-        session.by_proxy ? null : el("button", { type: "button", onclick: logOut }, "Log out"))));
-  }
+  if (!session.name) return;
+  const ending = ownTokens.filter(endsSoon);
+  const item = (href, label) => el("a", { href }, label);
+  fill(me, el("details", { class: "menu" },
+    el("summary", { class: "button icon", "aria-label": `Logged in as ${session.name}${ending.length ? ", a token expires soon" : ""}`, title: `Logged in as ${session.name}` },
+      icon("human"), ending.length ? el("span", { class: "mark-dot" }) : null),
+    el("div", { class: "menu-items" },
+      el("p", {}, "You are logged in as ", el("strong", {}, session.name), session.role ? `, ${roleName(session.role)}` : null),
+      ending.map((t) => el("p", { class: "error" }, `Your token ${t.name} expires on ${new Date(t.expires_at).toLocaleDateString()}.`)),
+      item("#/settings", "Your roles and tokens"),
+      mayDo("admin") ? item("#/members", "Members of the group") : null,
+      mayDo("super_admin") ? item("#/users", "Users and groups") : null,
+      session.by_proxy ? null : el("button", { type: "button", onclick: logOut }, "Log out"))));
 }
 
 async function sendSession(method, body) {
@@ -30,6 +63,7 @@ async function sendSession(method, body) {
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   Object.assign(session, answer);
+  if (method === "POST") await loadSession(); // in the page's group
   showSession();
 }
 
@@ -131,10 +165,11 @@ function askForToken(reason) {
   });
 }
 
-const plainFetch = window.fetch.bind(window);
+const browserFetch = window.fetch.bind(window);
+const plainFetch = (url, options, grouped = true) => browserFetch(grouped && typeof url === "string" ? inGroup(url) : url, options);
 window.fetch = async (url, options) => {
   const response = await plainFetch(url, options);
-  if (response.status === 403) return confirmed(response, url, options);
+  if (response.status === 403) { loadSession(); return confirmed(response, url, options); } // the role may have changed
   if (response.status !== 401 || !(asking || session.name)) return response; // else the page is the login
   const before = session.name;
   await askForLogin();

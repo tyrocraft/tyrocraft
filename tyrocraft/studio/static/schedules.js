@@ -14,8 +14,9 @@ function interval(seconds) {
 }
 
 // A toggle switch: a checkbox with role="switch"
-function toggle(checked, label, onchange) {
+function toggle(checked, label, onchange, needs = null) {
   return el("input", {
+    ...(needs ? { needs } : {}),
     type: "checkbox", role: "switch", class: "toggle", "aria-label": label,
     ...(checked ? { checked: "" } : {}), ...(onchange ? { onchange } : {}),
   });
@@ -64,18 +65,19 @@ async function renderSchedules(data) {
     el("td", { "data-label": "Last run" }, lastRun(s)),
     el("td", {},
       el("label", { class: "toggle-label" },
-        toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked })),
+        toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked }), "creator"),
         s.enabled ? "On" : el("span", { class: "muted" }, "Off"))),
     el("td", { class: "row-action" }, group("This schedule",
-      linkButton(`#/schedules/${encodeURIComponent(s.schedule_id)}`, "Edit", { iconName: "edit" }),
+      linkButton(`#/schedules/${encodeURIComponent(s.schedule_id)}`, "Edit", { needs: "creator", iconName: "edit" }),
       el("button", {
+        needs: "creator",
         onclick: () => { if (confirm(`Delete the schedule of ${s.workflow_file} (${s.cron})?`)) act("DELETE", s); },
       }, icon("bin"), "Delete")))));
   show(
     pageHead("Schedules",
       "Each schedule runs a workflow with the studio's model whenever its cron expression comes due, " +
       "while the studio is running: runs missed while it was stopped are skipped, except those of the schedules that come with it. Scheduled runs are tagged “scheduled”.",
-      linkButton("#/schedules/new", "New schedule", { primary: true, iconName: "plus" })),
+      linkButton("#/schedules/new", "New schedule", { needs: "creator", primary: true, iconName: "plus" })),
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1, 0.5, 0.5, 0.5, 0.5], 1),

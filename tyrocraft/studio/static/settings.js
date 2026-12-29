@@ -22,8 +22,9 @@ function setPref(name, value) {
 // Which finished runs the Inbox lists: {failed, succeeded}, each the time up to which they are
 // read, or null (off). Failed ones are on from the first visit; earlier runs are never listed.
 function finishedSeen() {
-  if (!prefs().finishedSeen) setPref("finishedSeen", { failed: new Date().toISOString(), succeeded: null });
-  return prefs().finishedSeen ?? { failed: null, succeeded: null }; // storage off
+  const key = groupKey("finishedSeen"); // each group has runs of its own
+  if (!prefs()[key]) setPref(key, { failed: new Date().toISOString(), succeeded: null });
+  return prefs()[key] ?? { failed: null, succeeded: null }; // storage off
 }
 
 // A labelled form row; hint below the control
@@ -69,7 +70,7 @@ function preferencesSection() {
   // Switched on, it lists the runs that finish from now on
   const listFinished = (group) => {
     const box = el("input", { type: "checkbox", ...(finishedSeen()[group] ? { checked: "" } : {}),
-      onchange: () => setPref("finishedSeen", { ...finishedSeen(), [group]: box.checked ? new Date().toISOString() : null }) });
+      onchange: () => setPref(groupKey("finishedSeen"), { ...finishedSeen(), [group]: box.checked ? new Date().toISOString() : null }) });
     return el("label", { class: "setting check" }, box, `List ${group === "failed" ? "failed" : "successful"} runs in the Inbox`);
   };
   return el("section", { class: "settings-card" },
@@ -98,7 +99,8 @@ function preferencesSection() {
 // of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"; its
 // .unattended one of the tools that tool nodes call without asking (unattended_tools)
 function mcpSwitches(disabled, unattended, editable, mayApprove) {
-  const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
+  const asks = mayDo("creator");
+  const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, asks ? "Asking the servers…" : needsRole("creator")));
   list.off = new Set(disabled);
   list.unattended = new Set(unattended);
   const unattendedSwitch = (name) => {
@@ -133,7 +135,7 @@ function mcpSwitches(disabled, unattended, editable, mayApprove) {
           el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : tool.classified ? "" : " Runs without approval: neither mcp.json nor the server says whether it changes anything.")), count),
         tool.side_effects ? unattendedSwitch(`${server.server}/${tool.tool}`) : null])) : null);
   };
-  fetchJson("api/mcp-servers").then((result) => fill(list,
+  if (asks) fetchJson("api/mcp-servers").then((result) => fill(list,
     result.error ? el("span", { class: "error" }, result.error) : null,
     result.servers.map(serverItem),
     result.error || result.servers.length ? null : el("span", { class: "muted" }, "No servers.")))
@@ -505,7 +507,7 @@ function serverSection(data) {
 
 // A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
 function settingsSections(data, project) {
-  const cards = project ? [projectSection(data), serverSection(data)].filter(Boolean) : [preferencesSection()];
+  const cards = project ? [projectSection(data), serverSection(data)].filter(Boolean) : [preferencesSection(), ...(session.name ? [rolesSection(), tokensSection()] : [])];
   const anchors = [];
   for (const card of cards) {
     anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
@@ -517,7 +519,7 @@ function settingsSections(data, project) {
       onclick: () => { if (target.localName === "details") target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, label)));
   const tab = (href, label, on) => el("a", { href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
-  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio." : "Your preferences, kept in this browser."),
+  return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio." : session.name ? "Your preferences, roles and tokens." : "Your preferences, kept in this browser."),
     el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project)),
     el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }

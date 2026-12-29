@@ -717,6 +717,18 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
     return access.start_session(person, replaces, expires)
 
 
+def log_out_everywhere(ctx: "AppContext") -> None:
+    """End every session of the caller, and their login links; their tokens go on working. Raises
+    ``Unauthorized``, ``Forbidden`` with a limited token."""
+    person = _unlimited()
+    store = ctx.access.store()
+    if person.user_id is None or store is None:
+        raise Unauthorized("Nobody is logged in")
+    with store.transaction():
+        _end_logins(store, person.user_id)
+        ctx.access.note(store, "logged out everywhere")
+
+
 def claims_by_default(ctx: "AppContext") -> bool:
     """Whether the caller wants the requests of their runs claimed where they don't say."""
     person = caller()

@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create[/templates|/json|/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings[/project]   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
+//         #/members   #/users   #/settings[/project]   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -26,7 +26,7 @@ const nodeDetails = new Map();
 class KeptMap extends Map {
   constructor(name) {
     super();
-    this.key = `workflow-studio.${name}`;
+    this.key = groupKey(`workflow-studio.${name}`);
     try { for (const [key, value] of JSON.parse(sessionStorage.getItem(this.key)) || []) super.set(key, value); } catch { /* none, or not readable */ }
   }
 
@@ -51,8 +51,15 @@ let runTab = "graph"; // the run page's open tab, kept across runs and in the UR
 let createJsonOpen = false; // whether the Create page shows the JSON drawer
 
 // A DOM element; string and number children become text, never HTML.
-function el(tag, attrs = {}, ...children) {
+// needs: the role it takes. Without it, a button or link says so instead of acting
+function el(tag, { needs, ...attrs } = {}, ...children) {
   const node = document.createElement(tag);
+  if (needs && !mayDo(needs)) {
+    const { href, disabled, onclick, class: name, ...others } = attrs;
+    attrs = { ...others, class: `${name ?? ""} denied`.trim(), title: needsRole(needs), "aria-disabled": "true",
+      ...(tag === "a" ? { role: "link", tabindex: "0" } : tag === "button" ? { type: "button" } : { disabled: "" }) };
+    node.addEventListener("click", (event) => { event.preventDefault(); announce(needsRole(needs)); });
+  }
   for (const [key, value] of Object.entries(attrs)) {
     if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
     else node.setAttribute(key, value);
@@ -228,7 +235,7 @@ function workflowDownloads(file, message) {
 // A button that unfolds actions, each with a line on what it is for: { iconName, label, text, run }
 function actionMenu(label, items) {
   const menu = el("details", { class: "menu" }, el("summary", {}, icon("more"), label),
-    el("div", { class: "menu-items" }, items.map((item) => el("button", { type: "button", onclick: () => {
+    el("div", { class: "menu-items" }, items.map((item) => el("button", { type: "button", ...(item.needs ? { needs: item.needs } : {}), onclick: () => {
       menu.open = false;
       menu.querySelector("summary").focus();
       item.run();
@@ -832,8 +839,8 @@ function crumbs(...items) {
 }
 
 // A link styled as a button: navigation, not an action on the page
-function linkButton(href, label, { primary = false, iconName = null, title = null } = {}) {
-  return el("a", { href, class: primary ? "button primary" : "button", ...(title ? { title } : {}) },
+function linkButton(href, label, { needs = null, primary = false, iconName = null, title = null } = {}) {
+  return el("a", { ...(needs ? { needs } : {}), href, class: primary ? "button primary" : "button", ...(title ? { title } : {}) },
     iconName ? icon(iconName) : null, label);
 }
 
@@ -1008,7 +1015,7 @@ function renderList(data, params) {
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
-            el("a", { href: "#/create?start" }, "create a workflow"), "."]),
+            el("a", { needs: "runner", href: "#/create?start" }, "create a workflow"), "."]),
     onlyMine());
 }
 
@@ -1600,7 +1607,7 @@ function renderWorkflows(data) {
           workflowFilter.kind = "all";
           draw();
         } }, "Clear filters"))
-        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
+        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { needs: "runner", href: "#/create?start" }, "Create one"), "."));
     restore();
     watchTables(body);
   }
@@ -1612,7 +1619,7 @@ function renderWorkflows(data) {
         : data.directory
           ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows and examples come with the package.`
           : "Prebuilt workflows and examples only: start the studio with --workflows DIR to see your own.",
-      linkButton("#/create?start", "New workflow", { primary: true, iconName: "create" })),
+      linkButton("#/create?start", "New workflow", { needs: "runner", primary: true, iconName: "create" })),
     el("div", { class: "toolbar" }, search, chips),
     body);
   draw();
@@ -1656,12 +1663,12 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
-          ? el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+          ? el("button", { needs: "runner", title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
             detail.prebuilt ? "Edit a copy" : "Edit")
           : null,
         actionMenu("More", [
           ...(Object.keys(definition).length
-            ? [{ iconName: "duplicate", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
+            ? [{ iconName: "duplicate", needs: "runner", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
           ...workflowDownloads(detail.file, downloadMessage)]))),
   ];
 }
@@ -1844,7 +1851,7 @@ function runPanel(detail, params) {
   };
   const claim = el("input", { type: "checkbox", ...((claimChoices.get(key) ?? session.claim_requests) ? { checked: "" } : {}),
     onchange: () => claimChoices.set(key, claim.checked) });
-  const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
+  const cta = el("button", { needs: "runner", type: "button", class: "primary run-cta", onclick: start,
     ...(real && !run.available ? { disabled: "" } : {}) },
   icon(real ? "play" : "flask"),
   real ? (run.available ? `Run${run.needs_model && run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
@@ -2242,7 +2249,7 @@ function renderSchema(schema) {
 }
 
 // The Create page's draft, kept in the browser (localStorage) across navigation and reloads
-const DRAFT_KEY = "workflow-studio.draft";
+const DRAFT_KEY = groupKey("workflow-studio.draft");
 function storedDraft(text = localStorage.getItem(DRAFT_KEY)) {
   try {
     const stored = JSON.parse(text);
@@ -3086,7 +3093,7 @@ function renderCreate(data) {
     return el("div", { class: "save" },
       el("label", {}, data.store ? "Save to the store as " : `Save into ${data.directory} as `, name),
       " ",
-      el("button", { class: "primary", onclick: save }, icon("save"), "Save"),
+      el("button", { needs: "creator", class: "primary", onclick: save }, icon("save"), "Save"),
       el("p", { class: "muted" }, data.store
         ? "Saves only a valid workflow; saving an existing name adds a new revision."
         : "Saves only a valid workflow, as a new file; existing files are never overwritten."),
@@ -3103,9 +3110,9 @@ function renderCreate(data) {
   const status = el("span", { class: "draft-status" });
   const problemList = el("div", { class: "problem-list" });
   const inspectorHead = el("div", { class: "inspector-head" });
-  const dryRunButton = el("button", { type: "button", onclick: () => dialog("Dry run", runPanel(lastBody, new URLSearchParams())) },
+  const dryRunButton = el("button", { needs: "runner", type: "button", onclick: () => dialog("Dry run", runPanel(lastBody, new URLSearchParams())) },
     icon("flask"), "Dry run");
-  const saveButton = el("button", { type: "button", class: "primary", onclick: () => dialog("Save as", saveForm()) },
+  const saveButton = el("button", { needs: "creator", type: "button", class: "primary", onclick: () => dialog("Save as", saveForm()) },
     icon("save"), "Save as…");
   const jsonButton = el("button", { type: "button", "aria-pressed": String(createJsonOpen), title: "Show the definition as JSON" },
     icon("braces"), "JSON");
@@ -3413,7 +3420,7 @@ function renderCreateStart(data) {
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task step to build on, with its input and output schemas set up."),
       card({ href: "#/create/json" }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
-      card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
+      card({ needs: "creator", href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
 }
 
 // ------------------------------------------------------------ Inbox (escalations, #173)
@@ -3519,7 +3526,7 @@ async function finishedRuns() {
 let shownOpenCount = null; // to notify of new items only
 async function updateInboxCount() {
   const count = document.getElementById("inbox-count");
-  if (!count) return;
+  if (!count || (session.login && !session.role)) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
     // Open recommendations items, lessons to review and unread finished runs count as Inbox items too
@@ -3565,7 +3572,7 @@ async function recommendationItems(filter) {
       el("td", {}, badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status)),
       el("td", {}, time(item.updated_at)),
       el("td", { class: "row-action" }, item.status === "open"
-        ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge")
+        ? el("button", { needs: "creator", onclick: acknowledge }, icon("check"), "Acknowledge")
         : el("span", { class: "muted" }, item.acknowledged_by ?? "")));
   });
   return [
@@ -3585,7 +3592,7 @@ function finishedItems(runs) {
   const markRead = () => {
     const seen = finishedSeen();
     const read = (since) => since && runs[0].finished_at; // the latest shown: later ones stay unread
-    setPref("finishedSeen", { failed: read(seen.failed), succeeded: read(seen.succeeded) });
+    setPref(groupKey("finishedSeen"), { failed: read(seen.failed), succeeded: read(seen.succeeded) });
     route();
   };
   const rows = runs.map((run) => {
@@ -3896,7 +3903,7 @@ function heldNote(e, act) {
     el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`),
     typed.map(([action, draft]) => el("div", {}, el("p", {}, `What you typed for ${action.label} wasn't sent. It is still here:`),
       valueView(draft.value, `draft:${e.escalation_id}`))),
-    ["creator", "admin", "super_admin"].includes(session.role)
+    session.name && mayDo("creator")
       ? el("button", { type: "button", onclick: () => act("take-over", { holder: e.claimed_by }) }, icon("claim"), "Take over") : null);
 }
 
@@ -3933,6 +3940,7 @@ function answerControls(e, act, enabled) {
   const main = e.actions.find((action) => action.outcome !== "fail");
   const ordered = [...e.actions].sort((a, b) => (a.outcome === "fail") - (b.outcome === "fail"));
   const buttons = ordered.map((action) => el("button", {
+    needs: "runner",
     class: action === main ? "primary" : action.outcome === "fail" ? "danger" : "",
     ...(enabled ? {} : { disabled: "" }),
     title: action.description || "",
@@ -4002,8 +4010,8 @@ function renderEscalation(e) {
 
   const claim = active && e.may_act !== false
     ? (e.status === "claimed"
-      ? (mine ? el("button", { onclick: () => act("release") }, icon("release"), "Release") : null)
-      : el("button", { onclick: () => act("claim") }, icon("claim"), "Claim"))
+      ? (mine ? el("button", { needs: "runner", onclick: () => act("release") }, icon("release"), "Release") : null)
+      : el("button", { needs: "runner", onclick: () => act("claim") }, icon("claim"), "Claim"))
     : null;
   const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
   const run = e.run;
@@ -4064,6 +4072,7 @@ function runActions(run) {
   const message = el("div", {});
   const cancel = ACTIVE_RUN_STATUSES.includes(run.status) && run.may_act !== false
     ? el("button", {
+      needs: "runner",
       onclick: async () => {
         if (needName(message)) return;
         if (!confirm(`Cancel this run? It stops at its next step${waiting.length ? " and its open requests are cancelled" : ""}.`)) return;
@@ -4075,6 +4084,7 @@ function runActions(run) {
   const versions = el("div", { class: "resume-versions" });
   const resume = run.resumable && run.may_act !== false
     ? [el("button", {
+      needs: "runner",
       class: "primary",
       title: "Start a new run that goes on where this one ended: its finished steps don't run again",
       onclick: (event) => resumeRun(run, {}, event.currentTarget, message),
@@ -4139,7 +4149,7 @@ async function resumeVersions(run, target) {
         el("thead", {}, el("tr", {}, el("th", {}, "Step"), el("th", {}, "On resume"), el("th", {}, "Why"))),
         el("tbody", {}, resumeRows(plan.nodes, 0))),
       plan.warnings.map((warning) => el("p", {}, warning)),
-      el("button", { class: "primary", onclick: (event) => resumeRun(run, options, event.currentTarget, message) },
+      el("button", { needs: "runner", class: "primary", onclick: (event) => resumeRun(run, options, event.currentTarget, message) },
         icon("play"), `Resume with version ${plan.version ?? "?"}`),
       message);
   };
@@ -4285,8 +4295,9 @@ function chatPanel(run, chat, open) {
       run.may_act === false ? notMine() : heldByOther ? heldNote(open, act) : null,
       send ? box : null,
       el("div", { class: "create-actions" },
-        send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,
+        send ? el("button", { needs: "runner", ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,
         others.map((action) => el("button", {
+          needs: "runner",
           class: open.context?.ready ? "primary" : "",
           title: action.description || "",
           ...(heldByOther ? { disabled: "" } : {}),
@@ -4375,6 +4386,7 @@ function buildPanel(run) {
     drawing,
     el("div", { class: "create-actions" },
       el("button", {
+        needs: "runner",
         class: "primary",
         title: "Open it on the Create page, to review and save it as a new file",
         onclick: () => openDraft(definition, `${definition.workflow_id}.json`),
@@ -4399,6 +4411,7 @@ document.getElementById("skip").addEventListener("click", () => {
 
 async function route() {
   const current = ++generation;
+  typed = false;
   clearTimeout(timer);
   closeStream();
   selectedNode = null;
@@ -4416,13 +4429,14 @@ async function route() {
     : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
     : hash.startsWith("/schemas") ? "schemas" : hash.startsWith("/settings") ? "settings"
     : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs"
-      : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
+      : hash.startsWith("/inbox") || escalationMatch ? "inbox" : /^\/(users|members)/.test(hash) ? "me" : "runs";
   const help = document.getElementById("help");
   help.href = helpFor(hash);
   updateInboxCount();
   for (const link of document.querySelectorAll("header a[data-section]")) {
     link.classList.toggle("active", link.dataset.section === section);
   }
+  for (const menu of document.querySelectorAll("header details.menu[open]")) menu.open = false;
   const more = document.querySelector("nav details.more");
   if (more) {
     more.classList.toggle("active", Boolean(more.querySelector("a.active")));
@@ -4432,6 +4446,15 @@ async function route() {
   if (/^\/login(\/|$)/.test(hash) || (session.login && !session.name)) { // any page asks for the login first
     const code = hash.startsWith("/login/") ? decodeURIComponent(hash.split("/")[2]) : "";
     page = { url: hash, load: async () => null, render: () => renderLogin(code), title: () => "Log in", interval: () => null };
+  } else if (session.name && !session.role && !helpMatch && hash !== "/settings") {
+    if (ownGroup()) return;
+    page = { url: hash, load: async () => null, render: renderNoGroup, interval: () => null };
+  } else if (pageRole(hash)) {
+    page = { url: hash, load: async () => null, render: () => renderDenied(pageRole(hash)), interval: () => null };
+  } else if (hash === "/members") {
+    page = { url: "api/members", render: renderMembers, interval: () => null }; // a form: rendered after changes
+  } else if (hash === "/users") {
+    page = { url: "api/users", load: loadUsers, render: renderUsers, interval: () => null };
   } else if (helpMatch) {
     const name = helpMatch[1] ?? HELP_PAGES[0][0];
     const at = new URLSearchParams(helpMatch[2] || "").get("section");
@@ -4613,7 +4636,7 @@ function openStream(url, refresh) {
   if (!window.EventSource) return;
   let pending = null;
   const changed = () => { clearTimeout(pending); pending = setTimeout(refresh, 100); };
-  stream = new EventSource(url);
+  stream = new EventSource(inGroup(url));
   stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
   stream.onerror = () => {
     if (stream?.readyState === EventSource.CLOSED) stream = null; // refused, e.g. the session ended: the next refresh opens another
@@ -4650,9 +4673,9 @@ document.addEventListener("keydown", (event) => {
   const menu = document.querySelector("nav details.more[open], details.menu[open]");
   if (event.key === "Escape" && menu) { menu.open = false; menu.querySelector("summary").focus(); }
 });
-setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); }, 15000); // hidden: only to notify
+setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); if (session.name && !document.hidden) loadSession(); }, 15000); // hidden: only to notify
 setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });
-Promise.all(["13px Overpass", "12px Overpass Mono"].map((font) => document.fonts.load(font))).catch(() => {}).then(loadSession).then(route); // a graph measures its labels in it
+Promise.all(["13px Overpass", "12px Overpass Mono"].map((font) => document.fonts.load(font))).catch(() => {}).then(loadSession).then(loadTokens).then(showSession).then(route); // a graph measures its labels in it
