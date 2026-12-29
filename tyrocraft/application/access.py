@@ -457,17 +457,22 @@ class Access:
             store.insert("links", {**link, "made_with": made_with, "only_from": only_from})
         return code, until
 
+    def check_link(self, code: str) -> None:
+        """Raise ``Unauthorized`` if ``code`` doesn't work from where the request comes from. It
+        isn't used up then. Not in a transaction, which would take back that this is noted."""
+        store = self.store()
+        found = store.find_one("links", {"hash": digest(code)}) if store else None
+        if found and not _is_past(found["expires_at"]):
+            place = found.get("only_from"), found.get("made_with"), found["user_id"]
+            self._check_place(*place)
+
     def use_link(self, code: str) -> Caller:
-        """The user of a one-time ``code``, which doesn't work again, unless it was tried from where
-        it doesn't work. Raises ``Unauthorized``."""
+        """The user of a one-time ``code``, which doesn't work again. Raises ``Unauthorized``."""
         store = self.store()
         found = None
         if store:
             with store.transaction():
                 found = store.find_one("links", {"hash": digest(code)})
-                if found and not _is_past(found["expires_at"]):
-                    place = found.get("only_from"), found.get("made_with"), found["user_id"]
-                    self._check_place(*place)
                 store.delete("links", {"hash": digest(code)})
         if found is None or _is_past(found["expires_at"]):
             raise Unauthorized(
@@ -905,6 +910,7 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
         store = access.store()
         if store is None:
             raise Unauthorized("This link isn't valid")
+        access.check_link(asked.code.strip())
         with store.transaction():  # or its user becomes super admin in between
             return access.start_session(access.use_link(asked.code.strip()), replaces, None, True)
     else:

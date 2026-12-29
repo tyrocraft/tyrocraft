@@ -116,6 +116,7 @@ def test_a_login_link_made_with_it(ctx: AppContext) -> None:  # noqa: F811
     assert away.post("/api/session", json={"token": token}).status_code == 200
     assert away.post("/api/session", json=code).status_code == 401
     assert away.get("/api/workflows").status_code == 200  # the login that was there stays
+    assert ["elsewhere"] == [w.kind for w in _seen(ctx, "boss").warnings]
     home = _from(ctx, HOME)
     assert home.post("/api/session", json=code).status_code == 200  # and the link works
     assert home.get("/api/workflows").status_code == 200

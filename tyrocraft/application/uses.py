@@ -329,6 +329,7 @@ def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
         | latest
         | {
             "refused": old["refused"] + others["refused"],
+            "tried": (old.get("tried") or 0) + (others.get("tried") or 0),
             "folded": [a for a in others["folded"] if a != old["address"]][-MOST_FOLDED + 1 :]
             + [old["address"]],
         },
