@@ -65,7 +65,7 @@ from ..core.status_logger import (
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_exceptions import WorkflowCancelledError, WorkflowError, root_cause
 from ..dry_run import DryRunClient
-from ..runtime.leases import expired
+from ..runtime.leases import HOLDER, TOKEN, expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
@@ -295,10 +295,22 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
 def _fail_unfinished(store: NoSQLEngine, job: Record, error: str) -> None:
     """Record the run of a job that ended with an error as failed, if nobody did: it never
     started, or the store was gone just then. Else it would be unfinished without a worker."""
-    status, run_id = WorkflowStatusLogger(store=store), job["run_id"]
+    with store.transaction():
+        store.refresh()
+        claim = store.find_one(JOBS_COLLECTION, {"job_id": job.get("job_id")}) or {}
+        if any(claim.get(k) != job.get(k) for k in ("status", HOLDER, TOKEN)):
+            return  # the lease was over: another worker goes on with the run
+        _record_failed(store, job["run_id"], error)
+
+
+def _record_failed(store: NoSQLEngine, run_id: str, error: str) -> None:
+    """Record a run that no worker executes as failed, if it hasn't ended, and its child runs."""
+    status = WorkflowStatusLogger(store=store)
     run = status.get_run(run_id, include_nodes=False)
-    if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED) or job.get("handed_over"):
+    if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED):
         return
+    for child in _unfinished_children(store, run_id):
+        _record_failed(store, child.run_id, error)
     if run.status != QUEUED:
         _forget_lost_attempt(store, run_id)
         EscalationStore(store).drop_resumable(run_id)

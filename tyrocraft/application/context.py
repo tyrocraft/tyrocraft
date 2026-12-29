@@ -33,6 +33,7 @@ from ..core.nosql_engine import (
     SETTINGS_COLLECTION,
     NoSQLEngine,
     StoreFormatError,
+    is_database,
     open_engine,
     open_store,
     store_exists,
@@ -46,6 +47,7 @@ from ..core.workflow_validator import WorkflowValidator
 from . import workflows
 from .access import Access
 from .access import location as access_location
+from .errors import NotFound
 from .logs import ProjectLogs, project_context
 from .project_settings import (
     OWN_MCP_SERVER,
@@ -396,6 +398,12 @@ class AppContext:
         """The store runs write to, opened on first use."""
         with self._run_stores_guard:
             if not self._run_stores:
+                if (
+                    self.group != DEFAULT_GROUP
+                    and is_database(self.store)
+                    and not store_exists(self.store)
+                ):  # deleted, perhaps by another machine: opening it would make it anew
+                    raise NotFound("Not found")
                 self._run_stores.append(open_store(self.store, auto_create_dir=False))
                 self._run_store_file = _file_id(self.store)
             return self._run_stores[0]

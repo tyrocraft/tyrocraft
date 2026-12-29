@@ -1408,6 +1408,8 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
         from . import postgres_engine
 
         return postgres_engine.problem(location, creatable)
+    if scheme := _misspelled(location):  # first: it may have a password, as no message does
+        return _how_to_write(scheme)
     path = Path(store_file(location))
     if str(path) == ":memory:":
         return None
@@ -1423,8 +1425,6 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
             return None
         if creatable:
             return f"not a file: {path}"
-    if creatable and (scheme := _misspelled(location)):
-        return _how_to_write(scheme)
     if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"

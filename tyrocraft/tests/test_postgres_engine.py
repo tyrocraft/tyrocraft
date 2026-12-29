@@ -30,6 +30,7 @@ from tyrocraft.core.nosql_engine import (  # noqa: E402
     store_problem,
 )
 from tyrocraft.core.postgres_engine import PASSWORD_VARIABLE, PostgresEngine  # noqa: E402
+from tyrocraft.core.status_logger import WorkflowStatusLogger, report_status  # noqa: E402
 from tyrocraft.tests import test_nosql_engine as plain  # noqa: E402
 from tyrocraft.tests.postgres_server import PASSWORD, Server, serve  # noqa: E402
 
@@ -264,6 +265,37 @@ def test_a_lost_connection_comes_back(new: Callable[..., str]) -> None:
         store.count("c")
 
 
+def test_a_failed_statement_that_was_caught_loses_nothing_silently(new: Callable[..., str]) -> None:
+    with PostgresEngine(new()) as store:
+        with pytest.raises(psycopg.Error, match="can't be stored"), store.transaction():
+            store.insert("c", {"n": 1})
+            try:
+                store._conn.execute("SELECT 1/0")
+            except psycopg.Error:
+                pass
+        assert store.count("c") == 0
+        store.insert("c", {"n": 2})
+
+
+def test_the_records_of_a_node_are_repeated_whole(
+    new: Callable[..., str], monkeypatch: Any
+) -> None:
+    with open_store(new()) as store:
+        status = WorkflowStatusLogger(store=store)
+        update, cut = store.update, []
+
+        def once(collection: str, *arguments: Any) -> int:
+            if collection == status.nodes_collection and not cut:
+                cut.append(1)
+                _cut(store)
+            return update(collection, *arguments)
+
+        monkeypatch.setattr(store, "update", once)
+        report_status(status.node_memory, "r", "n1", "node", used=[])
+        [document] = store.find(status.memory_collection)
+        assert cut and document["attempts"] == 1
+
+
 def test_the_server_restarts(server: Server, new: Callable[..., str], monkeypatch: Any) -> None:
     with open_store(new()) as store:
         store.insert("c", {"n": 1})
@@ -324,6 +356,7 @@ def test_indexes(new: Callable[..., str]) -> None:
         ('postgresql://u@h/db?schema=a"b', "schema"),
         ("postgresql://u@h/db?schema=pg_x", "schema"),
         ("postgresql://u@h/db?schema=a&schema=b", "write postgresql://"),
+        (f"postgresql://u@h/db?schema={'x' * 51}", "50"),
         ("postgres://u:hunter2@h/db", "write postgresql://"),
         ("Postgresql://u:hunter2@h/db", "write postgresql://"),
         ("postgresql:/u:hunter2@h/db", "write postgresql://"),
@@ -332,6 +365,7 @@ def test_indexes(new: Callable[..., str]) -> None:
 def test_locations_that_are_refused(location: str, said: str) -> None:
     problem = store_problem(location, creatable=True)
     assert problem is not None and said in problem and "hunter2" not in problem
+    assert "hunter2" not in str(store_problem(location))
     with pytest.raises(StoreFormatError) as error:
         open_store(location)
     assert said in str(error.value) and "hunter2" not in str(error.value)
@@ -419,6 +453,18 @@ def project(tmp_path: Path, new: Callable[..., str]) -> Iterator[AppContext]:
     ctx.close()
 
 
+def test_the_longest_name(new: Callable[..., str], server: Server, tmp_path: Path) -> None:
+    ctx = _machine(tmp_path / "one", server.location("x" * 50))
+    try:
+        access.add_user(ctx, "boss", "super_admin")
+        sales = groups.create_group(ctx, "sales").group_id
+        assert ctx.groups.open(sales).run_store().list_collections()
+        ctx.groups.sync()
+        assert store_exists(str(ctx.groups.server_log())) is False
+    finally:
+        ctx.close()
+
+
 def _machine(folder: Path, location: str) -> AppContext:
     """The project as another machine has it: with a settings file that names the store."""
     folder.mkdir()
@@ -459,6 +505,9 @@ def test_groups_on_two_machines(project: AppContext, tmp_path: Path) -> None:
             runs.get_run(project, run_id)
         location = there.store
         groups.delete_group(project, "sales", "sales")
+        there.close()  # a request that is still under way there opens it again
+        with pytest.raises(NotFound):
+            there.run_store()
         assert not store_exists(location)
         with pytest.raises(NotFound):
             other.groups.open(group)

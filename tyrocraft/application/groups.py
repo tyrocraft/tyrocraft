@@ -7,6 +7,7 @@ tokens go by the ID, so a group can be renamed, and one of the same name made la
 of an earlier one.
 """
 
+import contextlib
 import json
 import logging
 import re
@@ -28,6 +29,7 @@ from ..core.nosql_engine import (
     drop_store,
     is_database,
     open_store,
+    store_exists,
     store_file,
 )
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
@@ -183,6 +185,8 @@ class Groups:
 
         default = self.default
         if is_database(default.store):  # also when the database has moved
+            if not store_exists(beside(default.store, group_id)):  # never made anew: deleted
+                raise StoreFormatError("the group's data isn't in the database")
             self._make_files(group_id)
         ctx = AppContext.from_settings(settings_path=self.folder() / group_id / SETTINGS_FILE)
         ctx.join(self, group_id)
@@ -319,6 +323,8 @@ class Groups:
         folder = self.folder() / group_id
         try:
             self._make_files(group_id)
+            if is_database(self.default.store):
+                open_store(beside(self.default.store, group_id)).close()
             with store.transaction():
                 self._check_name(name)  # nobody took it meanwhile
                 created = {"group_id": group_id, "name": name, "created_at": now().isoformat()}
@@ -326,6 +332,9 @@ class Groups:
                 self.default.access.note(store, f"made the group {name}")
         except Exception as e:
             shutil.rmtree(folder, ignore_errors=True)
+            if is_database(self.default.store):
+                with contextlib.suppress(Exception):
+                    drop_store(beside(self.default.store, group_id))
             if isinstance(e, (OSError, StoreFormatError, SettingsError)):
                 raise Unavailable(f"The project of the group can't be made: {e}") from e
             raise

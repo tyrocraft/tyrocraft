@@ -607,43 +607,46 @@ class WorkflowStatusLogger:
         attempt counts, as a retry may get the lesson of its own failure. The
         node's record gets the counts and the group (``memory``).
         """
-        key = {"run_id": run_id, "node_run_id": node_run_id}
-        document = self.store.find_one(self.memory_collection, key)
-        if document is None:
-            document = {
-                **key,
-                "node_id": node_id,
-                "used": [],
-                "learned": [],
-                "attempts": 0,
-                "recorded_at": _now(),
-            }
-            self.store.insert(self.memory_collection, document)
-        changes: Dict[str, Any] = {}
-        if used is not None:
-            attempt = document["attempts"] + 1
-            seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
-            changes["attempts"] = attempt
-            if attempt == 1 and group is not None:
-                changes["group"] = group
-            changes["used"] = document["used"] + [
-                {
-                    "lesson": lesson_text(m),
-                    "node_id": m["node_id"],
-                    "count": m.get("count"),
-                    "attempt": attempt,
+        with self.store.transaction():  # once or not at all, as it counts the attempts
+            key = {"run_id": run_id, "node_run_id": node_run_id}
+            document = self.store.find_one(self.memory_collection, key)
+            if document is None:
+                document = {
+                    **key,
+                    "node_id": node_id,
+                    "used": [],
+                    "learned": [],
+                    "attempts": 0,
+                    "recorded_at": _now(),
                 }
-                for m in used
-                if (m["node_id"], lesson_text(m)) not in seen
-            ]
-        if learned is not None:
-            changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
-        document = {**document, **changes}
-        self.store.update(self.memory_collection, key, changes)
-        counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
-        if "group" in document:
-            counts["group"] = document["group"]
-        self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
+                self.store.insert(self.memory_collection, document)
+            changes: Dict[str, Any] = {}
+            if used is not None:
+                attempt = document["attempts"] + 1
+                seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
+                changes["attempts"] = attempt
+                if attempt == 1 and group is not None:
+                    changes["group"] = group
+                changes["used"] = document["used"] + [
+                    {
+                        "lesson": lesson_text(m),
+                        "node_id": m["node_id"],
+                        "count": m.get("count"),
+                        "attempt": attempt,
+                    }
+                    for m in used
+                    if (m["node_id"], lesson_text(m)) not in seen
+                ]
+            if learned is not None:
+                changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
+            document = {**document, **changes}
+            self.store.update(self.memory_collection, key, changes)
+            counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
+            if "group" in document:
+                counts["group"] = document["group"]
+            self.store.update(
+                self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts}
+            )
 
     def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[NodeMemory]:
         """The agent memory of a node execution (``used``, ``learned``), or None."""

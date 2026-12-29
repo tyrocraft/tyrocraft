@@ -40,7 +40,8 @@ WAIT_SECONDS = 30.0
 #: The oldest version that is supported
 OLDEST_VERSION = 15
 
-_SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+#: The names of the stores that belong to another one (:func:`~.nosql_engine.beside`) are longer
+_SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,49}(_access|_server|_[0-9a-f]{12})?")
 _OPTIONS = {"schema", "sslmode", "sslrootcert", "host"}
 _WITH_TLS = ("require", "verify-ca", "verify-full")
 _WITHOUT_TLS = ("disable", "allow", "prefer")
@@ -103,7 +104,7 @@ def place(location: str) -> Place:
     schema = options.get("schema", DEFAULT_SCHEMA)
     if not _SCHEMA.fullmatch(schema) or schema.startswith("pg_"):
         raise StoreFormatError(
-            "the schema has up to 63 lower-case letters, digits and _, and doesn't start with a "
+            "the schema has up to 50 lower-case letters, digits and _, and doesn't start with a "
             "digit or pg_"
         )
     found = Place(
@@ -525,6 +526,11 @@ class PostgresEngine(NoSQLEngine):
             try:
                 self._create_wanted_indexes()
                 yield
+                if self._conn.info.transaction_status == self.driver.pq.TransactionStatus.INERROR:
+                    # Somebody caught it: COMMIT would undo everything and not say so
+                    raise self.driver.InternalError(
+                        "The transaction can't be stored: a statement in it had failed"
+                    )
                 ends = True
                 self._conn.execute("COMMIT")
             except BaseException as e:
@@ -671,7 +677,8 @@ class PostgresEngine(NoSQLEngine):
             f" WHERE collection = %s AND {_type(field)} = 'string'",
             [collection],
         )
-        return sorted(_decode(json.dumps(row[0])) for row in rows)
+        values = (_decode(json.dumps(row[0])) for row in rows)
+        return sorted(value for value in values if isinstance(value, str))  # not infinity
 
     def find_one(self, collection: str, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Find a single document matching a query."""
