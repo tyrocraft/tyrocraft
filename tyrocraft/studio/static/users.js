@@ -167,11 +167,13 @@ async function revoke(message, url) {
 
 // Who changed the user's own access: so that they notice a token or login link they didn't make
 function accessChanges() {
-  const place = el("div", {});
+  const place = el("section", { class: "settings-card", "aria-label": "Changes to your access" });
+  const shown = el("div", {});
+  fill(place, el("h3", {}, "Changes to your access"), shown);
   const load = async (limit = 10) => {
     let found;
-    try { found = await fetchJson(`api/tokens/changes?limit=${limit}`); } catch (error) { fill(place, el("p", { class: "error" }, error.message)); return; }
-    fill(place, el("h4", {}, "Changes to your access"),
+    try { found = await fetchJson(`api/tokens/changes?limit=${limit}`); } catch (error) { fill(shown, el("p", { class: "error" }, error.message)); return; }
+    fill(shown,
       found.changes.length ? el("table", { class: "runs plain" },
         el("thead", {}, el("tr", {}, ["When", "By", "Change"].map((h) => el("th", {}, h)))),
         el("tbody", {}, found.changes.map((c) => el("tr", {}, el("td", {}, time(c.at)), el("td", {}, c.by), el("td", {}, c.change)))))
@@ -181,8 +183,7 @@ function accessChanges() {
   return { place, load };
 }
 
-function tokensSection() {
-  const changes = accessChanges();
+function tokensSection(changes) {
   const section = el("section", { class: "settings-card", "aria-label": "Your tokens" });
   const message = el("div", { role: "alert" });
   const shown = el("div", {});
@@ -232,7 +233,7 @@ function tokensSection() {
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),
-    shown, limits, form, message, list, changes.place);
+    shown, limits, form, message, list);
   draw();
   drawLimits("90");
   loadTokens().then(() => { draw(); drawLimits(); });
