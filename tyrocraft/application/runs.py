@@ -41,7 +41,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
-from ..core.events import CLAIM, SCHEDULE, record_event, starter_of
+from ..core.events import CLAIM, SCHEDULE, STARTED_WITH, record_event, starter_of
 from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
@@ -242,7 +242,13 @@ def launch(
 
     A worker executes the job (:func:`execute_job`); the context's own worker is
     started and woken unless ``ctx.run_worker`` is off.
+
+    Raises:
+        Unauthorized: The login of who starts it ended while the run was prepared. Whoever revoked
+            it was told which runs there are, so none may follow
     """
+    if (again := caller().again) is not None:
+        again()
     store = ctx.run_store()
     with store.transaction():
         if store.find_one(JOBS_COLLECTION, {"run_id": run_id}) is not None:
@@ -254,6 +260,7 @@ def launch(
             resumes[0] if resumes else None,
             _starter(store, started_by, definition, resumes[0] if resumes else None),
             started_by if _claims.get() else None,
+            started_by["token_id"] if started_by else None,
         )
         if resumes is not None:
             resumed_from, plan = resumes
@@ -1439,11 +1446,29 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
         check_may_act(ctx, run)
         if run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
             raise Conflict(f"Run '{run_id}' is {run.get('status')}: nothing to cancel")
-        cancelled = store.cancel_run(run_id, responder)
-    # Its worker reads the request; without one (its process has ended) it ends here
+    return RunCancelled(run_id=run_id, escalations_cancelled=_cancel(ctx, run_id, responder))
+
+
+def _cancel(ctx: "AppContext", run_id: str, responder: str) -> int:
+    """Ask a run to stop; how many of its escalations that cancelled."""
     run_store = ctx.run_store()
+    cancelled = EscalationStore(run_store).cancel_run(run_id, responder)
+    # Its worker reads the request; without one (its process has ended) it ends here
     queue, canceller = JobQueue(run_store), f"cancel:{uuid.uuid4().hex}"
     if (job := queue.claim(canceller, run_ids=[run_id])) is not None:
         _record_cancelled(run_store, run_id, responder)
         queue.finish(job["job_id"], canceller)
-    return RunCancelled(run_id=run_id, escalations_cancelled=cancelled)
+    return cancelled
+
+
+def _started_with(ctx: "AppContext", token_ids: List[str]) -> List[Record]:
+    """The unfinished runs of the group that were started with one of the personal tokens, without
+    those that belong to another run."""
+    store = ctx.run_store()
+    store.refresh()
+    active = {
+        "status": {"$in": [QUEUED, RUNNING, SUSPENDED]},
+        STARTED_WITH: {"$in": token_ids},
+        "parent_run_id": {"$exists": False},
+    }
+    return store.find(WorkflowStatusLogger(store=store).runs_collection, active)

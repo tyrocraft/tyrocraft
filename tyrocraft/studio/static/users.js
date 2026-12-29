@@ -142,7 +142,41 @@ function madeWith(token) {
   return ownTokens.filter((t) => t !== token && ending.has(t.token_id));
 }
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// Revokes a token. Its runs go on without it, so if there are any, asks whether to stop them, too
+async function revoke(message, url) {
+  let active = { runs: [], others: 0 };
+  try { active = await fetchJson(`${url}/runs`); } catch { /* revoking doesn't wait for this: the answer counts them again */ }
+  const count = active.runs.length + active.others;
+  const some = active.runs.slice(0, 5).map((r) => `\n- ${r.workflow_name ?? r.run_id} (${r.group})`).join("");
+  const stop = count > 0 && confirm(`${plural(count, "run")} started with it ${count === 1 ? "isn't" : "aren't"} finished:${some}${count > 5 ? "\n- …" : ""}\n\nStop ${count === 1 ? "it" : "them"}, too? If you don't know ${count === 1 ? "it" : "them"}, choose OK. With Cancel, only the token is revoked.`);
+  const done = await change(message, "DELETE", stop ? `${url}?stop_runs=true` : url);
+  if (!done) return;
+  const said = [done.runs_stopped ? `${plural(done.runs_stopped, "run")} told to stop.` : null,
+    done.runs_active ? `${plural(done.runs_active, "run")} started with it ${done.runs_active === 1 ? "goes" : "go"} on.` : null,
+    done.problem ? `${done.problem}.` : null].filter(Boolean);
+  if (said.length) fill(message, el("p", { class: done.problem ? "error" : null }, `The token is revoked. ${said.join(" ")}`));
+}
+
+// Who changed the user's own access: so that they notice a token or login link they didn't make
+function accessChanges() {
+  const place = el("div", {});
+  const load = async (limit = 10) => {
+    let found;
+    try { found = await fetchJson(`api/tokens/changes?limit=${limit}`); } catch (error) { fill(place, el("p", { class: "error" }, error.message)); return; }
+    fill(place, el("h4", {}, "Changes to your access"),
+      found.changes.length ? el("table", { class: "runs plain" },
+        el("thead", {}, el("tr", {}, ["When", "By", "Change"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, found.changes.map((c) => el("tr", {}, el("td", {}, time(c.at)), el("td", {}, c.by), el("td", {}, c.change)))))
+        : el("p", { class: "empty" }, "None yet."),
+      found.total > found.changes.length ? el("button", { type: "button", onclick: () => load(limit + 50) }, `Show more (${found.changes.length} of ${found.total})`) : null);
+  };
+  return { place, load };
+}
+
 function tokensSection() {
+  const changes = accessChanges();
   const section = el("section", { class: "settings-card", "aria-label": "Your tokens" });
   const message = el("div", { role: "alert" });
   const shown = el("div", {});
@@ -172,9 +206,10 @@ function tokensSection() {
       el("td", { class: "row-action" }, el("button", { type: "button", "aria-label": `Revoke ${t.name}`, onclick: async () => {
         const more = madeWith(t).map((o) => o.name);
         if (!confirm(`Revoke the token ${t.name}? What uses it stops working at once.${more.length ? ` So does what was made with it: ${more.join(", ")}.` : ""}`)) return;
-        if (await change(message, "DELETE", `api/tokens/${encodeURIComponent(t.token_id)}`)) await reload();
+        await revoke(message, `api/tokens/${encodeURIComponent(t.token_id)}`);
+        await reload();
       } }, icon("bin"), "Revoke")))))) : el("p", { class: "empty" }, "No tokens."));
-  const reload = async () => { const restore = keepFocus(section); await loadTokens(); draw(); drawLimits(); restore(); showSession(); };
+  const reload = async () => { const restore = keepFocus(section); await loadTokens(); draw(); drawLimits(); await changes.load(); restore(); showSession(); };
   const form = el("form", { class: "access-form", "data-unsaved": "", onsubmit: async (event) => {
     event.preventDefault();
     const created = await change(message, "POST", "api/tokens", {
@@ -191,10 +226,11 @@ function tokensSection() {
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),
-    shown, limits, form, message, list);
+    shown, limits, form, message, list, changes.place);
   draw();
   drawLimits("90");
   loadTokens().then(() => { draw(); drawLimits(); });
+  changes.load();
   return section;
 }
 

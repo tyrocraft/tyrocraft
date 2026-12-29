@@ -36,6 +36,7 @@ def starter(person: Caller) -> Optional[Dict[str, Any]]:
         "name": person.name,
         "only_group": person.only_group,
         "max_role": person.max_role,
+        "token_id": person.token_id,
     }
 
 
@@ -81,4 +82,5 @@ def run_caller(ctx: "AppContext", token: str) -> Caller:
         person = ctx.access.person(by["user_id"], ctx.group, by["max_role"])
     except Unauthorized:  # disabled or removed: the run learns why its calls are refused
         return nobody
-    return replace(person, run_id=run.run_id)
+    # So that a run it starts is known by the same token
+    return replace(person, run_id=run.run_id, token_id=by.get("token_id"))

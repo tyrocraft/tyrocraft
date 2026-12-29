@@ -82,7 +82,7 @@ ACTIVE = ("queued", "running")
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
     *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
-    *("access_changes", "export_settings"),
+    *("access_changes", "token_changes", "token_runs", "export_settings"),
 )
 
 
@@ -273,6 +273,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("tokens", "list", "list_tokens"),
     Command("tokens", "create", "create_token"),
     Command("tokens", "revoke", "revoke_token"),
+    Command("tokens", "runs", "token_runs"),
+    Command("tokens", "changes", "token_changes"),
     Command("models", None, "list_models"),
     Command("tools", None, "list_tools"),
     Command("mcp-servers", None, "list_mcp_servers"),

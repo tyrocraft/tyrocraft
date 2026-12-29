@@ -1605,6 +1605,35 @@ class NewUser(Model):
     token: NewToken
 
 
+class TokenRevoked(Deleted):
+    """``DELETE /api/tokens/{id}``."""
+
+    also_ended: int = Field(0, description="How many tokens ended with it, made with it")
+    runs_stopped: int = Field(0, description="Its runs that were told to stop (stop_runs)")
+    runs_active: int = Field(
+        0, description="Runs started with those tokens that go on, with the rights of the user"
+    )
+    problem: Optional[str] = Field(None, description="Why there may be more runs than these")
+
+
+class TokenRun(Model):
+    """An unfinished run that was started with a token."""
+
+    run_id: str
+    group: str
+    workflow_name: Optional[str] = None
+    status: str
+    started_at: Optional[str] = Field(None, description="UTC")
+
+
+class TokenRuns(Model):
+    """``GET /api/tokens/{id}/runs``."""
+
+    runs: List[TokenRun]
+    others: int = Field(0, description="Further ones, in groups where the caller has no role")
+    problem: Optional[str] = Field(None, description="Why there may be more runs than these")
+
+
 class AccessChange(Model):
     """A change of a user, role or token."""
 
@@ -1614,7 +1643,7 @@ class AccessChange(Model):
 
 
 class AccessChanges(Model):
-    """``GET /api/access-changes``: newest first."""
+    """``GET /api/access-changes``, ``GET /api/tokens/changes``: newest first."""
 
     changes: List[AccessChange]
     total: int = Field(description="How many there are, beyond those listed")
