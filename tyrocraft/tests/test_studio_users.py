@@ -106,31 +106,35 @@ def test_nothing_is_offered_that_the_role_may_not_do(ctx: AppContext, role: str)
             f"""
             const refused = [], pressed = [];
             let doing = "";
-            page.on("response", (r) => {{ if (r.status() === 403) refused.push(`${{doing}}: ${{r.request().method()}} ${{r.url()}}`); }});
+            context.on("response", (r) => {{ if (r.status() === 403) refused.push(`${{doing}}: ${{r.request().method()}} ${{r.url()}}`); }});
             await open({link}); await page.locator("#me summary").waitFor();
-            const settled = () => page.waitForLoadState("networkidle", {{ timeout: 700 }}).catch(() => {{}});
+            let tab = page;
+            const settled = () => tab.waitForLoadState("networkidle", {{ timeout: 700 }}).catch(() => {{}});
             // Afresh: another hash alone would leave the page before on screen for a moment
             const visit = async (hash) => {{
-              await page.goto("about:blank");
-              await page.goto(`${{url}}/?group=sales#${{hash}}`);
-              await page.locator("main h1, main .draft-name").first().waitFor();
+              // A tab of its own: one with a half-filled form asks before it goes elsewhere
+              const next = await context.newPage();
+              await tab.close();
+              tab = next;
+              await tab.goto(`${{url}}/?group=sales#${{hash}}`);
+              await tab.locator("main h1, main .draft-name").first().waitFor();
             }};
             const things = "main button:not([aria-disabled]):not([disabled]):visible, main input[type=checkbox]:not([disabled]):visible";
             for (const hash of {json.dumps(pages)}) {{
               doing = hash;
               await visit(hash);
               await settled();
-              const names = await page.locator(things).evaluateAll((all) => all.map((e) => e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label")?.textContent.trim() || e.title));
+              const names = await tab.locator(things).evaluateAll((all) => all.map((e) => e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label")?.textContent.trim() || e.title));
               for (const [i, name] of names.entries()) {{
                 // Not what only ends the test's own login, and the same thing of each row once
                 if (/Log out|Revoke|^Copy|^Zoom|^Fit/.test(name) || (name && names.indexOf(name) !== i)) continue;
-                if (!page.url().endsWith(hash)) {{ await visit(hash); await settled(); }}
-                const target = page.locator(things).nth(i);
+                if (!tab.url().endsWith(hash)) {{ await visit(hash); await settled(); }}
+                const target = tab.locator(things).nth(i);
                 doing = `${{hash}} ${{name}}`;
                 pressed.push(doing);
                 await target.click({{ timeout: 400, force: true, noWaitAfter: true }}).catch(() => {{}});
-                await page.waitForTimeout(40);
-                await page.keyboard.press("Escape");
+                await tab.waitForTimeout(40);
+                await tab.keyboard.press("Escape");
               }}
               await settled();
             }}

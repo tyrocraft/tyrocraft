@@ -54,7 +54,7 @@ const { chromium } = require("playwright");
     page.on("dialog", (dialog) => { dialogs.push(dialog.message()); 
       // The page may be gone by then, and its dialog with it
       return (answer.dialogs ? dialog.accept() : dialog.dismiss()).catch((error) => {
-        if (!String(error).includes("Not attached to an active page")) throw error;
+        if (!/Not attached to an active page|has been closed/.test(String(error))) throw error;
       });
     });
   };
