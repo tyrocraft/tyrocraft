@@ -18,7 +18,7 @@ from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
-from ..core.nosql_engine import open_store, store_file
+from ..core.nosql_engine import open_store, same_store
 from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
@@ -327,7 +327,7 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
         leave_store(ctx.run_store())
         return
     location = settings.resolve_store(ctx.root, settings.store)
-    if location is not None and store_file(location) != store_file(ctx.store):
+    if location is not None and not same_store(location, ctx.store):
         # In use after a restart. First, as this may fail
         with open_store(location, auto_create_dir=False) as new:
             store_settings(new, settings, ctx.key_confirmed())

@@ -310,6 +310,11 @@ class NoSQLEngine(ABC):
         :meth:`transaction` of the instance that writes instead."""
         return None
 
+    def undone(self, error: BaseException) -> bool:
+        """Whether ``error`` is that of a transaction of which surely nothing was stored, as the
+        connection to the store was lost: it can be done again."""
+        return False
+
     def optimize(self) -> None:
         """Let the engine prepare for faster queries, now and then (maintenance)."""
         return None  # nothing to do by default
@@ -1093,6 +1098,8 @@ SQLITE_SCHEME = "sqlite:///"
 #: An encrypted SQLite file (:mod:`.sqlcipher_engine`)
 SQLCIPHER_SCHEME = "sqlcipher:///"
 _SCHEMES = (SQLITE_SCHEME, SQLCIPHER_SCHEME)
+#: A schema in a PostgreSQL database (:mod:`.postgres_engine`): not a file, but shared by machines
+POSTGRES_SCHEME = "postgresql://"
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
 # The SQLite engines open in this process. Closing any descriptor of a file drops
@@ -1279,11 +1286,67 @@ def store_file(location: Union[str, Path]) -> str:
     return location.removeprefix(_scheme(location))
 
 
+def is_database(location: Union[str, Path]) -> bool:
+    """Whether the store is in a database server, not in a file."""
+    return str(location).startswith(POSTGRES_SCHEME)
+
+
+def store_exists(location: Union[str, Path]) -> bool:
+    """Whether there is a store that is kept at ``location``.
+
+    Raises:
+        StoreFormatError: Its database can't be reached
+    """
+    if is_database(location):
+        from . import postgres_engine
+
+        return postgres_engine.exists(str(location))
+    return Path(store_file(location)).is_file()
+
+
+def same_store(one: str, other: str) -> bool:
+    """Whether two locations name the same store."""
+    if is_database(one) or is_database(other):
+        if not (is_database(one) and is_database(other)):
+            return False
+        from .postgres_engine import place
+
+        a, b = place(one), place(other)
+        return (a.host, a.port or 5432, a.database, a.schema) == (
+            b.host,
+            b.port or 5432,
+            b.database,
+            b.schema,
+        )
+    return Path(store_file(one)).resolve() == Path(store_file(other)).resolve()
+
+
+def drop_store(location: str) -> None:
+    """Delete a store in a database with all of its documents."""
+    from . import postgres_engine
+
+    postgres_engine.drop(location)
+
+
+def beside(location: str, name: str) -> str:
+    """The location of a store that belongs to the one in a database: a schema named after it."""
+    from .postgres_engine import place
+
+    where = place(location)
+    return where.location(f"{where.schema}_{name}")
+
+
 def _misspelled(location: Union[str, Path]) -> Optional[str]:
     """The scheme that ``location`` starts with but for its slashes or case, also after it was
     made absolute. As a file's name it would create a store that isn't encrypted."""
-    found = re.search(r"(?:^|/)(sqlite|sqlcipher):", store_file(location), re.IGNORECASE)
-    return f"{found[1].lower()}:///" if found else None
+    if is_database(location):
+        return None
+    text = store_file(location)
+    found = re.search(r"(?:^|/)(sqlite|sqlcipher|postgres(?:ql)?):", text, re.IGNORECASE)
+    if not found:
+        return None
+    kind = found[1].lower()
+    return POSTGRES_SCHEME if kind.startswith("postgres") else f"{kind}:///"
 
 
 def _scheme(location: Union[str, Path]) -> str:
@@ -1293,7 +1356,7 @@ def _scheme(location: Union[str, Path]) -> str:
 def resolve_store(root: Path, location: Optional[str]) -> Optional[str]:
     """``location`` with its path resolved against ``root``; a scheme such as ``sqlite:///`` is kept,
     as ``Path`` would fold its slashes. None and ":memory:" are returned as they are."""
-    if location is None or store_file(location) == ":memory:":
+    if location is None or is_database(location) or store_file(location) == ":memory:":
         return location
     return _scheme(location) + str(root / Path(store_file(location)).expanduser())
 
@@ -1320,6 +1383,8 @@ def is_sqlite_store(location: Union[str, Path]) -> bool:
     """
     if _scheme(location):
         return True
+    if is_database(location):
+        return False
     if str(location) == ":memory:":
         return False
     path = Path(location)
@@ -1339,6 +1404,12 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     With ``creatable``, a missing store is fine if its directory exists: opening
     it creates it (:func:`is_sqlite_store`).
     """
+    if is_database(location):
+        from . import postgres_engine
+
+        return postgres_engine.problem(location, creatable)
+    if scheme := _misspelled(location):  # first: it may have a password, as no message does
+        return _how_to_write(scheme)
     path = Path(store_file(location))
     if str(path) == ":memory:":
         return None
@@ -1354,18 +1425,27 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
             return None
         if creatable:
             return f"not a file: {path}"
-    if creatable and (scheme := _misspelled(location)):
-        return f"write {scheme}path, with three slashes"
     if creatable:
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"
+
+
+def _how_to_write(scheme: str) -> str:
+    if scheme == POSTGRES_SCHEME:
+        return f"write {scheme}USER@HOST/DATABASE, in lower case and with two slashes"
+    return f"write {scheme}path, with three slashes"
 
 
 def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
     """:func:`open_store` without a look at the format, for a store that is open already: a
     second instance that reads a TinyDB file mustn't do so while the first one writes it."""
     if scheme := _misspelled(location):
-        raise StoreFormatError(f"{location}: write {scheme}path, with three slashes")
+        # Not the location itself: it may have a password
+        raise StoreFormatError(f"The store's location: {_how_to_write(scheme)}")
+    if is_database(location):
+        from .postgres_engine import PostgresEngine
+
+        return PostgresEngine(str(location))
     engine: Callable[..., NoSQLEngine]
     if _scheme(location) == SQLCIPHER_SCHEME:
         from .sqlcipher_engine import SQLCipherEngine as engine
@@ -1399,7 +1479,8 @@ def open_store(
 
     Args:
         location: A file path, ``sqlite:///path`` (``sqlite:///:memory:`` for
-            an SQLite store that is not kept), ``sqlcipher:///path`` for an encrypted one, or ``":memory:"`` for a TinyDB
+            an SQLite store that is not kept), ``sqlcipher:///path`` for an encrypted one,
+            ``postgresql://user@host/database?schema=name`` for one in PostgreSQL, or ``":memory:"`` for a TinyDB
             store that is not kept
         auto_create_dir: Create the file's parent directory if it is missing
 
@@ -1433,6 +1514,9 @@ def _one_at_a_time(location: Union[str, Path]) -> Iterator[None]:
     """
     path = Path(store_file(location))
     # Windows isn't supported; without a lock there
+    if is_database(location):  # it has locks of its own
+        yield
+        return
     if sys.platform == "win32" or not path.is_file() or is_sqlite_store(location):
         yield
         return

@@ -33,8 +33,10 @@ from ..core.nosql_engine import (
     SETTINGS_COLLECTION,
     NoSQLEngine,
     StoreFormatError,
+    is_database,
     open_engine,
     open_store,
+    store_exists,
     store_file,
     store_problem,
 )
@@ -45,6 +47,7 @@ from ..core.workflow_validator import WorkflowValidator
 from . import workflows
 from .access import Access
 from .access import location as access_location
+from .errors import NotFound
 from .logs import ProjectLogs, project_context
 from .project_settings import (
     OWN_MCP_SERVER,
@@ -85,8 +88,10 @@ def _file_id(store: str) -> Optional[Tuple[int, int]]:
 
 def _check_store(store: str) -> None:
     """Upgrade the store at a location if need be, or say at once that it can't be used."""
-    if Path(store_file(store)).is_file():
+    if store_file(store) != ":memory:":
         try:
+            if not store_exists(store):
+                return
             open_store(store, auto_create_dir=False).close()
         except StoreFormatError as e:
             raise SettingsError({"store": str(e)}) from e
@@ -116,9 +121,8 @@ def _settings_in_store(
     location = initial.resolve_store(root, initial.store)
     if location is None or store_file(location) == ":memory:":
         return None
-    exists = Path(store_file(location)).is_file()
     moves = settings_path is not None and settings_path.is_file() and not reads
-    if not (exists or moves) or store_problem(location, creatable=True):
+    if store_problem(location, creatable=True) or not (moves or store_exists(location)):
         return None
     with open_store(location, auto_create_dir=False) as store:
         with store.transaction():
@@ -394,6 +398,12 @@ class AppContext:
         """The store runs write to, opened on first use."""
         with self._run_stores_guard:
             if not self._run_stores:
+                if (
+                    self.group != DEFAULT_GROUP
+                    and is_database(self.store)
+                    and not store_exists(self.store)
+                ):  # deleted, perhaps by another machine: opening it would make it anew
+                    raise NotFound("Not found")
                 self._run_stores.append(open_store(self.store, auto_create_dir=False))
                 self._run_store_file = _file_id(self.store)
             return self._run_stores[0]

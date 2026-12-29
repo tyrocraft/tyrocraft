@@ -363,6 +363,7 @@ def test_the_filter_offers_what_an_engine_does() -> None:
         "transaction",
         "snapshot",
         "optimize",
+        "undone",
         "distinct",
         "__enter__",
         "__exit__",

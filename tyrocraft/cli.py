@@ -728,9 +728,11 @@ def _from_studio_options(
     Without a project, one in the home folder is used, and created unless the command only
     ``reads``: then it works on an empty one that isn't kept. Such a command refuses a
     ``--store`` that doesn't exist, unless ``missing_store``: then it mustn't open it."""
-    from .core.nosql_engine import store_file, store_problem
+    from .core.nosql_engine import is_database, store_file, store_problem
 
     if args.store is not None:
+        if is_database(args.store) and not args.settings:
+            parser.error("a store in a database needs --settings FILE, the project's settings file")
         problem = store_problem(args.store, creatable=True)
         if not problem and reads and not missing_store:
             problem = store_problem(args.store)
@@ -954,7 +956,7 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     """``store copy``: every collection of one store (or the ``--server``'s) into another,
     empty one."""
     from .application.errors import ApplicationError
-    from .core.nosql_engine import resolve_store, store_file, store_problem
+    from .core.nosql_engine import resolve_store, same_store, store_problem
     from .interfaces.commands import fail
 
     client = _store_client(parser, args, args.source, "the source store")
@@ -966,7 +968,7 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             if problem := store_problem(args.target, creatable=True):
                 parser.error(f"target: {problem}")
             source = args.source or client.ctx.store
-            if Path(store_file(source)).resolve() == Path(store_file(args.target)).resolve():
+            if same_store(source, args.target):
                 parser.error("source and target are the same store")
             target = resolve_store(Path.cwd(), args.target)  # the project's root may differ
         copied = client.copy_store(target, dry_run=args.dry_run).copied
@@ -1004,7 +1006,7 @@ def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
             parser.error(f"source: {problem}")
         with open_store(location, auto_create_dir=False) as store:
             if not isinstance(store, SQLiteEngine):
-                parser.error("this store isn't SQLite: use tyrocraft store copy")
+                parser.error("this store isn't SQLite: use tyrocraft store copy, or pg_dump")
             store.backup(args.target)
     except StoreFormatError as e:
         parser.error(f"source: {e}")

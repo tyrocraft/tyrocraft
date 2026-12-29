@@ -4,7 +4,7 @@ WORKDIR /src
 RUN pip install --no-cache-dir uv==0.9.7
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY tyrocraft tyrocraft
-RUN uv export --quiet --locked --no-dev --extra studio --no-emit-project > /requirements.txt \
+RUN uv export --quiet --locked --no-dev --extra studio --extra postgres --no-emit-project > /requirements.txt \
     && uv build --quiet --wheel --out-dir /wheels
 
 FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d

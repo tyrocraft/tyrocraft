@@ -229,6 +229,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Tyrocraft Prompt Design Guide](docs/PROMPT_DESIGN_GUIDE.md) | This document establishes authoritative principles for designing system prompts for AgentComponents. |
 | [Tyrocraft Schema Design Guide](docs/SCHEMA_DESIGN_GUIDE.md) | This document establishes the authoritative schema architecture for Tyrocraft. |
 | [ADR 0001: One application core behind CLI, API and MCP](docs/adr/0001-layered-architecture.md) | The framework has four entry points: the Workflow Studio UI, its JSON API, the MCP server and the CLI. |
+| [ADR 0002: PostgreSQL as an optional store](docs/adr/0002-postgresql.md) | SQLite keeps a Studio and its workers on one machine: its file has to be on a local disk. |
 | [Model Recommender Integration Guide](docs/model_recommender_integration_guide.md) | This guide explains how to integrate model recommender nodes with task execution nodes in Tyrocraft. |
 <!-- END GENERATED: docs-index -->
 

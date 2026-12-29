@@ -496,3 +496,38 @@ def test_max_jobs_is_a_whole_number_from_1(value: str, capsys: pytest.CaptureFix
     with pytest.raises(SystemExit):
         main(["worker", f"--max-jobs={value}"])
     assert "must be a whole number from 1" in capsys.readouterr().err
+
+
+def _unfinished_run(store: Any) -> Any:
+    """A run whose child run is under way, and its job, claimed by the worker a."""
+    status = WorkflowStatusLogger(store=store)
+    for run_id, parent in (("r", None), ("child", ("r", "nr"))):
+        status.workflow_started(run_id, {"workflow_id": "w", "nodes": []}, parent)
+    status.node_started("child", "nc", {"node_id": "n", "node_type": "task"})
+    queue = JobQueue(store)
+    queue.enqueue("r", "run", {})
+    return queue, queue.claim("a", lease_seconds=0.05)
+
+
+def _recorded(store: Any, run_id: str) -> Any:
+    run = WorkflowStatusLogger(store=store).get_run(run_id)
+    assert run is not None
+    return run.status, [node.status for node in run.nodes], run.error
+
+
+def test_a_run_whose_job_ended_with_an_error_fails_with_its_child_runs(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        _, job = _unfinished_run(store)
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("failed", [], "the store was gone")
+        assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
+
+
+def test_a_run_that_another_worker_took_over_goes_on(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        queue, job = _unfinished_run(store)
+        time.sleep(0.1)
+        assert queue.claim("b")["job_id"] == job["job_id"]
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("running", [], None)
+        assert _recorded(store, "child") == ("running", ["running"], None)
