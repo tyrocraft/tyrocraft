@@ -229,7 +229,7 @@ def test_remote_smoke(run: Cli, project: Project, monkeypatch: Any) -> None:
     real = client_module.HttpClient
     urls: List[str] = []
 
-    def http_client(url: str) -> Any:
+    def http_client(url: str, group: Any = None) -> Any:
         urls.append(url)
         return real(http=TestClient(app))
 

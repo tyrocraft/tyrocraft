@@ -562,6 +562,7 @@ def _add_project_choice(parser: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help="The project's settings file (found as for the other commands); not with a store",
     )
+    _add_group(parser)
 
 
 def _add_server_option(parser: argparse._ActionsContainer, helptext: Optional[str] = None) -> None:
@@ -930,10 +931,10 @@ def _store_client(
     ``--store``/``--settings`` (as the other commands)."""
     from .interfaces.client import HttpClient, LocalClient
 
-    if location is not None and (args.server or args.store or args.settings):
-        parser.error(f"give either {what} or --server/--store/--settings")
+    if location is not None and (args.server or args.store or args.settings or args.group):
+        parser.error(f"give either {what} or --server/--store/--settings/--group")
     if args.server:
-        return HttpClient(args.server)
+        return HttpClient(args.server, group=args.group)
     if location is not None:
         store: Any = _Store(location, auto_create_dir=args.action == "import")
         return LocalClient(store)
@@ -945,9 +946,8 @@ def _store_client(
     options.store, options.settings = args.store, args.settings
     importing = args.action == "import"
     reads = not importing or args.dry_run  # what is copied from isn't written to
-    return LocalClient(
-        _from_studio_options(parser, options, AppContext.from_settings, reads, importing)
-    )
+    ctx = _from_studio_options(parser, options, AppContext.from_settings, reads, importing)
+    return LocalClient(_in_group(parser, ctx, args.group))
 
 
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

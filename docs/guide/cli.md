@@ -18,6 +18,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--model-registry FILE` | Model registry (see populate_model_registry.py) the workflow builder chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
 | `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.tyrocraft/studio.json; the Studio creates a missing one, with an encrypted store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
+| `--group NAME` | The group whose project to work on (default: the server's own, the group default) |
 | `--json` | Print the API's JSON body |
 <!-- END GENERATED: cli-options -->
 
@@ -26,13 +27,13 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments | Project options | Does |
 |---|---|---|---|
-| `tyrocraft studio` | `--host HOST` `--port PORT` `--no-browser` `--no-login` `--trusted-proxy ADDRESS` `--user-header NAME` `--allowed-host NAME` `--no-worker` | all but `--server`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
-| `tyrocraft worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
+| `tyrocraft studio` | `--host HOST` `--port PORT` `--no-browser` `--no-login` `--trusted-proxy ADDRESS` `--user-header NAME` `--allowed-host NAME` `--no-worker` `--max-server-jobs N` | all but `--server`, `--group`, `--json` | Serve the Workflow Studio, a web view of workflows and their runs |
+| `tyrocraft worker` | `--lease-seconds LEASE_SECONDS` `--max-jobs N` `--max-server-jobs N` | all but `--server`, `--json` | Execute queued runs of the studio's store (SQLite to share it between processes) |
 | `tyrocraft mcp` | `--http` `--host HOST` `--port PORT` `--allowed-host NAME` `--no-worker` `--no-token` `--tools SETS` `--read-only` `--workflow-tool FILE` | all but `--json` | Serve the framework as an MCP server (stdio): list, build, save, validate and run workflows, with the studio's settings, store and runs |
 | `tyrocraft assets import` | `[store]` `--author AUTHOR` `--dry-run` | all but `--assets`, `--base-url`, `--model`, `--mcp`, `--model-registry`, `--json` | Save the files of the directories given in the store, as new versions |
-| `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
-| `tyrocraft store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
-| `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
+| `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server`, `--group` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
+| `tyrocraft store copy` | `[source]` `target` `--dry-run` | `--store`, `--settings`, `--server`, `--group` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
+| `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings`, `--group` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
 | `tyrocraft store key` | `--show` | none | Say where the key of this account's encrypted stores is |
 | `tyrocraft init` | `[directory]` `--served` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
 | `tyrocraft run` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | Run a workflow file, wait for it and print the result |
@@ -42,6 +43,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft workflows save` | `file` `FILE` `--replaces REPLACES` `--author AUTHOR` | all | Save a valid workflow definition in the project |
 | `tyrocraft workflows history` | `kind` `path` | all | List the saved versions of a workflow, schema or prompt |
 | `tyrocraft workflows export` | `file` `--mode MODE` | all | Print a workflow as a file: as saved, self-contained or as a BPMN diagram |
+| `tyrocraft workflows copy` | `file` `to_group` `[name]` | all | Copy a workflow to another group, with the schemas and prompts it uses |
 | `tyrocraft schemas list` |  | all | List the schemas: yours, and those of the package |
 | `tyrocraft schemas get` | `name` | all | Show a schema, with its references resolved, and who uses it |
 | `tyrocraft runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | List runs, newest first |
@@ -105,6 +107,10 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft users remove` | `name` | all | Delete a user and their tokens |
 | `tyrocraft users link` | `name` | all | Print a link that logs a user in once |
 | `tyrocraft users changes` | `--limit LIMIT` | all | List who changed which user, role or token, newest first |
+| `tyrocraft groups list` |  | all | List the groups, your role in each and how many requests wait there |
+| `tyrocraft groups create` | `name` | all | Make a group with an encrypted project of its own |
+| `tyrocraft groups rename` | `name` `new_name` | all | Give a group another name |
+| `tyrocraft groups delete` | `name` `confirm` | all | Stop a group's runs and delete all of its data |
 | `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
 | `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` | all | Create a token and print it, which is only possible then |
 | `tyrocraft tokens revoke` | `token_id` | all | Make a token invalid at once |

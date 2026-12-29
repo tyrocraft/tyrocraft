@@ -14,6 +14,7 @@ from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
+from tyrocraft import cli
 from tyrocraft.application.access import add_user, login_link  # noqa: E402
 from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
@@ -154,6 +155,22 @@ class TestResponsesMatchTheirModels(ClientContract):
         asked = {"claim_requests": True}
         assert http.put("/api/session", json=asked).json()["claim_requests"] is True
         assert http.delete("/api/session").json()["name"] is None
+
+    def test_groups_are_made_and_deleted(self, tmp_path: Path) -> None:
+        pytest.importorskip("sqlcipher3")
+        cli.main(["init", "--served", str(tmp_path / "p")])
+        app = create_app(settings_path=tmp_path / "p" / "studio.json")
+        http = TestClient(checking(app))
+        made = http.post("/api/groups", json={"name": "hr"})
+        assert made.status_code == 201 and made.json()["name"] == "hr"
+        copy = {"file": "prebuilt:clarify_task.json", "to_group": "hr"}
+        assert http.post("/api/workflow-copies", json=copy).json()["valid"]
+        renamed = http.put("/api/groups/hr", json={"name": "people"}).json()
+        assert renamed["group_id"] == made.json()["group_id"]
+        confirm = {"confirm": "people"}
+        assert http.post("/api/groups/people/delete", json=confirm).json()["deleted"]
+        assert [g["name"] for g in http.get("/api/groups").json()["groups"]] == ["default"]
+        app.state.ctx.close()
 
     @pytest.fixture
     def client(self, project: Project) -> Iterator[Client]:

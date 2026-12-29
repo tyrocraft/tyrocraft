@@ -167,6 +167,13 @@ class Groups:
         """Open every group but ``default`` and ``start`` it, now and as groups are made."""
         self._start = start
         self._stopped.clear()
+        with self._guard:  # those that somebody used before
+            for group_id, ctx in list(self._open.items()):
+                try:
+                    self._stops[group_id] = start(ctx)
+                except Exception:  # opened again below, which keeps the reason
+                    logger.exception("The group %s can't be started", group_id)
+                    self._close(group_id)
         self.sync()
         self._thread = threading.Thread(target=self._keep_in_sync, name="groups", daemon=True)
         self._thread.start()
@@ -249,7 +256,7 @@ class Groups:
             )
         if name in self.names().values():
             raise Conflict(f"There is a group {name} already")
-        return name
+        return str(name)
 
     def create(self, name: Any) -> str:
         """Make a group with an encrypted project of its own; its ID."""
@@ -421,6 +428,8 @@ def copy_workflow(
     target = ctx.groups.open(target_id)
     if name is None:
         name = file.removeprefix("prebuilt:").rpartition("/")[2]
+    if name in target.workflow_files():  # in a store, saving would make a new revision of it
+        raise Conflict(f"There is a workflow {name} in the group already")
     text = json.dumps(json.loads(exported.content), indent=2)
     try:
         with acting_as(person):

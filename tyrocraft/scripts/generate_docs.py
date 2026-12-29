@@ -148,6 +148,7 @@ def _cli_common() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     cli._add_studio_options(common)
     cli._add_server_option(common)
+    cli._add_group(common)
     common.add_argument("--json", action="store_true", help="Print the API's JSON body")
     return common
 
