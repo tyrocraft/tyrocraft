@@ -508,7 +508,8 @@ function serverSection(data) {
 
 // A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
 function settingsSections(data, project) {
-  const cards = project ? [projectSection(data), serverSection(data)].filter(Boolean) : [preferencesSection(), ...(session.name ? [rolesSection(), tokensSection()] : [])];
+  const changes = accessChanges();
+  const cards = project ? [projectSection(data), serverSection(data)].filter(Boolean) : [preferencesSection(), ...(session.name ? [rolesSection(), tokensSection(changes), changes.place] : [])];
   const anchors = [];
   for (const card of cards) {
     anchors.push([card, card.querySelector("h3")?.textContent || "", false]);

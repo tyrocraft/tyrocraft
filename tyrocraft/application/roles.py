@@ -21,7 +21,7 @@ DEFAULT_GROUP = "default"
 
 _BY_ROLE: Dict[str, str] = {
     # Personal tokens; what the caller may do with them, the use cases check
-    ANYONE: "list_tokens create_token revoke_token list_groups",
+    ANYONE: "list_tokens create_token revoke_token token_runs token_changes list_groups",
     VIEWER: """
         copy_workflow list_workflows get_workflow export_workflow list_schemas get_schema asset_history
         list_runs get_run get_node_run resume_plan

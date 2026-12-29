@@ -11,6 +11,7 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from ..core.escalations import EscalationStore
 from ..core.nosql_engine import RUN_TOKENS_COLLECTION
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from .access import digest
@@ -36,6 +37,7 @@ def starter(person: Caller) -> Optional[Dict[str, Any]]:
         "name": person.name,
         "only_group": person.only_group,
         "max_role": person.max_role,
+        "token_id": person.token_id,
     }
 
 
@@ -68,7 +70,9 @@ def run_caller(ctx: "AppContext", token: str) -> Caller:
     store.refresh()
     found = store.find_one(RUN_TOKENS_COLLECTION, {"hash": digest(token)})
     run = found and WorkflowStatusLogger(store=store).get_run(found["run_id"], include_nodes=False)
-    if not found or not run or run.status not in (QUEUED, RUNNING, SUSPENDED):
+    ended = not run or run.status not in (QUEUED, RUNNING, SUSPENDED)
+    # Nor one that was told to stop: until it notices, it could start others that nobody stops
+    if not found or not run or ended or EscalationStore(store).cancel_requested(run.run_id):
         raise Unauthorized(NO_RUN_TOKEN)
     by = found["starter"]
     here = partial(Caller, only_group=ctx.group, run_id=run.run_id)
@@ -81,4 +85,5 @@ def run_caller(ctx: "AppContext", token: str) -> Caller:
         person = ctx.access.person(by["user_id"], ctx.group, by["max_role"])
     except Unauthorized:  # disabled or removed: the run learns why its calls are refused
         return nobody
-    return replace(person, run_id=run.run_id)
+    # So that a run it starts is known by the same token
+    return replace(person, run_id=run.run_id, token_id=by.get("token_id"))

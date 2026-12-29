@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...application import access as access_uc
+from ...application.errors import BadRequest
 from ...application.models import (
     AccessChanges,
     AddUserRequest,
@@ -22,6 +23,8 @@ from ...application.models import (
     RoleRequest,
     Session,
     TokenList,
+    TokenRevoked,
+    TokenRuns,
     User,
     UserList,
 )
@@ -171,7 +174,24 @@ async def create_token(request: Request, ctx: Ctx) -> NewToken:
     )
 
 
-@router.delete("/tokens/{token_id}", **returns(Deleted))
-async def revoke_token(token_id: str, ctx: Ctx) -> Deleted:
-    """Make a token invalid at once, with those made with it."""
-    return await run_in_threadpool(access_uc.revoke_token, ctx, token_id)
+@router.get("/tokens/changes", **returns(AccessChanges))
+async def token_changes(ctx: Ctx, user: Optional[str] = None, limit: int = 20) -> AccessChanges:
+    """Who changed the caller's tokens, login links and roles, newest first."""
+    return await run_in_threadpool(access_uc.token_changes, ctx, user, limit)
+
+
+@router.get("/tokens/{token_id}/runs", **returns(TokenRuns))
+async def token_runs(token_id: str, ctx: Ctx) -> TokenRuns:
+    """The unfinished runs that were started with a token, or with those made with it."""
+    return await run_in_threadpool(access_uc.token_runs, ctx, token_id)
+
+
+@router.delete("/tokens/{token_id}", **returns(TokenRevoked))
+async def revoke_token(
+    request: Request, token_id: str, ctx: Ctx, stop_runs: bool = False
+) -> TokenRevoked:
+    """Make a token invalid at once, with those made with it; with ``stop_runs``, also stop the runs
+    that were started with them, also of a token that was revoked before."""
+    if unknown := set(request.query_params) - {"stop_runs", "group"}:  # nothing is half done
+        raise BadRequest(f"Unknown: {', '.join(sorted(unknown))}. Did you mean stop_runs?")
+    return await run_in_threadpool(access_uc.revoke_token, ctx, token_id, stop_runs)

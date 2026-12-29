@@ -748,7 +748,9 @@ def test_the_dialog_says_what_helps(ctx: AppContext, by_proxy: bool) -> None:
             await page.keyboard.press("Enter");
             await page.getByLabel("What it is for").fill("laptop");
             await page.getByRole("button", {{ name: "Create token" }}).click();
-            return await page.locator("#confirm-hint").textContent();
+            const said = await page.locator("#confirm-hint").textContent();
+            await page.unrouteAll({{ behavior: "ignoreErrors" }}); // the page asks now and then
+            return said;
             """,
         )
     assert ("tyrocraft tokens create NAME --user alex" in said) == by_proxy

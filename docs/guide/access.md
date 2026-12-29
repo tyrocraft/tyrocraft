@@ -83,6 +83,9 @@ Everybody makes and revokes their own tokens, whatever their role; for others, a
 - **For a new start**, log in without a token: with a login link (`tyrocraft users link alex`, run by a super admin) or through the proxy. What you create in the first 15 minutes after the link, or through the proxy without being super admin, depends on no other token, unless the link itself was made with one. A script can't renew its own access for ever.
 - **What a super admin makes for others** doesn't depend on their token. If the token of a super admin leaks, also look at `tyrocraft users changes`.
 
+- **Runs outlive the token.** A run goes on with the rights of its user when the token that started it ends. `tyrocraft tokens runs TOKEN_ID` lists the unfinished ones, also those started with tokens made with it, and `tokens revoke TOKEN_ID --stop-runs` stops them, also for a token that you revoked in the last 90 days. The answer says how many go on. A run doesn't count here if it was started after a login without a token (a link, a proxy), by a schedule, or by an earlier version. Schedules, workflows and lessons that somebody saved with a leaked token stay: look at them, too.
+- **Everybody sees who changed their access**, in the Studio below their tokens or with `tyrocraft tokens changes`: tokens, login links, roles and logins that were ended. Changes that an earlier version made are missing there; `users changes` has them.
+
 **A limit for the whole server.** With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash

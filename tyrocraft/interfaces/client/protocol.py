@@ -1464,14 +1464,40 @@ class Operations:
 
     @operation
     @staticmethod
-    def revoke_token(token_id: str) -> Call[models.Deleted]:
+    def revoke_token(token_id: str, stop_runs: bool = False) -> Call[models.TokenRevoked]:
         """``DELETE /api/tokens/{token_id}``: make a token invalid, with those
-        made with it. Raises ``NotFound``."""
+        made with it, and with ``stop_runs`` stop their runs. Raises ``NotFound``."""
         return Call(
-            lambda ctx: access_uc.revoke_token(ctx, token_id),
-            models.Deleted,
+            lambda ctx: access_uc.revoke_token(ctx, token_id, stop_runs),
+            models.TokenRevoked,
             "DELETE",
             f"/api/tokens/{_segment(token_id)}",
+            None if stop_runs is False else {"stop_runs": stop_runs},
+        )
+
+    @operation
+    @staticmethod
+    def token_runs(token_id: str) -> Call[models.TokenRuns]:
+        """``GET /api/tokens/{token_id}/runs``: the unfinished runs started with a token,
+        or with those made with it. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: access_uc.token_runs(ctx, token_id),
+            models.TokenRuns,
+            "GET",
+            f"/api/tokens/{_segment(token_id)}/runs",
+        )
+
+    @operation
+    @staticmethod
+    def token_changes(user: Optional[str] = None, limit: int = 20) -> Call[models.AccessChanges]:
+        """``GET /api/tokens/changes``: who changed somebody's tokens, login links and
+        roles; newest first. Raises ``NotFound``, ``Forbidden``."""
+        return Call(
+            lambda ctx: access_uc.token_changes(ctx, user, limit),
+            models.AccessChanges,
+            "GET",
+            "/api/tokens/changes",
+            {"user": user, "limit": limit},
         )
 
     # Groups (application/groups.py)

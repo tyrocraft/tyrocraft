@@ -47,6 +47,10 @@ If you logged in with a token, the new one ends with that one, at the latest. Fo
 
 The list shows when each token was last used. **Revoke** ends one at once, with those that were made with it, for example if you lost the computer. Two weeks before one expires, or later if it was made for a short time, the person icon gets a red dot.
 
+If runs that were started with the token aren't finished, the Studio asks whether to stop them as well. Stop them if you don't know them: without the token, they go on.
+
+Below your tokens, **Changes to your access** says who made or revoked a token for you, made a login link for you or changed your role. If you don't know a token that was made there, revoke it, and the one it was made with.
+
 **Log out everywhere**, on the same page, ends your login in all browsers. Tokens go on working.
 
 ## Add people to your group

@@ -41,6 +41,8 @@ STARTER = "_starter"
 SCHEDULE = "schedule"
 #: Internal field of runs: for whom their requests are claimed, with the limits of their login
 CLAIM = "_claim"
+#: Internal field of runs: the ID of the personal token that whoever started them was logged in with
+STARTED_WITH = "_token"
 _starters: "OrderedDict[str, Tuple[Optional[str], float]]" = OrderedDict()  # of the runs last seen
 _starters_guard = threading.Lock()
 

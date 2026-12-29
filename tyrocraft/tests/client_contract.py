@@ -823,10 +823,23 @@ class ClientContract:
         assert client.revoke_token(token.token_id).deleted
         with self.raises(NotFound):
             client.revoke_token(token.token_id)
+        with self.raises(NotFound):
+            client.token_runs("nope")
+        kept = client.create_token("kept", "alex")
+        for wrong in ("maybe", 7):  # nothing ends if it isn't clear what is asked
+            with self.raises(BadRequest):
+                client.revoke_token(kept.token_id, wrong)
+        assert client.token_runs(kept.token_id).problem is None
+        assert client.revoke_token(kept.token_id).runs_stopped == 0
+        assert client.token_runs(token.token_id).runs == []  # one that was revoked can have some
+        runs = client.token_runs(added.token.token_id)
+        assert (runs.runs, runs.others, runs.problem) == ([], 0, None)
+        own = client.token_changes("alex", limit=2)
+        assert own.total == 8 and own.changes[0].change.startswith("revoked the token")
         assert client.login_link("alex").path.startswith("#/login/")
         assert client.remove_user("alex").deleted and client.list_users().users == []
         changes = client.access_changes(limit=1)
-        assert len(changes.changes) == 1 and changes.total == 8
+        assert len(changes.changes) == 1 and changes.total == 10
 
     # Moving settings
 

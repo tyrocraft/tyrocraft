@@ -113,7 +113,9 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft groups delete` | `name` `confirm` | all | Stop a group's runs and delete all of its data |
 | `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
 | `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` | all | Create a token and print it, which is only possible then |
-| `tyrocraft tokens revoke` | `token_id` | all | Make a token invalid at once, with those made with it |
+| `tyrocraft tokens revoke` | `token_id` `--stop-runs` | all | Make a token invalid at once, with those made with it |
+| `tyrocraft tokens runs` | `token_id` | all | List the unfinished runs that were started with a token |
+| `tyrocraft tokens changes` | `--user USER` `--limit LIMIT` | all | List who changed your tokens, login links and roles, newest first |
 | `tyrocraft models` | `--refresh` | all | List the models that can be used |
 | `tyrocraft tools` |  | all | List the tools that workflows can call |
 | `tyrocraft mcp-servers` |  | all | List the MCP servers, and whether they can be reached |

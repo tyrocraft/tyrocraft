@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .agent_memory import lesson_text
-from .events import CLAIM, STARTER, record_event
+from .events import CLAIM, STARTED_WITH, STARTER, record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
 from .workflow_exceptions import RejectedError, is_rejection, root_cause
@@ -223,11 +223,13 @@ class WorkflowStatusLogger:
         resumed_from: Optional[str] = None,
         started_by: Optional[Tuple[str, Optional[str]]] = None,
         claim: Optional[Dict[str, Any]] = None,
+        token_id: Optional[str] = None,
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
         ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user
         (``events.SCHEDULE`` and None for a schedule);
-        ``claim``: for whom the requests of the run are claimed (``EscalationStore.may_claim``)."""
+        ``claim``: for whom the requests of the run are claimed (``EscalationStore.may_claim``);
+        ``token_id``: the personal token with which it was started."""
         record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
@@ -237,6 +239,8 @@ class WorkflowStatusLogger:
                 record["started_by"] = name
         if claim is not None:
             record[CLAIM] = claim
+        if token_id is not None:
+            record[STARTED_WITH] = token_id
         with self.store.transaction():
             self.store.insert(self.runs_collection, record)
             record_event(self.store, "run", run_id, QUEUED)
@@ -263,7 +267,9 @@ class WorkflowStatusLogger:
             above = self._run(parent[0])
             inherited = above.get("tags") or []
             record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
-            record.update({k: above[k] for k in (STARTER, "started_by", CLAIM) if k in above})
+            record.update(
+                {k: above[k] for k in (STARTER, "started_by", CLAIM, STARTED_WITH) if k in above}
+            )
         record = _flagged(record)
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):
