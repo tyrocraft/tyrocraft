@@ -30,7 +30,7 @@ from . import (
     settings,
     workflows,
 )
-from .base import application_error, authorize, error_response, validation_error
+from .base import application_error, authorize, error_response, in_group, validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None)
     app.state.ctx = ctx
     app.state.stopping = False  # whether the server is about to end
     for router in ROUTERS:
-        app.include_router(router, dependencies=[Depends(authorize)])
+        app.include_router(router, dependencies=[Depends(in_group), Depends(authorize)])
 
     @app.get("/health", include_in_schema=False)
     def health() -> JSONResponse:

@@ -117,7 +117,7 @@ tyrocraft tokens create nightly --user alex --only-from 192.0.2.7 --only-from 20
 
 ### A limit for the whole server
 
-With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
+With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. For a process with another settings file in the folder of `studio.json`, which has the same users, the lower limit of the two counts. If the store that the settings file names is missing, nobody knows the limit, so no tokens are made and no settings saved. If you moved it for good, put its new place into the file. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash
 tyrocraft settings import '{"max_token_days": 90}'
@@ -169,7 +169,7 @@ tyrocraft runs list --group sales
 - **The address names the group**: `?group=sales` with the API and with `/mcp`, `--group` with commands. Without it, it is `default`. Each MCP client is set up for one group.
 - **Workers:** `tyrocraft worker` executes the runs of all groups, also of new ones; with `--group`, those of one. The setting `max_jobs` counts per group; `--max-server-jobs` limits all of them together. When several groups start runs at once, there can be a few more for a moment.
 - **Copying a workflow** to another group (`tyrocraft workflows copy FILE GROUP`) needs the role `creator` there. The copy brings the schemas and prompts it uses.
-- **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it.
+- **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it. A request to it that is still under way leaves nothing behind; what it can no longer do is answered with 404.
 - **If a group's store is damaged**, the others go on. `tyrocraft groups list` tells super admins which one it is, and why.
 - **Backups** are per group: `tyrocraft store backup --group sales TARGET`.
 - **The log of the server** holds what belongs to no group, once there are several. Super admins read it with `tyrocraft logs --source server`.

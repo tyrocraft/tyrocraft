@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from typing import Annotated, Any, Dict, List, Optional, Type, TypeVar, cast
+from typing import Annotated, Any, AsyncIterator, Dict, List, Optional, Type, TypeVar, cast
 
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
@@ -21,6 +21,7 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
+from ...application.groups import REFUSED
 from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
 from ...application.uses import refused
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
@@ -106,6 +107,22 @@ def authorize(request: Request) -> None:
     person.check(name, ctx.group)
 
 
+async def in_group(request: Request) -> AsyncIterator[None]:
+    """Answer 404 if a request fails because its group was deleted while it was
+    carried out: a dependency of every router, the first, as :func:`authorize` reads there too."""
+    try:
+        yield
+    except REFUSED:
+        raise
+    except Exception as e:
+        ctx = context(request)
+        try:
+            await run_in_threadpool(ctx.groups.check, ctx.group)
+        except NotFound as gone:
+            raise gone from e
+        raise
+
+
 def sender(request: Request) -> Optional[Caller]:
     """Who reads an open stream, as they are now, if they still may: their session, token or role
     may have ended meanwhile. Asks the store.
@@ -125,18 +142,19 @@ def sender(request: Request) -> Optional[Caller]:
 Ctx = Annotated[AppContext, Depends(context)]
 
 
-async def _sender_again(request: Request) -> None:
+async def _still_there(request: Request) -> None:
+    """Look up the request's sender, if there is a login, and its group again."""
     person: Optional[Caller] = request.scope.get(CALLER)
     ctx, name = context(request), request.scope["route"].name
-    if person is None or person.again is None or name == "log_in":  # that one begins a new login
+    if name == "log_in":  # that one begins a new login
         return
-    person = replace(await run_in_threadpool(person.again), again=person.again)
-    if name not in WITHOUT_LOGIN:
-        person.check(name, ctx.group)
-    if ctx.group not in await run_in_threadpool(ctx.groups.names):
-        raise NotFound("This group was deleted meanwhile")
-    request.scope[CALLER] = person
-    act_as(person)
+    if person is not None and person.again is not None:
+        person = replace(await run_in_threadpool(person.again), again=person.again)
+        if name not in WITHOUT_LOGIN:
+            person.check(name, ctx.group)
+        request.scope[CALLER] = person
+        act_as(person)
+    await run_in_threadpool(ctx.groups.check, ctx.group)
 
 
 async def raw_body(request: Request) -> bytes:
@@ -145,10 +163,12 @@ async def raw_body(request: Request) -> bytes:
 
     JSON only: a cross-site page can't send it without a CORS preflight, which
     the studio doesn't answer. At most ``MAX_BODY_BYTES``. The sender decides when it arrives, so
-    they are looked up again then: what follows acts for them as they are now.
+    they are looked up again then: what follows acts for them as they are now. So is the group,
+    also without a login.
 
     Raises:
         ApplicationError: Their login has ended, or they may not use the route any more
+        NotFound: The request's group was deleted meanwhile
         BodyError: Not ``application/json`` (415) or too large (413)
         BadRequest: Not valid JSON
     """
@@ -160,7 +180,7 @@ async def raw_body(request: Request) -> bytes:
         body.extend(chunk)
         if len(body) > MAX_BODY_BYTES:
             raise BodyError(f"Larger than {MAX_BODY_BYTES} bytes", 413)
-    await _sender_again(request)
+    await _still_there(request)
     try:
         json.loads(bytes(body))
     except ValueError as e:

@@ -41,10 +41,11 @@ from .project_settings import (
     SERVER_WIDE_SETTINGS,
     SettingsError,
     StudioSettings,
+    kept_settings,
+    latest_limits,
     leave_store,
     load_settings,
     settings_lock,
-    settings_on_disk,
     store_settings,
 )
 from .roles import ADMIN, DEFAULT_GROUP, at_least, caller, confirm
@@ -272,11 +273,13 @@ def _save(
     assert ctx.settings_path is not None
     with (
         ctx.settings_guard,
-        settings_lock(ctx.settings_path),
+        settings_lock(ctx.settings_path, make_folder=ctx.group == DEFAULT_GROUP),
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
-        ctx.refresh_settings(at_once=True)
         try:
+            ctx.refresh_settings(at_once=True)
+            # First, as it changes nothing if they can't be read
+            limits = latest_limits(ctx.settings, ctx.settings_path, ctx.store, ctx.run_store)
             changed, hidden = _take_over(ctx, ctx.settings_path)
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
@@ -284,6 +287,9 @@ def _save(
             # Saving replaces a broken file
             logger.warning("The settings file can't be read: the settings known before count")
         else:
+            latest = {name: getattr(limits, name) for name in SERVER_WIDE_SETTINGS}
+            if any(getattr(ctx.settings, name) != limit for name, limit in latest.items()):
+                ctx.apply(replace(ctx.settings, **latest), keep_client=True, trusted=False)
             if hidden or (changed and not partial and replaces is None):
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
@@ -307,7 +313,13 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str]]:
         return [], []
     mine, seen = ctx.settings, ctx.settings_seen_in_file
     in_store = mine.assets == "store"  # then they are up to date (AppContext.refresh_settings)
-    now = settings_on_disk(path, seen, None if in_store else ctx.run_store)
+    now, found = kept_settings(path, ctx.store, ctx.run_store)
+    if now.assets == "store" and (in_store or not found):  # the file only has the server's
+        now = replace(seen, **{name: getattr(now, name) for name in SERVER_SETTINGS})
+    try:
+        now.mcp_document()
+    except ValueError as e:  # can't be put into effect
+        raise SettingsError({"mcp": f"not a valid MCP configuration: {e}"}) from e
     moved = (now.assets == "store") != in_store and now.assets != seen.assets
     if moved and "assets" not in ctx.flags:
         raise Conflict(
@@ -331,9 +343,12 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], List[str]]:
 
 def _readable(path: Optional[Path]) -> bool:
     try:
-        return path is not None and bool(load_settings(path))
-    except SettingsError:
+        if path is None:
+            return False
+        load_settings(path).mcp_document()
+    except ValueError:  # a SettingsError, too
         return False
+    return True
 
 
 def _save_settings(
@@ -400,8 +415,9 @@ def _confirmed() -> bool:
 def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     """Write the settings where the project keeps them."""
     assert ctx.settings_path is not None
+    make_folder = ctx.group == DEFAULT_GROUP
     if settings.assets != "store":
-        project_settings.save_settings(ctx.settings_path, settings)
+        project_settings.save_settings(ctx.settings_path, settings, make_folder)
         leave_store(ctx.run_store())
         return
     location = settings.resolve_store(ctx.root, settings.store)
@@ -410,7 +426,7 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
         with open_store(location, auto_create_dir=False) as new:
             store_settings(new, settings, ctx.key_confirmed())
     store_settings(ctx.run_store(), settings, ctx.key_confirmed())
-    project_settings.save_server_settings(ctx.settings_path, settings)
+    project_settings.save_server_settings(ctx.settings_path, settings, make_folder)
 
 
 def sees_all() -> bool:

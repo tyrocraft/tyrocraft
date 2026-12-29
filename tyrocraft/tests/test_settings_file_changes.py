@@ -1,0 +1,188 @@
+"""Settings files that another process or an editor changes while a process has them in memory."""
+
+import json
+import threading
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+from tyrocraft import cli
+from tyrocraft.application import settings as settings_uc
+from tyrocraft.application.context import AppContext
+from tyrocraft.application.errors import Conflict, Invalid
+from tyrocraft.application.project_settings import load_settings, settings_lock
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    cli.main(["init", str(tmp_path / "p")])
+    return tmp_path / "p" / "studio.json"
+
+
+@pytest.fixture
+def ctx(path: Path) -> Iterator[AppContext]:
+    context = AppContext.from_settings(settings_path=path)
+    yield context
+    context.close()
+
+
+def _edit(path: Path, **changed: Any) -> None:
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changed}))
+
+
+def test_two_processes_save_at_the_same_moment(
+    ctx: AppContext, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = AppContext.from_settings(settings_path=path)
+    keep, threads, waited = settings_uc.keep_settings, [], []
+
+    def slow(context: AppContext, settings: Any) -> None:
+        if context is ctx:  # it has read and checked: now the other one comes
+            thread = threading.Thread(
+                target=settings_uc.import_settings, args=(other, {"max_jobs": 3})
+            )
+            threads.append(thread)
+            thread.start()
+            thread.join(0.5)
+            waited.append(thread.is_alive())
+        keep(context, settings)
+
+    monkeypatch.setattr(settings_uc, "keep_settings", slow)
+    try:
+        settings_uc.import_settings(ctx, {"log_retention_days": 5})
+        threads[0].join(30)
+        assert waited == [True]
+        kept = load_settings(path)
+        assert (kept.max_jobs, kept.log_retention_days) == (3, 5)
+    finally:
+        other.close()
+    assert not [p.name for p in path.parent.iterdir() if "lock" in p.name]  # nothing for Git
+
+
+def test_an_import_keeps_what_an_editor_changed(ctx: AppContext, path: Path) -> None:
+    _edit(path, analytics_last_runs=7, mcp_disabled=["crm"])
+    settings_uc.import_settings(ctx, {"max_jobs": 3})
+    kept = load_settings(path)
+    assert (kept.analytics_last_runs, kept.mcp_disabled, kept.max_jobs) == (7, ["crm"], 3)
+    assert ctx.settings == kept
+
+
+@pytest.mark.parametrize("with_version", [True, False])
+def test_a_save_of_everything_is_refused_once(
+    ctx: AppContext, path: Path, with_version: bool
+) -> None:
+    old = settings_uc.get_settings(ctx)
+    _edit(path, analytics_last_runs=7)
+    document = {**old.settings.to_dict(), "max_jobs": 3}
+    before = path.read_text()
+    with pytest.raises(Conflict):
+        settings_uc.save_settings(ctx, document, replaces=old.version if with_version else None)
+    assert path.read_text() == before
+    view = settings_uc.get_settings(ctx)  # what the page shows once it is loaded again
+    assert view.settings.analytics_last_runs == 7
+    settings_uc.save_settings(
+        ctx, {**view.settings.to_dict(), "max_jobs": 3}, replaces=view.version
+    )
+    assert load_settings(path).analytics_last_runs == 7
+
+
+def test_a_save_based_on_the_changed_file_is_taken(ctx: AppContext, path: Path) -> None:
+    _edit(path, analytics_last_runs=7)
+    new = load_settings(path)
+    settings_uc.save_settings(ctx, {**new.to_dict(), "max_jobs": 3}, replaces=new.version())
+    assert load_settings(path).max_jobs == 3
+
+
+def test_flags_count(path: Path) -> None:
+    ctx = AppContext.from_settings(
+        settings_path=path, base_url="http://flag.example/v1", default_model="flag"
+    )
+    try:
+        _edit(path, analytics_last_runs=7)
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+        kept = load_settings(path)
+        assert (kept.model, kept.analytics_last_runs) == ("flag", 7)
+    finally:
+        ctx.close()
+
+
+def test_a_flag_doesnt_overwrite_a_change_unasked(path: Path) -> None:
+    ctx = AppContext.from_settings(
+        settings_path=path, base_url="http://flag.example/v1", default_model="flag"
+    )
+    try:
+        _edit(path, model="edited")
+        with pytest.raises(Conflict, match="model"):
+            settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert ctx.settings.model == "flag" and load_settings(path).model == "edited"
+        settings_uc.import_settings(ctx, {"max_jobs": 3})  # told, and asked again
+        assert load_settings(path).model == "flag"
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("broken", ["{", '{"unknown": 1}', '{"mcp": "{"}'])
+def test_a_broken_file_can_be_replaced(ctx: AppContext, path: Path, broken: str) -> None:
+    path.write_text(broken)
+    settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), "max_jobs": 3})
+    assert load_settings(path) == ctx.settings and ctx.settings.max_jobs == 3
+
+
+def test_a_change_that_cant_be_used_is_named(ctx: AppContext, path: Path) -> None:
+    _edit(path, workflows="missing")
+    before = path.read_text()
+    with pytest.raises(Invalid) as refused:
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert list(refused.value.errors or {}) == ["workflows"] and path.read_text() == before
+    settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), "workflows": "workflows"})
+    assert load_settings(path).workflows == "workflows"
+
+
+def test_a_new_server_from_the_file_doesnt_get_the_api_key(
+    ctx: AppContext, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    _edit(path, base_url="http://new.example/v1")
+    with pytest.raises(Conflict):
+        settings_uc.save_settings(ctx, ctx.settings.to_dict())
+    assert settings_uc.get_settings(ctx).api_key_withheld
+
+
+def test_settings_that_moved_to_the_store_arent_abandoned(ctx: AppContext, path: Path) -> None:
+    other = AppContext.from_settings(settings_path=path)
+    try:
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        document = {**other.settings.to_dict(), "assets": "store"}
+        settings_uc.save_settings(other, document)
+        before = path.read_text()
+        for _ in range(2):  # until a restart
+            with pytest.raises(Conflict, match="restart"):
+                settings_uc.import_settings(ctx, {"max_jobs": 4})
+        assert path.read_text() == before
+        settings_uc.import_settings(other, {"log_retention_days": 5})
+        assert other.settings.max_jobs == 3
+    finally:
+        other.close()
+
+
+def test_with_the_settings_in_the_store_the_file_counts_too(path: Path) -> None:
+    """It has the store and the directories."""
+    ctx = AppContext.from_settings(settings_path=path)
+    try:
+        settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": "store"})
+        (path.parent / "more").mkdir()
+        _edit(path, schemas=["more"])
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert json.loads(path.read_text())["schemas"] == ["more"] and ctx.settings.max_jobs == 3
+    finally:
+        ctx.close()
+
+
+def test_the_lock_makes_no_folder_of_a_deleted_group(tmp_path: Path) -> None:
+    with (
+        pytest.raises(FileNotFoundError),
+        settings_lock(tmp_path / "gone" / "studio.json", make_folder=False),
+    ):
+        pass
+    assert not (tmp_path / "gone").exists()

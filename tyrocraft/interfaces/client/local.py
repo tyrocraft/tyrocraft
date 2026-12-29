@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Forbidden
+from tyrocraft.application.groups import acting_in
 from tyrocraft.application.roles import acting_as, caller
 from tyrocraft.application.uses import refused
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
@@ -42,13 +43,14 @@ class LocalClient(Client):
     def send(self, call: Call[M]) -> M:
         """The result of ``call``'s use case on the context, if the caller may use it: whoever
         runs this process may, a request that an MCP server answers needs the role. Who sent one is
-        looked up again for each call: a tool may wait for a run while their role is taken."""
+        looked up again for each call: a tool may wait for a run while their role is taken, or
+        the group deleted."""
         person = caller()
         if person.again is not None:
             person = replace(person.again(), again=person.again)
         try:
             person.check(call.operation, self.ctx.group)
-            with acting_as(person):
+            with acting_as(person), acting_in(self.ctx):
                 return call.local(self.ctx)
         except Forbidden:
             refused()

@@ -260,6 +260,7 @@ A path inside the settings file's folder is filled in relative to it.
 
 A setting with a flag in the table below has a command-line flag too; a flag overrides the kept setting until you save on the Settings page.
 **Save** checks the values (directories and files must exist, a model needs a base URL), keeps them and applies them to the next request, with no restart.
+What another process or an editor changed in the settings file since the Studio last read it isn't lost: a save on the page is refused (409) and says so, and **Discard** shows the changed settings; `tyrocraft settings import` keeps them. If the file says `assets: store` now, or no longer, the Studio saves nothing until you restart it. A file that can't be read is replaced.
 The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 
 <!-- BEGIN GENERATED: studio-settings -->

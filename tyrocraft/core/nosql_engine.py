@@ -1443,16 +1443,19 @@ def _how_to_write(scheme: str) -> str:
     return f"write {scheme}path, with three slashes"
 
 
-def open_engine(location: Union[str, Path], auto_create_dir: bool = True) -> NoSQLEngine:
+def open_engine(
+    location: Union[str, Path], auto_create_dir: bool = True, create: bool = True
+) -> NoSQLEngine:
     """:func:`open_store` without a look at the format, for a store that is open already: a
-    second instance that reads a TinyDB file mustn't do so while the first one writes it."""
+    second instance that reads a TinyDB file mustn't do so while the first one writes it.
+    ``create``: whether a store that is missing in a database is made (a file's always is)."""
     if scheme := _misspelled(location):
         # Not the location itself: it may have a password
         raise StoreFormatError(f"The store's location: {_how_to_write(scheme)}")
     if is_database(location):
         from .postgres_engine import PostgresEngine
 
-        return PostgresEngine(str(location))
+        return PostgresEngine(str(location), create=create)
     engine: Callable[..., NoSQLEngine]
     if _scheme(location) == SQLCIPHER_SCHEME:
         from .sqlcipher_engine import SQLCipherEngine as engine

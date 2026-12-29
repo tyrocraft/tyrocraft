@@ -39,6 +39,7 @@ from tyrocraft.tests.client_contract import ClientContract, Project, Synced, syn
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    "acting_in",
     "location",
     "now",
     "digest",

@@ -47,7 +47,7 @@ from .errors import (
     Unavailable,
 )
 from .logs import logged_for
-from .project_settings import SettingsError, latest_limits
+from .project_settings import SETTINGS_FILE, SettingsError, StudioSettings, latest_limits
 from .roles import (
     ADMIN,
     GROUP_ROLES,
@@ -371,6 +371,9 @@ class Access:
         assert store is not None
         moment = now()
         with store.transaction():
+            # Revoked since it was looked up, or its group deleted: the session wouldn't work
+            if caller.token_id and not store.find_one("tokens", {"token_id": caller.token_id}):
+                raise Unauthorized("The token of this login was revoked just now")
             if replaces:
                 store.delete("sessions", {"hash": digest(replaces)})
             for old in store.find("sessions"):
@@ -628,7 +631,7 @@ def list_members(ctx: "AppContext") -> models.MemberList:
         for u in ctx.access.users()
         if ctx.group in u["groups"] and not u["super_admin"]
     ]
-    return models.MemberList(group=ctx.groups.names()[ctx.group], members=members)
+    return models.MemberList(group=ctx.groups.name_of(ctx.group), members=members)
 
 
 def _new_user(name: str, role: Optional[str], group: str) -> Dict[str, Any]:
@@ -654,6 +657,7 @@ def add_user(
     Raises:
         BadRequest: The name, role or expiry isn't valid
         Conflict: The name is taken
+        NotFound: The group was deleted meanwhile
         Forbidden: The caller isn't super admin, or has to confirm it: who gets the token could
             be whoever got hold of their session
     """
@@ -674,6 +678,7 @@ def add_user(
     store = access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "add_user"):
+        ctx.groups.check(ctx.group)  # a role would outlive it
         confirm()
         if store.find_one("users", {"name": name}):
             raise Conflict(f"There is a user {name} already")
@@ -691,7 +696,7 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
 
     Raises:
         BadRequest: Unknown role
-        NotFound: No such user
+        NotFound: No such user; or the group was deleted meanwhile
         Forbidden: The caller isn't the group's admin; or only a super admin may do this
         Conflict: They are the last super admin
     """
@@ -704,6 +709,7 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
     store = access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "set_role") as person:
+        ctx.groups.check(ctx.group)  # a role would outlive it
         user = access.user(name)  # as it is now
         if (role == SUPER_ADMIN or user["super_admin"]) and not person.super_admin:
             raise Forbidden("Only a super admin can make or change a super admin")
@@ -983,17 +989,25 @@ def whoami(ctx: "AppContext") -> models.Session:
 
 def _max_days(ctx: "AppContext") -> Optional[int]:
     """The setting ``max_token_days``: that of the server's own project counts, for every group,
-    as it is kept now. Raises ``Unavailable`` if it can't be read."""
+    as it is kept now. Another settings file beside ``studio.json`` has the same users
+    (:func:`location`): the lower limit of the two counts. Raises ``Unavailable`` if it can't be read."""
     project = ctx.groups.default
+    path, here = project.settings_path, (project.store, project.run_store)
+    read = path  # the file that is to blame if that fails
     try:
         project.refresh_settings(at_once=True)
-        return latest_limits(
-            project.settings, project.settings_path, project.run_store
-        ).max_token_days
+        limits = [latest_limits(project.settings, path, *here)]
+        if path is not None and not is_database(project.store):
+            main = path.resolve().parent / SETTINGS_FILE
+            if main != path.resolve():
+                read = main
+                limits.append(latest_limits(StudioSettings(), main, *here))
+        return min((s.max_token_days for s in limits if s.max_token_days), default=None)
     except SettingsError as e:
         # Not why: that names a path, which not everybody may see, nor in the log
         raise Unavailable(
-            "The server's settings can't be read: are its file and those in the store valid?"
+            f"The server's settings can't be read: is {read.name if read else 'its file'} valid, "
+            "and is the store that it names there?"
         ) from e
 
 
@@ -1180,6 +1194,8 @@ def create_token(
     store = ctx.access.store(create=True)
     assert store is not None
     with _changing(ctx, store, "create_token"):
+        if group_id is not None and group_id not in ctx.groups.names():  # deleted meanwhile
+            raise BadRequest(f"There is no group {only_group!r}")
         owner = _own_or_any(ctx, user)
         own = Caller(owner["name"], super_admin=owner["super_admin"], groups=owner["groups"])
         roles = [own.role_in(g) for g in ([group_id] if group_id else ctx.groups.names())]

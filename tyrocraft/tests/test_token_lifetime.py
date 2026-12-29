@@ -3,11 +3,13 @@ made with, and no longer than the server allows."""
 
 import json
 import re
+import shutil
+from contextlib import contextmanager
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -17,7 +19,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application import access, context, groups  # noqa: E402
+from tyrocraft.application import access, context, groups, workflows  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
@@ -30,7 +32,9 @@ from tyrocraft.application.errors import (  # noqa: E402
     Unauthorized,
     Unavailable,
 )
+from tyrocraft.application.project_settings import SettingsError  # noqa: E402
 from tyrocraft.application.roles import acting_as  # noqa: E402
+from tyrocraft.core.nosql_engine import open_store, same_store  # noqa: E402
 from tyrocraft.interfaces.api import base  # noqa: E402
 from tyrocraft.interfaces.client.protocol import Operations  # noqa: E402
 from tyrocraft.interfaces.commands import RENDER  # noqa: E402
@@ -370,6 +374,7 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     assert http.post("/api/session", json={"token": new.token}).status_code == 200
 
 
+@pytest.mark.parametrize("login", [True, False])
 @pytest.mark.parametrize(
     "method, path, body",
     [
@@ -379,12 +384,276 @@ def test_a_login_needs_no_earlier_one(ctx: AppContext, monkeypatch: pytest.Monke
     ],
 )
 def test_nothing_changes_in_a_group_that_was_deleted_meanwhile(
-    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any
+    ctx: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: Any,
+    login: bool,
+) -> None:
+    ctx, http = _server(ctx, request, login)
+    before = access.list_users(ctx).users
+    _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
+    answer = http.request(method, f"{path}?group=sales", json=body)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert access.list_users(ctx).users == before
+
+
+def _server(
+    ctx: AppContext, request: pytest.FixtureRequest, login: bool
+) -> Tuple[AppContext, TestClient]:
+    """The server and a client of the super admin, or of nobody without a login."""
+    if login:
+        return ctx, _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    app = create_app(settings_path=ctx.settings_path, login=False)
+    request.addfinalizer(app.state.ctx.close)
+    return app.state.ctx, TestClient(app)
+
+
+@pytest.mark.parametrize("login", [True, False])
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("POST", "/api/users", {"name": "eve", "role": "viewer"}),
+        ("PUT", "/api/users/alex/role", {"role": "viewer"}),
+        ("PUT", "/api/settings", {}),
+    ],
+)
+def test_nor_in_one_that_is_deleted_while_the_request_is_carried_out(
+    ctx: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: Any,
+    login: bool,
+) -> None:
+    """After the last look at the group, before the use case."""
+    ctx, http = _server(ctx, request, login)
+    before = access.list_users(ctx).users
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    _held(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
+    answer = http.request(method, f"{path}?group=sales", json=body)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    store = ctx.access.store()
+    assert store is not None and not any(
+        u["groups"].keys() - {"default"} for u in store.find("users")
+    )
+    assert access.list_users(ctx).users == before and not folder.exists()
+
+
+def _deleted_once_opened(monkeypatch: pytest.MonkeyPatch, ctx: AppContext) -> None:
+    """The group sales is deleted right after the server found it for a request."""
+    find = ctx.groups.open
+
+    def open_and_delete(group_id: str) -> AppContext:
+        project = find(group_id)
+        monkeypatch.setattr(ctx.groups, "open", find)
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        return project
+
+    monkeypatch.setattr(ctx.groups, "open", open_and_delete)
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_a_request_without_a_body_gets_a_404_too(
+    ctx: AppContext, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    ctx, http = _server(ctx, request, login)
+    _deleted_once_opened(monkeypatch, ctx)
+    answer = http.get("/api/runs?group=sales")
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_an_error_in_a_group_that_is_there_stays_one(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any) -> None:
+        raise KeyError("a bug")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    monkeypatch.setattr(access, "list_users", broken)
+    with pytest.raises(KeyError):
+        http.get("/api/users?group=sales")
+    with pytest.raises(KeyError), groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
+        broken()
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_the_mcp_server_says_that_the_group_was_deleted(
+    ctx: AppContext, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    pytest.importorskip("mcp")
+    ctx, http = _server(ctx, request, login)
+    call = {"name": "get_workflows", "arguments": {}}
+    with TestClient(http.app, headers=http.headers) as served:
+        _deleted_once_opened(monkeypatch, ctx)
+        answer = served.post(
+            "/mcp?tools=all&group=sales",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"accept": "application/json, text/event-stream"},
+        )
+    # With a login, their role is looked up first: who has none there doesn't learn of a group
+    assert ("Not found" if login else "deleted meanwhile") in answer.text, answer.text
+
+
+def test_what_breaks_as_the_group_goes_is_not_found(ctx: AppContext) -> None:
+    with pytest.raises(NotFound, match="deleted meanwhile"):
+        with groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
+            groups.delete_group(ctx, "sales", "sales")
+            raise KeyError("its data is gone")
+
+
+def _deleted_before(
+    monkeypatch: pytest.MonkeyPatch, ctx: AppContext, where: Any, name: str
+) -> None:
+    """The group sales is deleted right before the first call of ``where.name``."""
+    known = getattr(where, name)
+
+    def later(*args: Any, **options: Any) -> Any:
+        monkeypatch.setattr(where, name, known)
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        return known(*args, **options)
+
+    monkeypatch.setattr(where, name, later)
+
+
+@pytest.mark.parametrize("assets", ["store", "files"])
+@pytest.mark.parametrize("last", ["_save", "keep_settings"])
+def test_saved_settings_do_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, assets: str, last: str
 ) -> None:
     http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
-    _slowly(monkeypatch, lambda: groups.delete_group(ctx, "sales", "sales"))
-    assert http.request(method, f"{path}?group=sales", json=body).status_code == 404
-    assert "eve" not in [u.name for u in access.list_users(ctx).users]
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    if assets == "files":
+        for name in ("workflows", "schemas", "prompts"):
+            (folder / name).mkdir(exist_ok=True)
+        saved = http.put("/api/settings?group=sales", json={"assets": "files"})
+        assert saved.status_code == 200, saved.text
+    if (assets, last) == ("store", "keep_settings"):
+        # In this process, deleting waits for the transaction; in another one, files can go
+        keep = settings_uc.keep_settings
+
+        def without_folder(*args: Any) -> None:
+            shutil.rmtree(folder)
+            keep(*args)
+
+        monkeypatch.setattr(settings_uc, "keep_settings", without_folder)
+        with pytest.raises(OSError):
+            http.put("/api/settings?group=sales", json={"assets": assets})
+    else:
+        _deleted_before(monkeypatch, ctx, settings_uc, last)
+        answer = http.put("/api/settings?group=sales", json={"assets": assets})
+        assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    if assets == "files":  # loading schemas and prompts makes their folders
+        ctx.groups.sync()
+    assert not folder.exists()
+
+
+def test_a_copy_to_a_group_that_is_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, workflows, "save_workflow")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_a_copy_does_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a group with files, also if another process deleted it."""
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    for name in ("workflows", "schemas", "prompts"):
+        (folder / name).mkdir()
+    assert http.put("/api/settings?group=sales", json={"assets": "files"}).status_code == 200
+    _deleted_before(monkeypatch, ctx, workflows, "_save_path")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not list(folder.glob("workflows/*"))
+
+
+def test_a_folder_that_is_put_back_later_stays(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    groups.delete_group(ctx, "sales", "sales")
+    folder.mkdir()
+    ctx.groups.sync()
+    assert not folder.exists()
+    monkeypatch.setattr(groups, "LATE_SECONDS", 0.0)
+    folder.mkdir()
+    ctx.groups.sync()
+    assert folder.exists()
+
+
+def test_a_conflict_is_one_as_long_as_the_group_is_there(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        raise Conflict("not now")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    project = ctx.groups.open(ctx.groups.find("sales"))
+    monkeypatch.setattr(access, "list_users", refuse)
+    assert http.get("/api/users?group=sales").status_code == 409
+    with pytest.raises(Conflict), groups.acting_in(project):
+        refuse()
+    with pytest.raises(NotFound, match="deleted meanwhile"), groups.acting_in(project):
+        groups.delete_group(ctx, "sales", "sales")
+        refuse()
+
+
+def test_a_conflict_in_a_group_that_was_deleted_is_a_404(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any) -> None:
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        raise Conflict("its data is gone")
+
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    monkeypatch.setattr(access, "list_users", refuse)
+    answer = http.get("/api/users?group=sales")
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_a_deleted_group_gets_no_new_name(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, ctx.groups, "_check_name")
+    answer = http.put("/api/groups/sales", json={"name": "s2"})
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not any("renamed" in c.change for c in access.access_changes(ctx).changes)
+
+
+def test_no_session_for_a_token_that_ends_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = access.create_token(ctx, "t", "boss", only_group="sales").token
+    _deleted_before(monkeypatch, ctx, ctx.access, "start_session")
+    http = TestClient(ctx.app, headers=SAME)  # type: ignore[attr-defined]
+    assert http.post("/api/session", json={"token": token}).status_code == 401
+    store = ctx.access.store()
+    assert store is not None and store.find("sessions") == []
+
+
+def test_no_token_for_a_group_that_is_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changing = access._changing
+
+    def later(*args: Any) -> Any:
+        groups.delete_group(ctx, "sales", "sales")
+        return changing(*args)
+
+    monkeypatch.setattr(access, "_changing", later)
+    with pytest.raises(BadRequest, match="no group 'sales'"):
+        access.create_token(ctx, "t", "boss", only_group="sales")
+    monkeypatch.undo()
+    assert [t.name for t in access.list_tokens(ctx, "boss").tokens] == ["first token"]
 
 
 @pytest.mark.parametrize(
@@ -573,6 +842,194 @@ def test_a_process_with_folders_of_its_own_keeps_to_the_limit(ctx: AppContext) -
         own.close()
 
 
+@contextmanager
+def _opened(path: Path) -> Iterator[AppContext]:
+    opened = AppContext.from_settings(settings_path=path)
+    try:
+        yield opened
+    finally:
+        opened.close()
+
+
+@pytest.mark.parametrize("folders", [True, False])
+def test_a_process_with_another_store_keeps_to_the_limit(ctx: AppContext, folders: bool) -> None:
+    """``--store other``, also with ``--workflows own``: it has the users of the server."""
+    path = ctx.settings_path
+    assert path is not None
+    (folder := path.parent / "own").mkdir()
+    other = AppContext.from_settings(
+        f"sqlcipher:///{path.parent / 'other.sqlite'}",
+        workflows_dir=folder if folders else None,
+        settings_path=path,
+    )
+    try:
+        assert access.create_token(other, "x", "alex", expires="never")
+        for days in (5, 3):
+            _limit(ctx, days)
+            with pytest.raises(BadRequest, match=f"at most {days} days"):
+                access.create_token(other, "x", "alex", expires="never")
+        assert access.list_tokens(other, "alex").max_days == 3
+        _limit(ctx, None)
+        assert access.create_token(other, "x", "alex", expires="never")
+        _limit(ctx, 3)
+        # Its save makes its store that of the project: the limit goes along
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        with _opened(path) as again:
+            assert again.settings.max_token_days == 3
+    finally:
+        other.close()
+
+
+def test_a_process_that_goes_on_while_the_project_moves_keeps_to_the_limit(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    _limit(ctx, 30)
+    with _opened(path) as mover:
+        document = {**mover.settings.to_dict(), "store": "sqlcipher:///new.sqlite"}
+        settings_uc.save_settings(mover, document)
+    with _opened(path) as moved:
+        assert not same_store(moved.store, ctx.store)
+        _limit(moved, 5)
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(ctx, "x", "alex", expires="never")
+
+
+def test_a_named_store_that_is_gone_or_cant_be_read(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    _limit(ctx, 5)
+    named = path.parent / "named.sqlite"
+    path.write_text(json.dumps({"store": f"sqlcipher:///{named.name}", "assets": "store"}))
+    with pytest.raises(Unavailable):  # nobody knows the limit, as if a volume isn't mounted
+        access.create_token(ctx, "x", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    assert not named.exists()
+    named.write_bytes(b"no store" * 1000)
+    before = path.read_text()
+    with pytest.raises(Unavailable) as refused:
+        access.create_token(ctx, "x", "alex")
+    assert str(path.parent) not in str(refused.value)
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1  # the list to revoke from
+    with pytest.raises(Invalid) as unsaved:  # it would abandon the limit
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert str(path.parent) not in str(unsaved.value.errors)
+    assert path.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "store",
+    ["postgresql://h/db?schema=a&x=1", "a\0b", "~no-such-user/x", "sqlcipher:///bad.sqlite"],
+)
+def test_a_named_store_with_a_bad_location_or_content(ctx: AppContext, store: str) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    with open_store(f"sqlcipher:///{path.parent / 'bad.sqlite'}") as bad:
+        bad.insert("project_settings", {"settings": "{bad", "send_key": False, "in_file": False})
+    path.write_text(json.dumps({"store": store, "assets": "store"}))
+    with pytest.raises(Unavailable):
+        access.create_token(ctx, "x", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+
+
+def test_no_save_gives_up_a_limit_in_a_store_that_is_missing(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    named = path.read_text()
+    path.write_text(json.dumps({"store": "sqlcipher:///gone.sqlite", "assets": "store"}))
+    before = path.read_text()
+    shown = settings_uc.get_settings(ctx).settings.to_dict()  # with the limit null
+    for save, document in (
+        (settings_uc.import_settings, {"max_jobs": 3}),
+        (settings_uc.import_settings, {"max_token_days": None}),
+        (settings_uc.save_settings, {**shown, "max_jobs": 3}),
+    ):
+        with pytest.raises(Invalid) as refused:
+            save(ctx, document)
+        assert "put the file right" in str(refused.value.errors)
+        assert path.read_text() == before
+    path.write_text(named)
+    assert settings_uc.import_settings(ctx, {"max_jobs": 3}).settings.max_jobs == 3
+
+
+def test_another_store_doesnt_take_the_settings_out_of_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    document = {"store": "real.sqlite", "assets": "store", "max_token_days": 5, "max_jobs": 2}
+    path.write_text(json.dumps(document))
+    before = path.read_text()
+    other = AppContext.from_settings(tmp_path / "other.sqlite", settings_path=path)
+    try:
+        assert path.read_text() == before
+        assert (other.settings.max_token_days, other.settings.max_jobs) == (5, 2)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.add_user(other, "alex", "runner", "never")
+    finally:
+        other.close()
+    with _opened(path) as real:
+        assert (real.settings.max_token_days, real.settings.max_jobs) == (5, 2)
+        assert "max_token_days" not in path.read_text()  # its own store takes them
+
+
+def test_another_settings_file_beside_it_keeps_to_the_limit(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    mine = path.with_name("mine.json")
+    mine.write_text(json.dumps({"store": "sqlcipher:///mine.sqlite", "assets": "store"}))
+    with _opened(mine) as other:
+        assert access.create_token(other, "x", "alex", expires="never")
+        _limit(ctx, 5)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(other, "x", "alex", expires="never")
+        _limit(other, 3)  # the lower one counts
+        with pytest.raises(BadRequest, match="at most 3 days"):
+            access.create_token(other, "x", "alex", expires=4)
+        _limit(other, 30)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(other, "x", "alex", expires=6)
+
+
+def test_who_is_refused_learns_which_file_to_put_right(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    mine = path.with_name("mine.json")
+    mine.write_text(json.dumps({"store": "sqlcipher:///mine.sqlite", "assets": "store"}))
+    with _opened(mine) as other:
+        path.write_text("{")
+        with pytest.raises(Unavailable, match="studio.json") as refused:
+            access.create_token(other, "x", "alex")
+        assert str(path.parent) not in str(refused.value)
+
+
+@pytest.mark.parametrize("damaged", ["{bad", "null", None, 5])
+def test_damaged_settings_in_its_own_store_dont_hide_the_tokens(
+    ctx: AppContext, damaged: Any
+) -> None:
+    made = access.create_token(ctx, "x", "boss")
+    http = _bearer(ctx, made.token)
+    ctx.run_store().update("project_settings", {}, {"settings": damaged})
+    ctx._settings_checked = 0.0
+    with pytest.raises(Unavailable):
+        access.create_token(ctx, "y", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    ctx._settings_checked = 0.0
+    assert http.get("/api/tokens").status_code == 200
+    assert http.get("/api/settings").status_code == 200
+    with pytest.raises(SettingsError):
+        AppContext.from_settings(settings_path=ctx.settings_path)
+
+
+def test_a_limit_in_the_file_counts_until_it_is_in_the_store(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    document = {"store": "sqlcipher:///named.sqlite", "assets": "store", "max_token_days": 5}
+    path.write_text(json.dumps(document))
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(ctx, "x", "alex", expires="never")
+
+
 def test_no_save_gives_up_settings_in_the_store_that_cant_be_read(ctx: AppContext) -> None:
     path = ctx.settings_path
     assert path is not None
@@ -728,6 +1185,97 @@ def test_the_page_offers_what_is_possible(ctx: AppContext) -> None:
     assert "made with phone" in found["row"]
     assert "laptop" in found["asked"][0]
     assert "It works until" in found["free"] and "made it with" not in found["free"]
+
+
+@needs_browser
+def test_a_new_login_in_another_tab_changes_what_the_form_says(ctx: AppContext) -> None:
+    token = access.create_token(ctx, "phone", "alex", 20).token
+    link = access.login_link(ctx, "alex").path
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        found = in_browser(
+            url,
+            f"""
+            await open("#/settings");
+            await page.getByLabel("Personal token").fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            const section = page.getByRole("region", {{ name: "Your tokens" }});
+            const note = section.getByText("Your login depends on a token");
+            await note.waitFor();
+            const name = section.getByLabel("What it is for");
+            const expires = section.getByLabel("Expires after");
+            await expires.selectOption("30");
+            await name.fill("half typed");
+            await name.evaluate((field) => field.setSelectionRange(2, 4));
+            const back = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            const state = async () => [await note.count(), await expires.locator("option").count(), await expires.inputValue(), await name.inputValue(),
+              await name.evaluate((field) => [field === document.activeElement, field.selectionStart, field.selectionEnd])];
+
+            // While the server can't be reached, what is shown stays
+            await page.route("**/api/tokens", (route) => route.abort());
+            const refused = page.waitForEvent("requestfailed");
+            await back(); await refused; await page.waitForTimeout(100);
+            const offline = await state();
+            await page.unroute("**/api/tokens");
+
+            // Nothing changed: nothing is drawn again, under a click for example
+            const button = await section.getByRole("button", {{ name: "Revoke phone" }}).elementHandle();
+            const same = page.waitForResponse("**/api/tokens");
+            await back(); await same; await page.waitForTimeout(100);
+            const kept = await button.evaluate((node) => node.isConnected);
+
+            const other = await context.newPage();
+            await open({json.dumps(link)}, other); await other.waitForURL(/#\/$/); // logged in anew, not still by the old cookie
+            await page.route("**/api/tokens", async (route) => {{ // the server's longest time, set meanwhile
+              const response = await route.fetch();
+              await route.fulfill({{ response, json: {{ ...await response.json(), max_days: 60 }} }});
+            }});
+            await back();
+            await note.waitFor({{ state: "detached" }});
+            return {{ offline, kept, after: await state() }};
+            """,
+        )
+    field = ["half typed", [True, 2, 4]]
+    assert found["offline"] == [1, 4, "30", *field]
+    assert found["kept"]
+    assert found["after"] == [0, 2, "30", *field]
+
+
+@needs_browser
+@pytest.mark.parametrize("other_tab", [False, True])
+def test_so_does_a_login_after_the_session_ended(ctx: AppContext, other_tab: bool) -> None:
+    """In the dialog that asks for it, or in another tab while the dialog is open."""
+    token = access.create_token(ctx, "phone", "alex", 20).token
+    lasting = access.create_token(ctx, "lasting", "alex", "never").token
+    link = access.login_link(ctx, "alex").path
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        found = in_browser(
+            url,
+            f"""
+            await open("#/settings");
+            await page.getByLabel("Personal token").fill({json.dumps(token)});
+            await page.keyboard.press("Enter");
+            const section = page.getByRole("region", {{ name: "Your tokens" }});
+            const note = section.getByText("Your login depends on a token");
+            await note.waitFor();
+            await section.getByLabel("What it is for").fill("half typed");
+            await context.clearCookies();
+            await page.evaluate(() => loadSession());
+            const dialog = page.locator("dialog.login-dialog");
+            await dialog.waitFor();
+            if ({json.dumps(other_tab)}) {{
+              const other = await context.newPage();
+              await open({json.dumps(link)}, other); await other.locator("#me summary").waitFor();
+              await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            }} else {{
+              await dialog.getByLabel("Personal token").fill({json.dumps(lasting)});
+              await dialog.getByRole("button", {{ name: "Log in" }}).click();
+            }}
+            await dialog.waitFor({{ state: "detached" }});
+            await note.waitFor({{ state: "detached" }});
+            return section.getByLabel("What it is for").inputValue();
+            """,
+        )
+    assert found == "half typed"
 
 
 @needs_browser

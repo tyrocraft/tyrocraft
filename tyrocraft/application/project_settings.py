@@ -16,7 +16,7 @@ import sys
 import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .. import __version__
@@ -37,7 +37,11 @@ from ..core.nosql_engine import (
     SQLITE_SCHEME,
     NoSQLEngine,
     is_sqlite_store,
+    open_engine,
     resolve_store,
+    same_store,
+    store_exists,
+    store_file,
     store_problem,
 )
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
@@ -659,13 +663,15 @@ def load_settings(path: Path) -> StudioSettings:
 
 
 @contextlib.contextmanager
-def settings_lock(path: Path) -> Iterator[None]:
+def settings_lock(path: Path, make_folder: bool = True) -> Iterator[None]:
     """A block that reads the settings file and replaces it: other processes that do so wait.
 
     It locks the folder: the file itself is replaced, and a lock file would end up in Git. Take
-    it before a transaction of the store, never inside one.
+    it before a transaction of the store, never inside one. ``make_folder`` as in
+    :func:`save_settings`.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if make_folder:
+        path.parent.mkdir(parents=True, exist_ok=True)
     folder = os.open(path.parent, os.O_RDONLY)
     try:
         if sys.platform != "win32":
@@ -680,47 +686,61 @@ def settings_lock(path: Path) -> Iterator[None]:
         os.close(folder)
 
 
-def settings_on_disk(
-    path: Path, known: StudioSettings, store: Optional[Callable[[], NoSQLEngine]]
-) -> StudioSettings:
-    """The settings that the file at ``path`` has now. If it says that they are in the store: those
-    in ``store``, or, without one or if there are none in it, the server's settings from the file
-    and the others from ``known``.
+def kept_settings(
+    path: Path, location: str, store: Callable[[], NoSQLEngine]
+) -> Tuple[StudioSettings, bool]:
+    """The settings of the project of the file at ``path`` as they are kept now: in the file, or in
+    the store that it names, and whether that store has some. That isn't always the ``store`` of
+    this process, at ``location``: it may have been started with another one, or before the project
+    moved.
 
     Raises:
-        SettingsError: They can't be read
+        SettingsError: The file, or the store that it names, can't be read or is missing
     """
-    now = load_settings(path)
-    try:
-        now.mcp_document()
-    except ValueError as e:
-        raise SettingsError({"mcp": f"not a valid MCP configuration: {e}"}) from e
-    if now.assets != "store":
-        return now
-    if store is not None and (found := stored_settings(store())) is not None:
-        return with_stored(now, found)
-    return replace(known, **{name: getattr(now, name) for name in SERVER_SETTINGS})
+    kept, found = load_settings(path), None
+    if kept.assets == "store":
+        try:
+            named = kept.resolve_store(path.resolve().parent, kept.store)
+            if named is None or same_store(named, location):
+                found = stored_settings(store())
+            elif store_exists(named):
+                with open_engine(named, auto_create_dir=False) as other:  # only read: no upgrade
+                    found = stored_settings(other)
+            elif store_file(named) != ":memory:" and all(
+                getattr(kept, name) is None for name in SERVER_WIDE_SETTINGS
+            ):  # a volume that isn't mounted, or the store was moved by hand
+                why = "there is none where the settings file says: bring it back, or put the file right"
+                raise SettingsError({"store": why})
+            kept = with_stored(kept, found) if found else kept
+        except SettingsError:
+            raise
+        except Exception as e:  # each kind of store, and of location, has errors of its own
+            # Not which one: not everybody may see its path
+            why = "the one that the settings file names can't be read: put it right, or the file"
+            raise SettingsError({"store": why}) from e
+    return kept, found is not None
 
 
 def latest_limits(
-    settings: StudioSettings, path: Optional[Path], store: Callable[[], NoSQLEngine]
+    settings: StudioSettings,
+    path: Optional[Path],
+    location: str,
+    store: Callable[[], NoSQLEngine],
 ) -> StudioSettings:
-    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as another process may have written them to
-    the file at ``path``, or to the store if the file says that they are in there: then this process
-    was started with folders of its own, or before they moved. A process that has them in the store
-    is up to date (``AppContext.refresh_settings``).
+    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as they are kept now for the project of the
+    file at ``path`` (:func:`kept_settings`). Where none are kept, those of ``settings`` count.
 
     Raises:
-        SettingsError: The file can't be read
+        SettingsError: The file, or the store that it names, can't be read or is missing: nobody
+            knows them
     """
-    if settings.assets == "store" or path is None or not path.is_file():
+    if path is None or not path.is_file():
         return settings
-    kept = load_settings(path)
-    if kept.assets == "store":
-        if (found := stored_settings(store())) is None:
-            return settings
-        kept = with_stored(settings, found)
-    return replace(settings, **{name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS})
+    kept, found = kept_settings(path, location, store)
+    limits = {name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS}
+    if kept.assets == "store" and not found:
+        limits = {name: limit for name, limit in limits.items() if limit is not None}
+    return replace(settings, **limits)
 
 
 def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:
@@ -749,24 +769,31 @@ def _keep(store: NoSQLEngine, document: Dict[str, Any]) -> None:
 
 
 def with_stored(settings: StudioSettings, stored: Dict[str, Any]) -> StudioSettings:
-    """The stored settings, with the server's from ``settings``."""
+    """The stored settings, with the server's from ``settings``. Raises ``SettingsError``."""
     own = {name: getattr(settings, name) for name in SERVER_SETTINGS}
-    return replace(StudioSettings.from_dict(json.loads(stored["settings"])), **own)
+    try:
+        document = json.loads(stored["settings"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise SettingsError({"settings": f"those in the store are damaged: {e}"}) from e
+    return replace(StudioSettings.from_dict(document), **own)
 
 
-def save_server_settings(path: Path, settings: StudioSettings) -> None:
-    """Leave only the server's settings in the file, with a note on where the others are."""
+def save_server_settings(path: Path, settings: StudioSettings, make_folder: bool = True) -> None:
+    """Leave only the server's settings in the file, with a note on where the others are.
+    ``make_folder`` as in :func:`save_settings`."""
     kept = {name: getattr(settings, name) for name in SERVER_SETTINGS}
-    _write(path, {"note": IN_STORE_NOTE, **{k: v for k, v in kept.items() if v}})
+    _write(path, {"note": IN_STORE_NOTE, **{k: v for k, v in kept.items() if v}}, make_folder)
 
 
-def save_settings(path: Path, settings: StudioSettings) -> None:
-    """Write ``settings`` to ``path`` atomically (a reader never sees half a file)."""
-    _write(path, settings.to_dict())
+def save_settings(path: Path, settings: StudioSettings, make_folder: bool = True) -> None:
+    """Write ``settings`` to ``path`` atomically (a reader never sees half a file). Without
+    ``make_folder``, a missing folder is an ``OSError``: a deleted group's doesn't come back."""
+    _write(path, settings.to_dict(), make_folder)
 
 
-def _write(path: Path, document: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _write(path: Path, document: Dict[str, Any], make_folder: bool) -> None:
+    if make_folder:
+        path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
