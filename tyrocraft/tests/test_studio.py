@@ -284,6 +284,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="logs.js" defer>',
         '<script src="help.js" defer>',
         '<script src="access.js" defer>',
+        '<script src="login.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
