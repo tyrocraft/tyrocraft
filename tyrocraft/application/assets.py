@@ -88,7 +88,9 @@ def copy_assets(
         }
         if missing:
             raise Invalid("Missing folders", errors=missing)
-    engine = ctx.run_store()
+    # Counting files needs no store: opening a missing one would create it
+    counts_only = dry_run and not exporting and store_problem(ctx.store)
+    engine = open_store() if counts_only else ctx.run_store()
     engine.refresh()  # see what other processes saved
     stored = StoreAssets(engine)
     files = DirectoryAssets(

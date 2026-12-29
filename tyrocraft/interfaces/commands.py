@@ -79,7 +79,7 @@ ACTIVE = ("queued", "running")
 #: How the names of the methods that only read start
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
-    *("run_events", "events", "logs", "improvement_evidence", "browse"),
+    *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
 )
 
 

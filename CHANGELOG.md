@@ -4,6 +4,9 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+- **Changed: a command that only reads refuses a missing `--store`**, such as a mistyped one, with exit code 2. Before, it created an empty store there and said that there was nothing. This also goes for the store that `assets export` and `store copy` read. **Scripts that read a store before anything was written to it now get an error.** Commands that write, the Studio, `worker` and `mcp` still create a new store, and a project's own store may still be missing before its first run.
+- **Fixed:** `assets import --dry-run` created the store if it was missing.
+
 ## 0.2.0 (2026-12-29)
 
 - **Learning without a model** (experimental): when a condition asks a person and they nearly always approve, the recommendations [suggest a new limit](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#decision-limits). They also suggest to stop asking about [a category](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#categories) that people nearly always approve. After the change, a random share of the cases still goes to a person. When people often reject for the same reason, they [suggest to check it first](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/analytics.md#reasons-for-rejection). If a field was empty in these cases, a button lets the step [reject them without asking](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/human-in-the-loop.md#rejecting-without-asking), but for a random share.

@@ -7,7 +7,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 <!-- BEGIN GENERATED: cli-options -->
 | Option | Does |
 |---|---|
-| `--store STORE` | Status store a WorkflowStatusLogger writes to: a SQLite file (or sqlite:///path), or TinyDB if a new one ends in .json; created if missing; default: the settings' store |
+| `--store STORE` | Status store a WorkflowStatusLogger writes to: a SQLite file (or sqlite:///path), or TinyDB if a new one ends in .json; created if missing, unless the command only reads; default: the settings' store |
 | `--workflows WORKFLOWS` | Directory with your workflow definitions (as the next two, it implies --assets files) |
 | `--schemas DIR` | Your schema directory, searched before the bundled schemas (repeatable) |
 | `--prompts DIR` | Your prompt directory, searched before the bundled prompts (repeatable) |
@@ -103,6 +103,8 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 `run FILE` executes a workflow file at any path, in this process; its run is recorded in the project as every other. `runs start` takes the name of a workflow of the project.
 
 Outside a project (no `studio.json` in the folder, no `--settings` or `--store`), commands work on the one in `~/.tyrocraft`. The first command that writes something creates it, and says so on stderr; a command that only reads creates nothing.
+
+A command that only reads refuses a `--store` that doesn't exist (exit code 2), so that a mistyped path doesn't look like a project without runs. The store that a project's settings name may be missing until the first run.
 
 `JSON` arguments take a file, `-` for stdin, or JSON text. A run started in-process lives in the command's process, so `runs start` and `build` wait for it to finish (or be suspended) and print it; with `--server` they print the `run_id` unless `--wait` is given. A command executes only the run it starts, or the one it is told to resume, never one that another process left behind; `tyrocraft worker` and the Studio do. `--output-only` prints just the run's output.
 
