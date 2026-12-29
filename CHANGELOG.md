@@ -18,6 +18,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Fixed:** a run whose worker couldn't start it, or whose end couldn't be stored, stayed queued or running forever. It fails with the reason now.
 - **Moving a whole server** (experimental): `tyrocraft store copy --with-groups` takes [users, tokens and groups](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md#a-whole-server) along, for example to PostgreSQL.
 - **Fixed:** a program that configured uvicorn after it had opened a project stored no more logs.
+- **Fixed:** `tyrocraft mcp`, stopped at an unlucky moment, took 10 seconds and didn't hand its runs back to the queue.
 - **Runs of others** (experimental): the setting `runs_of_others` keeps viewers and runners from acting on runs that others started, or from seeing them ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#runs-of-others)).
 - **Requests of your own runs** can be claimed for you as they come, and creators and admins can take over a claim ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/human-in-the-loop.md)).
 - **Fixed:** a claimed request whose timeout passed kept its run waiting forever, and a worker busy. Its timeout action is taken now.
