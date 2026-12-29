@@ -100,7 +100,7 @@ pattern = '\]\((?!https?://|#)(?:\./)?([^)]+)\)'
 replacement = '](https://github.com/tyrocraft/tyrocraft/blob/main/\1)'
 
 [tool.hatch.build.targets.sdist]
-exclude = ["tyrocraft/tests", "HANDOVER.md", ".github"]
+exclude = ["tyrocraft/tests", ".github"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["tyrocraft"]

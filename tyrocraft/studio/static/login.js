@@ -176,7 +176,7 @@ function askForToken(reason) {
       el("p", { role: "alert" }, reason),
       el("form", { class: "login-form", onsubmit: (event) => { event.preventDefault(); close(input.value); } },
         el("label", {}, "Personal token", input),
-        el("p", { class: "muted", id: "confirm-hint" }, "This change can start programs, write files or send secrets. On the Studio's computer, ",
+        el("p", { class: "muted", id: "confirm-hint" }, "This change can give away every right, start programs, write files or send secrets. On the Studio's computer, ",
           el("code", {}, `tyrocraft tokens create NAME --user ${session.name}`), " makes a token."),
         el("div", { class: "create-actions" }, el("button", { type: "submit", class: "primary" }, "Confirm"),
           el("button", { type: "button", onclick: () => close(null) }, "Cancel"))));

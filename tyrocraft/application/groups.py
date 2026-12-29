@@ -329,6 +329,7 @@ class Groups:
                 self._check_name(name)  # nobody took it meanwhile
                 created = {"group_id": group_id, "name": name, "created_at": now().isoformat()}
                 store.insert("groups", created)
+                self.names()  # several now: from here on, the log of default has none of them
                 self.default.access.note(store, f"made the group {name}")
         except Exception as e:
             shutil.rmtree(folder, ignore_errors=True)
@@ -434,7 +435,7 @@ def list_groups(ctx: "AppContext") -> models.GroupList:
             problem = groups.problems.get(group_id, e.message)
         except Exception as e:  # its store broke while it was open
             problem = str(e) or type(e).__name__
-        if problem is not None and not person.super_admin:
+        if problem is not None and (person.limited or not person.super_admin):
             problem = "The project of this group can't be opened: ask a super admin"
         listed.append(
             models.Group(name=name, group_id=group_id, role=role, open_count=count, problem=problem)

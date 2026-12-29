@@ -297,6 +297,27 @@ def test_whoever_isnt_logged_in_learns_no_names(ctx: AppContext) -> None:
         assert http.get(f"/api/runs?group={name}", headers=uma).status_code == 404
 
 
+def test_the_log_of_default_names_no_other_group(tmp_path: Path, monkeypatch: Any) -> None:
+    cli.main(["init", "--served", str(tmp_path / "p")])
+    app = create_app(settings_path=tmp_path / "p" / "studio.json", login=True)
+    ctx: AppContext = app.state.ctx
+    ctx.app = app  # type: ignore[attr-defined]
+    for name, role in (("boss", "super_admin"), ("dave", "creator")):
+        access.add_user(ctx, name, role)
+    with serving(app, monkeypatch) as url:
+        with HttpClient(url, token=_headers(ctx, "boss")["authorization"][7:]) as boss:
+            boss.create_group("layoffs")  # the first one
+            boss.create_group("second")
+            boss.rename_group("second", "third")
+            boss.delete_group("third", "third")
+            server = " ".join(r.message for r in boss.logs(source="server", level="INFO").records)
+        with HttpClient(url, token=_headers(ctx, "dave")["authorization"][7:]) as dave:
+            seen = " ".join(r.message for r in dave.logs(level="DEBUG").records)
+            for name in ("layoffs", "second", "third"):
+                assert name not in seen
+    assert "renamed the group second to third" in server
+
+
 def test_an_admin_doesnt_learn_a_members_other_groups(ctx: AppContext) -> None:
     body = {"role": "viewer"}
     [route] = [r for r in ROUTES if r.name == "set_role"]
