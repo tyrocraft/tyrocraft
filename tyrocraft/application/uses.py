@@ -33,6 +33,8 @@ KEPT = timedelta(days=90)
 USE_EVERY, REFUSAL_EVERY = 300.0, 10.0
 #: So many places are kept apart for each token or login; further ones are counted as one
 MOST_PLACES = 50
+#: Of so many of those counted as one, the address is known, so that they are no news later
+MOST_FOLDED = 500
 OTHER_PLACES, OTHER_PROGRAMS = "other places", "other programs"
 #: From so many refusals on, a token gets a warning (one or two are a mistake), and again at ten
 #: times as many
@@ -257,9 +259,9 @@ class Uses:
                 return
             if where["program"] != OTHER_PLACES:
                 _make_room(store, own)
-            found = where | new | {"refused_at": None}
-            if others := store.find_one(USES, own | {"program": OTHER_PLACES}):
-                # It may be one of them that comes back, so it is no news
+            found = where | new | {"refused_at": None, "folded": []}
+            others = store.find_one(USES, own | {"program": OTHER_PLACES})
+            if others and where["address"] in others["folded"]:  # it comes back: no news
                 reasons = {n: others[n] for n in ("ended_at", "elsewhere_at") if others.get(n)}
                 found |= {"back": True, **reasons}
             store.insert(USES, found)
@@ -269,12 +271,14 @@ class Uses:
             if waiting.reason and not found.get(f"{waiting.reason}_at"):
                 change[f"{waiting.reason}_at"] = moment  # the first time
             if kind == TOKEN and not waiting.reason:
-                _count(store, login_id, refused, moment)
+                here_often = found["refused"] < REFUSED_OFTEN <= change["refused"]
+                _count(store, login_id, refused, moment, here_often and not found.get("back"))
         store.update(USES, where, change)
 
 
-def _count(store: NoSQLEngine, token_id: str, refused: int, moment: str) -> None:
-    """Count what a token tried and may not do, wherever that was, and since when it is often."""
+def _count(store: NoSQLEngine, token_id: str, refused: int, moment: str, here_often: bool) -> None:
+    """Count what a token tried and may not do, wherever that was, and since when it is often;
+    ``here_often``: it just became that at one more place."""
     token = store.find_one("tokens", {"token_id": token_id})
     if token is None:
         return
@@ -283,7 +287,7 @@ def _count(store: NoSQLEngine, token_id: str, refused: int, moment: str) -> None
     while often <= before:
         often *= 10
     change: Dict[str, Any] = {"refused": before + refused}
-    if before + refused >= often:
+    if here_often or before + refused >= often:
         change["refused_often_at"] = moment
     store.update("tokens", {"token_id": token_id}, change)
 
@@ -300,7 +304,8 @@ def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
     old = min(places, key=lambda p: (times[p["address"]] == 1, p["last_at"]))
     store.delete(USES, own | {"address": old["address"], "program": old["program"]})
     if others is None:
-        store.insert(USES, {**old, "address": "", "program": OTHER_PLACES})
+        folded = {"address": "", "program": OTHER_PLACES, "folded": [old["address"]]}
+        store.insert(USES, {**old, **folded})
         return
     first = {
         name: min(filter(None, (old.get(name), others.get(name))))
@@ -313,7 +318,13 @@ def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
     store.update(
         USES,
         own | {"address": "", "program": OTHER_PLACES},
-        first | latest | {"refused": old["refused"] + others["refused"]},
+        first
+        | latest
+        | {
+            "refused": old["refused"] + others["refused"],
+            "folded": [a for a in others["folded"] if a != old["address"]][-MOST_FOLDED + 1 :]
+            + [old["address"]],
+        },
     )
 
 
