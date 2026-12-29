@@ -468,6 +468,16 @@ def test_groups_on_two_machines(project: AppContext, tmp_path: Path) -> None:
         other.close()
 
 
+def test_the_groups_follow_a_database_that_moves(project: AppContext) -> None:
+    group = groups.create_group(project, "sales").group_id
+    file = project.groups.folder() / group / "studio.json"
+    settings = json.loads(file.read_text())
+    right = settings["store"]
+    project.close()
+    file.write_text(json.dumps({**settings, "store": right.replace("127.0.0.1", "old.example")}))
+    assert project.groups.open(group).store == right
+
+
 def test_another_worker_takes_over_when_one_dies(project: AppContext, tmp_path: Path) -> None:
     """Two workers with folders of their own: one is killed in the middle of a run."""
     marks = tmp_path / "marks"

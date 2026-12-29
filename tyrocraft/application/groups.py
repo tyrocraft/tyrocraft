@@ -48,6 +48,7 @@ from .project_settings import (
     SettingsError,
     StudioSettings,
     create_served_project,
+    load_settings,
     save_settings,
 )
 from .roles import DEFAULT_GROUP, acting_as, caller
@@ -138,7 +139,8 @@ class Groups:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if is_database(self.default.store):
             settings = StudioSettings(store=beside(self.default.store, group_id), assets="store")
-            save_settings(folder / SETTINGS_FILE, settings)
+            if load_settings(folder / SETTINGS_FILE) != settings:
+                save_settings(folder / SETTINGS_FILE, settings)
         else:
             create_served_project(folder / SETTINGS_FILE)
 
@@ -180,7 +182,7 @@ class Groups:
         from .context import AppContext
 
         default = self.default
-        if is_database(default.store) and not (self.folder() / group_id / SETTINGS_FILE).is_file():
+        if is_database(default.store):  # also when the database has moved
             self._make_files(group_id)
         ctx = AppContext.from_settings(settings_path=self.folder() / group_id / SETTINGS_FILE)
         ctx.join(self, group_id)

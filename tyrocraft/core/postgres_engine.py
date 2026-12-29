@@ -657,7 +657,8 @@ class PostgresEngine(NoSQLEngine):
         with self._lock:
             where, params = self._where(collection, query)
             rows = self._read(
-                f"SELECT (doc::jsonb - %s::text[])::text FROM {self._table}"
+                "SELECT (SELECT coalesce(json_object_agg(key, value), '{}')::text"
+                f" FROM json_each(doc) WHERE key <> ALL(%s::text[])) FROM {self._table}"
                 f" WHERE {where} ORDER BY id",
                 [[_text(field) for field in fields], *params],
             )
