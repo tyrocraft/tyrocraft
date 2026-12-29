@@ -244,11 +244,10 @@ def launch(
     started and woken unless ``ctx.run_worker`` is off.
 
     Raises:
-        Unauthorized: The login of who starts it ended while the run was prepared. Whoever revoked
-            it was told which runs there are, so none may follow
+        Unauthorized, Forbidden, NotFound: The login of who starts it ended while the run was
+            prepared, or they may not start runs any more
     """
-    if (again := caller().again) is not None:
-        again()
+    _check_starter(ctx)
     store = ctx.run_store()
     with store.transaction():
         if store.find_one(JOBS_COLLECTION, {"run_id": run_id}) is not None:
@@ -268,7 +267,20 @@ def launch(
                 resumed_from, run_id, plan.docs, plan.fresh, plan.repeated[resumed_from]
             )
         JobQueue(store).enqueue(run_id, kind, {**spec, "starter": started_by})
+    try:
+        # Once more, now that others see the run: whoever ends the login either finds the run
+        # (access.revoke_token) or ended it before this
+        _check_starter(ctx)
+    except ApplicationError:
+        _cancel(ctx, run_id, caller().name)
+        raise
     _work_on(ctx, run_id)
+
+
+def _check_starter(ctx: "AppContext") -> None:
+    """Raise unless the caller of a request still may start runs."""
+    if (again := caller().again) is not None:
+        again().check("start_run", ctx.group)
 
 
 def _work_on(ctx: "AppContext", run_id: str) -> None:
@@ -1459,6 +1471,17 @@ def _cancel(ctx: "AppContext", run_id: str, responder: str) -> int:
         _record_cancelled(run_store, run_id, responder)
         queue.finish(job["job_id"], canceller)
     return cancelled
+
+
+def _stop_run(ctx: "AppContext", run_id: str, responder: str) -> bool:
+    """Ask a run to stop, unless it has ended meanwhile; whether it was asked."""
+    store = ctx.run_store()
+    with store.transaction():
+        run = store.find_one("workflow_runs", {"run_id": run_id})
+        if run is None or run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
+            return False
+        _cancel(ctx, run_id, responder)
+    return True
 
 
 def _started_with(ctx: "AppContext", token_ids: List[str]) -> List[Record]:

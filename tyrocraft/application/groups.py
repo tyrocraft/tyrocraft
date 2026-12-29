@@ -381,7 +381,7 @@ class Groups:
                 if group_id in user["groups"]:
                     left = {g: r for g, r in user["groups"].items() if g != group_id}
                     store.update("users", {"user_id": user["user_id"]}, {"groups": left})
-            for collection in ("tokens", "sessions"):
+            for collection in ("tokens", "sessions"):  # with their runs, so nobody asks for them
                 store.delete(collection, {"only_group": group_id})
             self.default.access.note(store, f"deleted the group {name}")
         if ctx is not None:

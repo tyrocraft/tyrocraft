@@ -1609,9 +1609,13 @@ class TokenRevoked(Deleted):
     """``DELETE /api/tokens/{id}``."""
 
     also_ended: int = Field(0, description="How many tokens ended with it, made with it")
-    runs_stopped: int = Field(0, description="Its runs that were told to stop (stop_runs)")
-    runs_active: int = Field(
-        0, description="Runs started with those tokens that go on, with the rights of the user"
+    runs_stopped: Optional[int] = Field(
+        None, description="Its runs that were told to stop (stop_runs); null: as runs_active"
+    )
+    runs_active: Optional[int] = Field(
+        None,
+        description="Runs started with those tokens that go on, with the rights of the user; "
+        "null: the server is of an earlier version, which doesn't know",
     )
     problem: Optional[str] = Field(None, description="Why there may be more runs than these")
 

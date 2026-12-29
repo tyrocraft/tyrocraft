@@ -20,7 +20,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -75,6 +75,8 @@ TOKEN_PREFIX = "tyro_"
 #: How long a token is valid unless it says otherwise, or ``max_token_days`` is less
 TOKEN_DAYS = 90
 NEVER = "never"
+#: The collection of tokens that were revoked, and how long they are kept there
+ENDED_TOKENS, ENDED_KEPT = "ended_tokens", timedelta(days=90)
 #: How many users a project can get whose workflows and settings are files
 FILE_PROJECT_USERS = 1
 MOVING = (
@@ -658,7 +660,8 @@ def set_role(ctx: "AppContext", name: str, role: Any) -> models.User:
             access.note(
                 store,
                 f"set the role of {user['name']} in {ctx.groups.names()[ctx.group]} to {role or 'none'}",
-                user["user_id"],
+                # Who had no role there and gets none, needn't learn of the group
+                user["user_id"] if role or ctx.group in user["groups"] else None,
             )
     _release_claims(ctx, user["name"])
     # An admin learns nothing of the groups they aren't in
@@ -712,6 +715,7 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
         store.delete("tokens", {"user_id": user["user_id"]})
         _end_logins(store, user["user_id"])
         store.delete("users", {"user_id": user["user_id"]})
+        store.delete(ENDED_TOKENS, {"user_id": user["user_id"]})
         access.note(store, f"removed the user {user['name']}")
     _release_claims(ctx, user["name"])
     return models.Deleted(deleted=True)
@@ -962,11 +966,12 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
 
 
 def _with_made(store: NoSQLEngine, user_id: str, token_ids: List[str]) -> List[str]:
-    """Tokens of the user, with all that were made with them."""
+    """Tokens of the user, with all that were made with them, also if they have ended."""
     made: Dict[str, List[str]] = {}
-    for token in store.find("tokens", {"user_id": user_id}):
-        if made_with := token.get("made_with"):
-            made.setdefault(made_with, []).append(token["token_id"])
+    for collection in ("tokens", ENDED_TOKENS):  # those that ended earlier have runs, too
+        for token in store.find(collection, {"user_id": user_id}):
+            if made_with := token.get("made_with"):
+                made.setdefault(made_with, []).append(token["token_id"])
     found, left = [], list(token_ids)
     while left:
         found.append(one := left.pop())
@@ -974,12 +979,28 @@ def _with_made(store: NoSQLEngine, user_id: str, token_ids: List[str]) -> List[s
     return list(dict.fromkeys(found))
 
 
+def _bury(store: NoSQLEngine, query: Dict[str, Any]) -> int:
+    """Delete tokens, and keep for a while whose they were and what they were made with: their runs
+    may go on. How many tokens that were."""
+    moment = now()
+    store.delete(ENDED_TOKENS, {"ended_at": {"$lt": (moment - ENDED_KEPT).isoformat()}})
+    ending = store.find("tokens", query)
+    for token in ending:
+        kept = {
+            k: token.get(k) for k in ("token_id", "hash", "name", "user", "user_id", "made_with")
+        }
+        store.insert(ENDED_TOKENS, {**kept, "ended_at": moment.isoformat()})
+    store.delete("tokens", query)
+    return len(ending)
+
+
 def _end_tokens(store: NoSQLEngine, user_id: str, ending: List[str]) -> List[str]:
-    """End tokens of the user and all that was made with them; the IDs of all these tokens."""
+    """End tokens of the user and all that was made with them; the IDs of all these tokens, with
+    those that had ended before."""
     ended = _with_made(store, user_id, ending)
     for i in range(0, len(ended), 500):  # a store may take only so many values at a time
         some = {"$in": ended[i : i + 500]}
-        store.delete("tokens", {"token_id": some})
+        _bury(store, {"token_id": some})
         store.delete("links", {"made_with": some})
     return ended
 
@@ -1089,9 +1110,14 @@ def create_token(
     return token.model_copy(update={"only_group": only_group})
 
 
-def _token_of(store: Optional[NoSQLEngine], person: Caller, token_id: str) -> Dict[str, Any]:
-    """The token, if it is the person's own or they are super admin. Raises ``NotFound``."""
+def _token_of(
+    store: Optional[NoSQLEngine], person: Caller, token_id: str, ended: bool = False
+) -> Dict[str, Any]:
+    """The token, if it is the person's own or they are super admin; ``ended``: also one that was
+    revoked. Raises ``NotFound``."""
     found = store.find_one("tokens", {"token_id": token_id}) if store else None
+    if found is None and ended and store is not None:
+        found = store.find_one(ENDED_TOKENS, {"token_id": token_id})
     if found is None or not person.super_admin and found["user_id"] != person.user_id:
         raise NotFound(f"There is no token {token_id!r}")
     return found
@@ -1103,24 +1129,24 @@ def _runs_with(ctx: "AppContext", token_ids: List[str]) -> Tuple[List[_RunOf], O
     from .runs import _started_with
 
     found: List[_RunOf] = []
-    failed = 0
+    failed = False
     for group_id in ctx.groups.names():
         try:
             project = ctx.groups.open(group_id)
             found += [(project, run) for run in _started_with(project, token_ids)]
         except Exception as e:  # the others count all the same
-            failed += 1
+            failed = True
             Context().run(logger.error, "The runs of the group %s can't be read: %s", group_id, e)
-    problem = f"The runs of {failed} group{'s' * (failed > 1)} can't be read: ask a super admin"
-    return found, problem if failed else None
+    # Not of which group: they may not be in it
+    return found, "Not all runs could be looked up: ask a super admin" if failed else None
 
 
 def token_runs(ctx: "AppContext", token_id: str) -> models.TokenRuns:
     """The unfinished runs that were started with a token, or with those made with it: they go on
-    when it is revoked, unless they are stopped. Raises ``NotFound``, also for the token of somebody
-    else."""
+    when it is revoked, unless they are stopped. Also those of a token that was revoked in the last
+    90 days. Raises ``NotFound``, also for the token of somebody else."""
     person, store = _unlimited(), ctx.access.store()
-    token = _token_of(store, person, token_id)
+    token = _token_of(store, person, token_id, ended=True)
     assert store is not None
     found, problem = _runs_with(ctx, _with_made(store, token["user_id"], [token_id]))
     names = ctx.groups.names()
@@ -1144,43 +1170,61 @@ def token_runs(ctx: "AppContext", token_id: str) -> models.TokenRuns:
 
 def revoke_token(ctx: "AppContext", token_id: str, stop_runs: bool = False) -> models.TokenRevoked:
     """Make a token invalid at once, with those that were made with it. The runs that were started
-    with them go on, with the rights of their user, unless ``stop_runs``. Raises ``NotFound``, also
-    for one of somebody else."""
+    with them go on, with the rights of their user, unless ``stop_runs``: that also stops those of a
+    token that was revoked before.
+
+    Raises:
+        BadRequest: ``stop_runs`` is neither true nor false
+        NotFound: No such token, or it is somebody else's
+    """
+    if not isinstance(stop_runs, bool):
+        raise BadRequest(f"stop_runs: true or false, not {stop_runs!r}")
     store = ctx.access.store()
-    owner = _token_of(store, _unlimited(), token_id)
+    _token_of(store, _unlimited(), token_id, ended=stop_runs)
     assert store is not None
     with _changing(ctx, store, "revoke_token") as person:
-        owner = _token_of(store, person, token_id)
+        owner = _token_of(store, person, token_id, ended=stop_runs)
+        count = store.count("tokens", {"user_id": owner["user_id"]})
         ended = _end_tokens(store, owner["user_id"], [token_id])
-        more = len(ended) - 1
-        also = f", and {more} made with it" if more else ""
-        change = f"revoked the token {token_id} of {owner['user']}{also}"
-        ctx.access.note(store, change, owner["user_id"])
-    # After it, as nothing can be started with them any more
-    active, problem = _runs_with(ctx, ended)
-    stopped = _stop(active, person.name) if stop_runs else 0
+        more = count - store.count("tokens", {"user_id": owner["user_id"]}) - 1
+        also = f", and {more} made with it" if more > 0 else ""
+        if more >= 0:  # else it had ended before
+            change = f"revoked the token {token_id} of {owner['user']}{also}"
+            ctx.access.note(store, change, owner["user_id"])
+    # After it, as nothing can be started with them any more (runs.launch)
+    stopped, active, problem = _stop(ctx, ended, person.name if stop_runs else None)
     return models.TokenRevoked(
         deleted=True,
-        also_ended=more,
+        also_ended=max(more, 0),
         runs_stopped=stopped,
-        runs_active=len(active) - stopped,
+        runs_active=active,
         problem=problem,
     )
 
 
-def _stop(runs: List[_RunOf], by: str) -> int:
-    """Tell the runs to stop; how many could be told."""
-    from .runs import _cancel
+def _stop(
+    ctx: "AppContext", token_ids: List[str], by: Optional[str]
+) -> Tuple[int, int, Optional[str]]:
+    """Tell the unfinished runs of these tokens to stop, if ``by`` somebody: how many were told, how
+    many go on, and why there may be more."""
+    from .runs import _stop_run
 
-    stopped = 0
-    for project, run in runs:
-        try:
-            _cancel(project, run["run_id"], by)
-            stopped += 1
-        except Exception:  # the others are stopped all the same
-            with logged_for(project):
-                logger.exception("The run %s can't be stopped", run["run_id"])
-    return stopped
+    told: Set[str] = set()
+    failed: Set[str] = set()
+    while True:
+        found, problem = _runs_with(ctx, token_ids)
+        left = [(p, run) for p, run in found if run["run_id"] not in told | failed]
+        if by is None or not left:
+            return len(told), len(left) + len(failed), problem
+        for project, run in left:
+            try:
+                if _stop_run(project, run["run_id"], by):
+                    told.add(run["run_id"])
+            except Exception:  # the others are stopped all the same
+                failed.add(run["run_id"])
+                with logged_for(project):
+                    logger.exception("The run %s can't be stopped", run["run_id"])
+        # Again: until it was told, a run could start others. After that, it can't
 
 
 def token_changes(

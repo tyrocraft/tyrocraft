@@ -144,6 +144,11 @@ function madeWith(token) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+async function stopRuns(message, url) {
+  const done = await change(message, "DELETE", `${url}?stop_runs=true`);
+  if (done) fill(message, el("p", { class: done.problem || done.runs_active ? "error" : null }, `${plural(done.runs_stopped, "run")} told to stop.${done.runs_active ? ` ${done.runs_active} can't be stopped.` : ""}${done.problem ? ` ${done.problem}.` : ""}`));
+}
+
 // Revokes a token. Its runs go on without it, so if there are any, asks whether to stop them, too
 async function revoke(message, url) {
   let active = { runs: [], others: 0 };
@@ -156,7 +161,8 @@ async function revoke(message, url) {
   const said = [done.runs_stopped ? `${plural(done.runs_stopped, "run")} told to stop.` : null,
     done.runs_active ? `${plural(done.runs_active, "run")} started with it ${done.runs_active === 1 ? "goes" : "go"} on.` : null,
     done.problem ? `${done.problem}.` : null].filter(Boolean);
-  if (said.length) fill(message, el("p", { class: done.problem ? "error" : null }, `The token is revoked. ${said.join(" ")}`));
+  if (said.length) fill(message, el("p", { class: done.problem ? "error" : null }, `The token is revoked. ${said.join(" ")}`),
+    done.runs_active ? el("button", { type: "button", onclick: () => stopRuns(message, url) }, "Stop them, too") : null);
 }
 
 // Who changed the user's own access: so that they notice a token or login link they didn't make

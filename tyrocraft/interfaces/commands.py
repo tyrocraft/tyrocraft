@@ -568,6 +568,12 @@ def _render_tokens(result: Dict[str, Any]) -> str:
     return render({"tokens": result["tokens"], **limits})
 
 
+def _render_revoked(revoked: Dict[str, Any]) -> str:
+    if revoked["runs_active"] is None:
+        revoked = {**revoked, "problem": "The server doesn't say which runs go on: it is older"}
+    return render(revoked)
+
+
 def _render_link(link: Dict[str, Any]) -> str:
     shown = (
         f"Add this to the Studio's address, e.g. http://127.0.0.1:8765/{link['path']}\n"
@@ -588,6 +594,7 @@ RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "add_user": _render_new_user,
     "create_token": _render_new_token,
     "list_tokens": _render_tokens,
+    "revoke_token": _render_revoked,
     "login_link": _render_link,
     "export_settings": _render_export,  # to redirect into a file
     **dict.fromkeys((*STARTS, "get_run"), _render_run),

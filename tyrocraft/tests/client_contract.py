@@ -824,7 +824,8 @@ class ClientContract:
         with self.raises(NotFound):
             client.revoke_token(token.token_id)
         with self.raises(NotFound):
-            client.token_runs(token.token_id)
+            client.token_runs("nope")
+        assert client.token_runs(token.token_id).runs == []  # one that was revoked can have some
         runs = client.token_runs(added.token.token_id)
         assert (runs.runs, runs.others, runs.problem) == ([], 0, None)
         own = client.token_changes("alex", limit=2)

@@ -2,6 +2,7 @@
 what about somebody's access."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
@@ -14,9 +15,12 @@ from starlette.testclient import TestClient  # noqa: E402
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access, groups, run_tokens, runs  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import Forbidden, NotFound, Unavailable  # noqa: E402
+from tyrocraft.application.errors import BadRequest, Forbidden, NotFound, Unauthorized, Unavailable  # noqa: E402
+from tyrocraft.application.models import TokenRevoked  # noqa: E402
 from tyrocraft.application.roles import acting_as  # noqa: E402
 from tyrocraft.core.status_logger import WorkflowStatusLogger  # noqa: E402
+from tyrocraft.interfaces.commands import RENDER  # noqa: E402
+from tyrocraft.runtime.worker import JobQueue  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
 from tyrocraft.tests.test_run_starters import SUMMARY  # noqa: E402
@@ -83,8 +87,6 @@ def test_runs_of_a_token_and_of_those_made_with_it(ctx: AppContext) -> None:
 
 def _confirmed(ctx: AppContext, token: str) -> bool:
     """A request with a token as its login is confirmed; the use cases here have only the caller."""
-    from dataclasses import replace
-
     from tyrocraft.application.roles import act_as, caller
 
     act_as(replace(caller(), confirmed=True))
@@ -189,10 +191,128 @@ def test_a_group_that_cant_be_opened_is_told_of_and_hides_no_other(
         return real(group_id)
 
     monkeypatch.setattr(ctx.groups, "open", broken)
-    assert "1 group" in (access.token_runs(ctx, token.token_id).problem or "")
+    assert access.token_runs(ctx, token.token_id).problem
     done = access.revoke_token(ctx, token.token_id, True)
-    assert done.deleted and done.runs_stopped == 1 and "1 group" in (done.problem or "")
+    assert done.deleted and done.runs_stopped == 1 and done.problem
     assert _status(ctx, run_id) == "cancelled"
+
+
+def test_runs_of_a_token_that_was_revoked_before(ctx: AppContext) -> None:
+    """Whoever has a leaked token can revoke those they made with it, to hide what they started."""
+    leaked = access.create_token(ctx, "leaked", "alex")
+    http = TestClient(ctx.app, headers=_headers(leaked.token))  # type: ignore[attr-defined]
+    made = http.post("/api/tokens", json={"name": "made"}).json()
+    run_id = _start(ctx, made["token"])
+    assert http.delete(f"/api/tokens/{made['token_id']}").json()["runs_active"] == 1
+    assert [r.run_id for r in access.token_runs(ctx, leaked.token_id).runs] == [run_id]
+    assert [r.run_id for r in access.token_runs(ctx, made["token_id"]).runs] == [run_id]
+    changes = access.access_changes(ctx).total
+    with pytest.raises(NotFound):  # there is nothing to do without stop_runs
+        access.revoke_token(ctx, made["token_id"])
+    assert access.revoke_token(ctx, leaked.token_id).runs_active == 1
+    done = access.revoke_token(ctx, leaked.token_id, True)  # on second thought
+    assert (done.runs_stopped, done.also_ended) == (1, 0)
+    assert access.access_changes(ctx).total == changes + 1
+    assert _status(ctx, run_id) == "cancelled"
+    access.add_user(ctx, "sam", "admin")
+    with _as(ctx, access.create_token(ctx, "s", "sam").token), pytest.raises(NotFound):
+        access.token_runs(ctx, leaked.token_id)
+
+
+def test_a_run_that_was_told_to_stop_starts_no_other(ctx: AppContext) -> None:
+    token = access.create_token(ctx, "t", "alex")
+    first = _start(ctx, token.token)
+    store = ctx.run_store()
+    assert JobQueue(store).claim("a worker", run_ids=[first])  # it goes on until it notices
+    starter = run_tokens.starter(ctx.access.authenticate(token.token))
+    own = run_tokens.issue(ctx, first, starter)
+    assert run_tokens.run_caller(ctx, own).name == "alex"
+    assert access.revoke_token(ctx, token.token_id, True).runs_stopped == 1
+    assert _status(ctx, first) == "queued"
+    with pytest.raises(Unauthorized):
+        run_tokens.run_caller(ctx, own)
+
+
+def test_a_run_started_while_others_are_stopped(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = access.create_token(ctx, "t", "alex")
+    _start(ctx, token.token)
+    person, late = ctx.access.authenticate(token.token), []
+    real = runs._stop_run
+
+    def stop(*args: Any) -> bool:
+        if not late:
+            with acting_as(person):
+                late.append(runs.start_run(ctx, WORKFLOW, SUMMARY, dry_run=True))
+        return real(*args)
+
+    monkeypatch.setattr(runs, "_stop_run", stop)
+    done = access.revoke_token(ctx, token.token_id, True)
+    assert (done.runs_stopped, done.runs_active) == (2, 0)
+    assert _status(ctx, late[0]) == "cancelled"
+
+
+@pytest.mark.parametrize("change", ["revoke", "role"])
+def test_the_login_ends_as_the_run_is_queued(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """After it was looked up, before the run is there for others to see."""
+    token = access.create_token(ctx, "t", "alex")
+    boss = ctx.access.person(ctx.access.user("boss")["user_id"])
+    real = run_tokens.starter
+
+    def starter(person: Any) -> Any:
+        found = real(person)
+        with acting_as(replace(boss, confirmed=True)):
+            if change == "revoke":
+                access.revoke_token(ctx, token.token_id)
+            else:
+                access.set_role(ctx, "alex", "viewer")
+        return found
+
+    monkeypatch.setattr(run_tokens, "starter", starter)
+    http = TestClient(ctx.app, headers=_headers(token.token))  # type: ignore[attr-defined]
+    body = {"file": WORKFLOW, "input": SUMMARY, "dry_run": True}
+    assert http.post("/api/runs", json=body).status_code == (401 if change == "revoke" else 403)
+    assert {r["status"] for r in ctx.run_store().find("workflow_runs")} == {"cancelled"}
+
+
+def test_a_run_that_ended_meanwhile_isnt_stopped(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = access.create_token(ctx, "t", "alex")
+    run_id = _start(ctx, token.token)
+    real = runs._stop_run
+
+    def stop(*args: Any) -> bool:
+        WorkflowStatusLogger(store=ctx.run_store()).workflow_finished(run_id, True)
+        return real(*args)
+
+    monkeypatch.setattr(runs, "_stop_run", stop)
+    done = access.revoke_token(ctx, token.token_id, True)
+    assert (done.runs_stopped, done.runs_active) == (0, 0)
+    assert "cancel_requested" not in (ctx.run_store().find_one("workflow_runs", {}) or {})
+
+
+def test_nothing_ends_if_it_isnt_clear_what_is_asked(ctx: AppContext) -> None:
+    token = access.create_token(ctx, "t", "alex")
+    http = TestClient(ctx.app, headers=_headers(token.token))  # type: ignore[attr-defined]
+    assert http.delete(f"/api/tokens/{token.token_id}?stop_run=true").status_code == 400
+    with pytest.raises(BadRequest):
+        access.revoke_token(ctx, token.token_id, "false")  # type: ignore[arg-type]
+    assert ctx.access.authenticate(token.token)
+
+
+def test_a_server_of_an_earlier_version_doesnt_know_of_runs() -> None:
+    said = RENDER["revoke_token"](TokenRevoked.model_validate({"deleted": True}).model_dump())
+    assert "doesn't say which runs go on" in said
+
+
+def test_nobody_learns_of_a_group_by_not_being_added(ctx: AppContext) -> None:
+    before = access.token_changes(ctx, "alex").total
+    access.set_role(_sales(ctx), "alex", "none")
+    assert access.token_changes(ctx, "alex").total == before
 
 
 def test_only_ones_own(ctx: AppContext) -> None:
