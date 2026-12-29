@@ -330,5 +330,5 @@ def test_every_page_asks_for_the_login_first(tmp_path: Path) -> None:
             return pages;
             """,
         )
-    broken = [hash for hash, text in found.items() if "needs the role" in text]
+    broken = [hash for hash, text in found.items() if "This page can't be shown" in text]
     assert broken == ["/logs"] and "needs the role creator" in found["/logs"]

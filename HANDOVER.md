@@ -34,5 +34,6 @@ with a pull request to `integration/access`, merged when CI passes.
 
 ## Open ends
 
+- #57: the project settings show viewers and runners the error of the MCP servers they may not list; hide what a role can't use.
 - #52: without a login, a proxy on the same machine that hides itself completely can't be noticed (documented).
 - #52: the container was not tried (no Docker here), only its command.
