@@ -743,7 +743,7 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
                 soon = min(token["expires_at"] or "9", (now() + LOCAL_TOKEN_GRACE).isoformat())
                 store.update_one("tokens", {"token_id": token["token_id"]}, {"expires_at": soon})
             else:
-                store.delete("tokens", {"token_id": token["token_id"]})
+                _bury(store, {"token_id": token["token_id"]})
         expires = now() + LOCAL_TOKEN_LASTS
         made = ctx.access.add_token(store, user, old["name"], expires, max_role=ADMIN, local=True)
         return made.token
@@ -756,7 +756,7 @@ def revoke_local_tokens(ctx: "AppContext", tokens: Iterable[str]) -> None:
         if store := access.store():
             with store.transaction():
                 for token in tokens:
-                    store.delete("tokens", {"hash": digest(token)})
+                    _bury(store, {"hash": digest(token)})
     finally:
         access.close()
 

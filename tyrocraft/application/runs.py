@@ -271,7 +271,7 @@ def launch(
         # Once more, now that others see the run: whoever ends the login either finds the run
         # (access.revoke_token) or ended it before this
         _check_starter(ctx)
-    except ApplicationError:
+    except Exception:  # also if it can't be looked up now
         _cancel(ctx, run_id, caller().name)
         raise
     _work_on(ctx, run_id)

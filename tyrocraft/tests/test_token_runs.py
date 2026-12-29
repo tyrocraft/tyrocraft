@@ -278,6 +278,33 @@ def test_the_login_ends_as_the_run_is_queued(
     assert {r["status"] for r in ctx.run_store().find("workflow_runs")} == {"cancelled"}
 
 
+def test_a_run_is_stopped_if_its_login_cant_be_looked_up(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever revoked the token meanwhile was told that no run goes on."""
+    asked = []
+
+    def again() -> Any:
+        asked.append(1)
+        if len(asked) == 2:
+            raise OSError("database is locked")
+        return person
+
+    person = ctx.access.authenticate(access.create_token(ctx, "t", "alex").token)
+    with acting_as(replace(person, again=again)), pytest.raises(OSError):
+        runs.start_run(ctx, WORKFLOW, SUMMARY, dry_run=True)
+    assert [r["status"] for r in ctx.run_store().find("workflow_runs")] == ["cancelled"]
+
+
+def test_runs_of_the_studios_own_token(ctx: AppContext) -> None:
+    """That in the file next to the settings, with which commands log in."""
+    token = access.create_token(ctx, "local", "alex")
+    ctx.access.store().update("tokens", {"token_id": token.token_id}, {"local": True})  # type: ignore[union-attr]
+    run_id = _start(ctx, token.token)
+    access.revoke_local_tokens(ctx, [token.token])
+    assert [r.run_id for r in access.token_runs(ctx, token.token_id).runs] == [run_id]
+
+
 def test_a_run_that_ended_meanwhile_isnt_stopped(
     ctx: AppContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:

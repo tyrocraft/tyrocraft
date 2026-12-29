@@ -1472,7 +1472,7 @@ class Operations:
             models.TokenRevoked,
             "DELETE",
             f"/api/tokens/{_segment(token_id)}",
-            {"stop_runs": True} if stop_runs else None,
+            None if stop_runs is False else {"stop_runs": stop_runs},
         )
 
     @operation
