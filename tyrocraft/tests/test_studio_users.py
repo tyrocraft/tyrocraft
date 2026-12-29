@@ -328,7 +328,7 @@ def test_what_only_a_login_shows_is_accessible(ctx: AppContext, theme: str) -> N
         problems = in_browser(
             url,
             f"""
-            await open({_login(ctx, "viewer")}); await page.locator("#me summary").waitFor();
+            await open({_login(ctx, "viewer")}); await page.waitForURL(/group=/); await page.locator("#me summary").waitFor();
             await page.evaluate(() => localStorage.setItem("studio-theme", "{theme}"));
             const found = [];
             for (const [hash, menu] of [["/", "#groups"], ["/settings", "#me"], ["/workflows", null], ["/logs", null]]) {{
