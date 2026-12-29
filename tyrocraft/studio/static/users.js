@@ -215,11 +215,12 @@ function tokensSection(changes) {
   };
   const group = select([["", "All my groups"], ...Object.keys(session.groups).map((g) => [g, g])]);
   const role = select([["", "All I may do"], ...ROLES.slice(0, 4).map((r) => [r, `At most ${r}`])]);
+  const from = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: "everywhere" });
   const draw = () => fill(list, ownTokens.length ? el("table", { class: "runs plain" },
     el("thead", {}, el("tr", {}, ["Token", "For", "Last used", "Expires", ""].map((h) => el("th", {}, h || el("span", { class: "sr-only" }, "Actions"))))),
     el("tbody", {}, ownTokens.map((t) => el("tr", { "data-id": t.token_id },
       el("td", {}, t.name, ownTokens.filter((o) => o.token_id === t.made_with).map((o) => el("div", { class: "muted small" }, `made with ${o.name}`))),
-      el("td", {}, [t.only_group, t.max_role && `at most ${t.max_role}`].filter(Boolean).join(", ") || "everything"),
+      el("td", {}, [t.only_group, t.max_role && `at most ${t.max_role}`, t.only_from && `only from ${t.only_from.join(", ")}`].filter(Boolean).join(", ") || "everything"),
       el("td", {}, t.last_used_at ? time(t.last_used_at) : "never"),
       el("td", {}, t.expires_at ? time(t.expires_at) : "never", endsSoon(t) ? [" ", el("span", { class: "error small" },
         tokenLimits.login_ends_at && tokenLimits.login_ends_at <= t.expires_at ? "Soon: get a login link" : "Soon: make a new one")] : null),
@@ -233,7 +234,8 @@ function tokensSection(changes) {
   const form = el("form", { class: "access-form", "data-unsaved": "", onsubmit: async (event) => {
     event.preventDefault();
     const created = await change(message, "POST", "api/tokens", {
-      name: name.value, expires: expires.value === "never" ? "never" : Number(expires.value), only_group: group.value || null, max_role: role.value || null });
+      name: name.value, expires: expires.value === "never" ? "never" : Number(expires.value), only_group: group.value || null, max_role: role.value || null,
+      ...(from.value.trim() ? { only_from: from.value.trim().split(/[\s,;]+/) } : {}) });
     if (!created) return;
     fill(shown, newToken(created));
     form.reset();
@@ -242,7 +244,7 @@ function tokensSection(changes) {
     await reload();
   } },
   labelled("What it is for", name), labelled("Expires after", expires),
-  labelled("Group", group), labelled("Role", role),
+  labelled("Group", group), labelled("Role", role), labelled("Only from (IP addresses or networks)", from),
   el("button", { type: "submit", class: "primary" }, icon("plus"), "Create token"));
   fill(section, el("h3", {}, "Your tokens"),
     el("p", { class: "muted" }, "For commands, programs and MCP clients, and to log in with. Whoever has one can do what you can, within its limits."),

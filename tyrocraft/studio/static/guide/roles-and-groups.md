@@ -37,8 +37,9 @@ Commands, programs and AI assistants log in with a **token** instead of you. Who
 1. Open the menu behind the person icon and choose **Your roles and tokens**.
 2. Say what the token is for, such as the name of the computer.
 3. Limit it if you can: to one group, or to a lower role than yours.
-4. Click **Create token**. The Studio may ask for a token that you have, to be sure that it is you.
-5. Click **Copy**. The Studio shows the new token only this once.
+4. If the program always runs on the same computers, you can write their IP addresses under **Only from**. The token doesn't work from elsewhere, and you are warned if somebody tries. Leave it empty for a laptop.
+5. Click **Create token**. The Studio may ask for a token that you have, to be sure that it is you.
+6. Click **Copy**. The Studio shows the new token only this once.
 
 If you logged in with a token, the new one ends with that one, at the latest. For one that lasts longer, ask a super admin for a login link, and make the token after you logged in with the link.
 
@@ -55,7 +56,7 @@ Below your tokens, **Changes to your access** says who made or revoked a token f
 
 On the same page, **Where you are logged in** lists the browsers you are logged in with, and from which addresses and with which programs your tokens and logins were used in the last 90 days. Look for what you don't know: an address marked **new**, a program you don't use, or many refused requests.
 
-A red dot on the person icon means that you should look: somebody made a token for you, a token that has ended is still tried, or a token tried what it may not do.
+A red dot on the person icon means that you should look: somebody made a token for you, a token that has ended is still tried, a token was tried from an address that you didn't allow, or a token tried what it may not do.
 
 1. If you don't know it, revoke the token, with its runs. **Log out** ends a browser's login.
 2. If it was you, or once you did that, click **I know about this**. The dot goes, and the list stays. In another network, the Studio shows the warnings once more: somebody else can't hide them from you.

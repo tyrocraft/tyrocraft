@@ -1576,6 +1576,9 @@ class Token(Model):
     made_with: Optional[str] = Field(
         None, description="The ID of the token it was made with: it ends with that one"
     )
+    only_from: Optional[List[str]] = Field(
+        None, description="The IP addresses and networks it works from; null: all"
+    )
 
 
 class NewToken(Token):
@@ -1672,7 +1675,10 @@ class BrowserLogin(Model):
 class LoginWarning(Model):
     """Something that may be somebody else's doing."""
 
-    kind: str = Field(description="created, ended (still used after its end) or refused")
+    kind: str = Field(
+        description="created, ended (still used after its end), elsewhere (used where it doesn't "
+        "work) or refused"
+    )
     token_id: str
     at: str = Field(description="UTC")
     text: str
@@ -1745,6 +1751,9 @@ class CreateTokenRequest(_Strict):
     )
     only_group: Optional[str] = None
     max_role: Optional[str] = None
+    only_from: Optional[List[str]] = Field(
+        default=None, description="IP addresses and networks; null: those of one's login"
+    )
 
 
 class LoginLink(Model):

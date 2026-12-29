@@ -38,7 +38,7 @@ OTHER_PLACES, OTHER_PROGRAMS = "other places", "other programs"
 #: times as many
 REFUSED_OFTEN = 5
 #: Why a token was refused, if not for what it may do
-ENDED_TOKEN = "ended"
+ENDED_TOKEN, ELSEWHERE = "ended", "elsewhere"
 #: So many places are remembered in between
 _REMEMBERED = 5000
 
@@ -260,7 +260,7 @@ class Uses:
             found = where | new | {"refused_at": None}
             if others := store.find_one(USES, own | {"program": OTHER_PLACES}):
                 # It may be one of them that comes back, so it is no news
-                reasons = {n: others[n] for n in ("ended_at",) if others.get(n)}
+                reasons = {n: others[n] for n in ("ended_at", "elsewhere_at") if others.get(n)}
                 found |= {"back": True, **reasons}
             store.insert(USES, found)
         change: Dict[str, Any] = {"last_at": moment}

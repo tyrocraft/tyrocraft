@@ -36,7 +36,7 @@ from ..core.nosql_engine import (
     store_file,
 )
 from ..core.user_folder import only_one_process
-from . import models, uses, visibility
+from . import addresses, models, uses, visibility
 from .errors import (
     ApplicationError,
     BadRequest,
@@ -276,7 +276,8 @@ class Access:
         """The user of a personal ``token``, as they are now.
 
         Raises:
-            Unauthorized: It is unknown, revoked or expired, or its user is disabled
+            Unauthorized: It is unknown, revoked or expired, it doesn't work from where the request
+                comes from, or its user is disabled
         """
         store = self.store()
         found = store.find_one("tokens", {"hash": digest(token)}) if store else None
@@ -290,6 +291,7 @@ class Access:
             raise Unauthorized(
                 "This token has expired. Ask a super admin for a login link, and create another one"
             )
+        self._check_place(found)
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         # Read after the user: whoever becomes super admin loses their tokens in the same moment
         if not store.find_one("tokens", {"token_id": found["token_id"]}):
@@ -302,6 +304,18 @@ class Access:
         person = replace(person, token_id=found["token_id"])
         self.uses.of(person)
         return person
+
+    def _check_place(self, token: Dict[str, Any]) -> None:
+        """Raise ``Unauthorized`` unless ``token`` works from where the request comes from, which
+        has to be known if it is limited (``only_from``)."""
+        here = uses.place()
+        address = here.address if here else None
+        if addresses.allows(token.get("only_from"), address):
+            return
+        self.uses.note(uses.TOKEN, token["token_id"], token["user_id"], 1, uses.ELSEWHERE)
+        raise Unauthorized(
+            f"This token only works from certain addresses, not from {address or 'an unknown one'}"
+        )
 
     def by_name(self, name: str) -> Caller:
         """The user whom a trusted proxy names, as they are now.
@@ -381,7 +395,8 @@ class Access:
         """Whose session it is, as they are now.
 
         Raises:
-            Unauthorized: It has ended: by time or logout, with its token, or its user is disabled
+            Unauthorized: It has ended: by time or logout, with its token, or its user is disabled;
+                or its token doesn't work from where the request comes from
         """
         store = self.store()
         found = store.find_one("sessions", {"hash": digest(session_id)}) if store else None
@@ -391,6 +406,7 @@ class Access:
             token = store.find_one("tokens", {"token_id": found["token_id"]})
             if token is None or _is_past(token["expires_at"]):  # it may end earlier than it did
                 raise Unauthorized("Your session has ended: log in again")
+            self._check_place(token)
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         if not store.find_one("sessions", {"hash": found["hash"]}):  # as with tokens
             raise Unauthorized("Your session has ended: log in again")
@@ -468,6 +484,7 @@ class Access:
         local: bool = False,
         made_with: Optional[str] = None,
         made_by: Optional[Dict[str, Any]] = None,
+        only_from: Optional[List[str]] = None,
     ) -> models.NewToken:
         """Store a new token; the only time that it is known. ``local``: for the commands on the
         server (:func:`renew_local_token`). ``made_with``: the ID of the token it ends with.
@@ -487,6 +504,7 @@ class Access:
             "local": local,
             "made_with": made_with,
             "made_by": made_by,
+            "only_from": only_from,
         }
         store.insert("tokens", document)
         return models.NewToken(token=token, **_token(document, {}).model_dump())
@@ -973,7 +991,7 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
     """The token that ``owner`` is logged in with, if they are the caller: what they make for
     themselves ends with it, so that whoever got hold of it can't stay for longer. None for a login
     without one (a link, a proxy), unless they confirmed the request with one. With both, the one
-    that ends first.
+    that ends first, with the addresses (``only_from``) that both allow.
 
     Raises:
         Unauthorized: It was revoked, or has expired, since the request came in
@@ -987,7 +1005,12 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
         if found is None or _is_past(found["expires_at"]):
             raise Unauthorized("The token you are logged in with has ended: log in again")
         used.append(found)
-    return min(used, key=lambda t: t["expires_at"] or "9", default=None)
+    if not used:
+        return None
+    only_from = None
+    for token in used:
+        only_from = addresses.common(only_from, token.get("only_from"))
+    return {**min(used, key=lambda t: t["expires_at"] or "9"), "only_from": only_from}
 
 
 def _maker() -> Optional[Dict[str, Any]]:
@@ -1088,16 +1111,19 @@ def create_token(
     expires: Union[str, int, None] = None,
     only_group: Optional[str] = None,
     max_role: Optional[str] = None,
+    only_from: Optional[List[str]] = None,
 ) -> models.NewToken:
-    """Create a personal token, limited to a group, to a highest role, or both, if given.
+    """Create a personal token, limited to a group, to a highest role, to addresses, if given.
 
     ``expires``: in how many days, or ``never``; by default in :data:`TOKEN_DAYS`, or earlier if
     ``max_token_days`` says so. One that somebody makes for themselves ends with the token they are
-    logged in with, at the latest (``made_with``).
+    logged in with, at the latest (``made_with``). ``only_from``: the IP addresses and networks from
+    which it works, with what is made or logged in with it; none beyond those of the token they are
+    logged in with, which are the default.
 
     Raises:
         BadRequest: No name; unknown role or group; a limit above what the user may do; it would be
-            valid for longer than the server allows
+            valid for longer than the server allows; an address that is none, or beyond the limit
         Forbidden: It is for somebody else, and the caller isn't super admin; or they are logged in
             by a session alone and have to confirm it
         NotFound: No such user
@@ -1110,6 +1136,7 @@ def create_token(
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
     expires_at = _expiry(expires, _max_days(ctx))
+    only_from = addresses.networks(only_from)
     group_id = None
     if only_group is not None:
         try:
@@ -1139,6 +1166,13 @@ def create_token(
             if ends := login["expires_at"]:
                 latest = datetime.fromisoformat(ends)
                 expires_at = min(expires_at or latest, latest)
+            if only_from is None:
+                only_from = login["only_from"]
+            elif not addresses.within(only_from, login["only_from"]):
+                raise BadRequest(
+                    "only_from: the token you are logged in with only works from "
+                    f"{', '.join(login['only_from'])}, so the new one can't work from elsewhere"
+                )
         token = ctx.access.add_token(
             store,
             owner,
@@ -1148,6 +1182,7 @@ def create_token(
             max_role,
             made_with=made_with,
             made_by=_maker(),
+            only_from=only_from,
         )
         ctx.access.note(
             store, f"created the token {token.token_id} of {owner['name']}", owner["user_id"]

@@ -186,6 +186,7 @@ PARAM_HELP: Dict[str, str] = {
     "nodes": 'a file or JSON: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
     "the same output schema",
     "new_name": "the group's new name",
+    "only_from": "an IP address or network that the token works from, and no other; repeatable",
     "only_group": "the only group that the token works in",
     "overwrite": "change the prompt if there is another one at that path",
     "prompt_file": "where to save the new prompt, e.g. prompts/reply.md",

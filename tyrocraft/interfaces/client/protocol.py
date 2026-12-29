@@ -1483,11 +1483,14 @@ class Operations:
         expires: Optional[str] = None,
         only_group: Optional[str] = None,
         max_role: Optional[str] = None,
+        only_from: Optional[List[str]] = None,
     ) -> Call[models.NewToken]:
-        """``POST /api/tokens``: a personal token, only shown now, perhaps limited to a group
-        and a highest role. Raises ``BadRequest``, ``NotFound``, ``Forbidden``."""
+        """``POST /api/tokens``: a personal token, only shown now, perhaps limited to a group,
+        a highest role and some addresses. Raises ``BadRequest``, ``NotFound``, ``Forbidden``."""
         return Call(
-            lambda ctx: access_uc.create_token(ctx, name, user, expires, only_group, max_role),
+            lambda ctx: access_uc.create_token(
+                ctx, name, user, expires, only_group, max_role, only_from
+            ),
             models.NewToken,
             "POST",
             "/api/tokens",
@@ -1497,6 +1500,8 @@ class Operations:
                 **({"expires": expires} if expires is not None else {}),
                 "only_group": only_group,
                 "max_role": max_role,
+                # An earlier server refuses it, but works without
+                **({"only_from": only_from} if only_from is not None else {}),
             },
         )
 
