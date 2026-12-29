@@ -21,6 +21,8 @@ The log (`docker logs`) shows a link that logs you in once, as super admin; `doc
 
 The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows, prompts and settings, and `access.sqlite` with the users. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
 
+**Stopping it** (`docker stop`, SIGTERM or Ctrl-C, also without a container) hands its runs back to the queue, and they go on once a Studio or worker runs again. Requests in progress have 3 seconds to finish. Then they are cut off, such as an MCP call that waits for a run, and the log shows an error for them.
+
 ## Behind the login of your organisation
 
 A proxy such as oauth2-proxy, Authelia or nginx can log people in, with multi-factor authentication if it has that, and pass their name on:

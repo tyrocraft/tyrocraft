@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -208,6 +209,59 @@ def test_a_worker_hands_its_runs_back_on_sigterm(
     store.refresh()
     assert (store.find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"] == "queued"
     assert runs_uc.get_run(ctx, run_id).status == "suspended"
+
+
+OPEN_PAGE = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+UNFINISHED = (
+    "POST /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+    "Content-Type: application/json\r\nContent-Length: 9\r\n\r\n"
+)
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+@pytest.mark.parametrize(
+    "request_, cut_off", [(OPEN_PAGE, False), (UNFINISHED, True)], ids=["page", "unfinished"]
+)
+def test_a_studio_hands_its_runs_back_while_connections_are_open(
+    project: Path, contexts: Callable[[], AppContext], request_: str, cut_off: bool, name: str
+) -> None:
+    """Docker kills it 10 seconds after SIGTERM."""
+    ctx = contexts()
+    ctx.run_worker = False
+    run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    options = ["--no-browser", "--no-login", "--store", str(project / "s.sqlite")]
+    process = subprocess.Popen(
+        [sys.executable, "-c", MAIN, "studio", *options, "--port", str(port)],
+        cwd=project,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
+    )
+    try:
+        _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == "suspended")
+        with _wait_for(lambda: _connection(port)) as connection:
+            connection.sendall(request_.encode())
+            if not cut_off:
+                assert b"200 OK" in connection.recv(100)
+            time.sleep(0.5)  # the Studio has read it
+            process.send_signal(getattr(signal, name))
+            _, log = process.communicate(timeout=9)
+    finally:
+        process.kill()
+    store = ctx.run_store()
+    store.refresh()
+    assert (store.find_one(JOBS_COLLECTION, {"run_id": run_id}) or {})["status"] == "queued"
+    assert ("Traceback" in log) is cut_off  # an open page is nothing unusual
+
+
+def _connection(port: int) -> Any:
+    try:
+        return socket.create_connection(("127.0.0.1", port), timeout=5)
+    except ConnectionRefusedError:
+        return None
 
 
 @pytest.mark.parametrize("flags, works", [([], True), (["--no-worker"], False)])

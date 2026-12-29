@@ -27,6 +27,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Encrypted stores**: [`sqlcipher:///path`](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md#encrypted-stores) keeps a project's data in an encrypted SQLite file. `tyrocraft store backup` copies a SQLite store, encrypted or not, while it is in use.
 - **Changed: a command that only reads refuses a missing `--store`**, such as a mistyped one, with exit code 2. Before, it created an empty store there and said that there was nothing. This also goes for the store that `assets export` and `store copy` read. **Scripts that read a store before anything was written to it now get an error.** Commands that write, the Studio, `worker` and `mcp` still create a new store, and a project's own store may still be missing before its first run.
 - **Fixed:** `assets import --dry-run` created the store if it was missing.
+- **Fixed:** open pages and requests kept the Studio from stopping, for 30 seconds or without end. `docker stop` killed it before it had handed its runs back. It [waits 3 seconds for them](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/deployment.md#container) now.
 
 ## 0.2.0 (2026-12-29)
 
