@@ -47,7 +47,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
-from .events import record_event
+from .events import STARTER, record_event, starter_of
 from .nosql_engine import NoSQLEngine
 from .records import Escalation, EscalationEvent, Resolution
 from .schema_validator import SchemaValidator
@@ -279,13 +279,14 @@ class EscalationStore:
             "claimed_by": None,
             "claimed_at": None,
             "resolution": None,
+            STARTER: starter_of(self.store, run_id),
             **({"control": True} if control else {}),
             **({"checked_field": checked_field} if checked_field else {}),
         }
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
             self._event(escalation_id, "created", None, run_id=run_id)
-        return Escalation.model_validate(escalation)
+        return Escalation.model_validate(_public(escalation))
 
     # ------------------------------------------------------------------ read
 

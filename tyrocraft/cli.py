@@ -682,6 +682,8 @@ async def _serve_http(
 class _Store:
     """One store, without settings: the context of the store-only commands."""
 
+    group = "default"  # as AppContext has one; whoever runs the command may use any
+
     def __init__(self, location: str, auto_create_dir: bool = False):
         self.root, self.store, self._auto_create_dir = Path.cwd(), location, auto_create_dir
         self._engine: Any = None

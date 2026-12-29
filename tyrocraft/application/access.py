@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
@@ -164,7 +165,7 @@ class Access:
             store.update_one(
                 "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
             )
-        return Caller(**{**person.__dict__, "token_id": found["token_id"]})
+        return replace(person, token_id=found["token_id"])
 
     def person(
         self, user_id: str, only_group: Optional[str] = None, max_role: Optional[str] = None

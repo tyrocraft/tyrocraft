@@ -485,6 +485,7 @@ def _render_run(run: Dict[str, Any]) -> str:
         "workflow": f"{run.get('workflow_id')} {run.get('version') or ''}".rstrip(),
         "status": run.get("status"),
         "error": run.get("error"),
+        "started by": run.get("started_by"),
         "duration": _seconds(run.get("duration_ms")),
         "tags": ", ".join(run.get("tags") or []),
     }

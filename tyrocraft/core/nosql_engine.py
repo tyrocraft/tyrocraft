@@ -1229,9 +1229,10 @@ def check_empty(store: NoSQLEngine) -> None:
         raise StoreNotEmpty(f"the target store is not empty: {', '.join(occupied)}")
 
 
-#: Collections of process state (the scheduler's lease, the event log), not copied with a store,
+#: Collections of process state (the scheduler's lease, the event log, tokens of runs in progress), not copied with a store,
 #: nor is its format: the new one has its own
-NOT_COPIED = frozenset({"leases", "events", "events_seq", FORMAT_COLLECTION})
+RUN_TOKENS_COLLECTION = "run_tokens"
+NOT_COPIED = frozenset({"leases", "events", "events_seq", RUN_TOKENS_COLLECTION, FORMAT_COLLECTION})
 
 
 def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:

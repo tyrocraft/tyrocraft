@@ -52,6 +52,10 @@ OPERATIONS: Dict[str, str] = {
 }
 
 
+#: What no run may do through the MCP server, whoever started it
+NOT_FOR_RUNS = frozenset({"act_on_escalation"})
+
+
 def at_least(role: Optional[str], needed: str) -> bool:
     """Whether ``role`` (None: no role) may do what ``needed`` may."""
     return needed == ANYONE or (role is not None and _RANK[role] >= _RANK[needed])
@@ -76,6 +80,7 @@ class Caller:
     only_group: Optional[str] = None
     max_role: Optional[str] = None
     token_id: Optional[str] = None
+    run_id: Optional[str] = None  # a run calls, for the person who started it
 
     @property
     def limited(self) -> bool:
@@ -98,8 +103,13 @@ class Caller:
             Forbidden: Their role is too low
         """
         role, needed = self.role_in(group), needed_role(operation)
+        if self.run_id is not None and operation in NOT_FOR_RUNS:
+            raise Forbidden("A run can't answer what runs ask a person")
         if at_least(role, needed):
             return
+        if self.run_id is not None:  # it says why it fails, and knows its own group
+            has = f"has the role {role}" if role else "has no role in the group (any more)"
+            raise Forbidden(f"This needs the role {needed}, and {self.name}, who started it, {has}")
         if role is None:
             raise NotFound("Not found")
         raise Forbidden(f"This needs the role {needed}; yours is {role}")

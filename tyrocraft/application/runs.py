@@ -65,6 +65,7 @@ from ..runtime.leases import expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
+from . import run_tokens
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
@@ -89,6 +90,7 @@ from .models import (
     ToolCall,
     dump,
 )
+from .roles import caller
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -185,7 +187,8 @@ def launch(
 ) -> None:
     """Queue a run: its record (``queued``) and its job, in one transaction (the one
     place that starts execution); with ``resumes``, also its copy of the
-    checkpoints of the run it resumes, by the plan.
+    checkpoints of the run it resumes, by the plan. Who starts it, is the caller
+    (:func:`~.roles.caller`), never what a request says.
 
     A worker executes the job (:func:`execute_job`); the context's own worker is
     started and woken unless ``ctx.run_worker`` is off.
@@ -194,15 +197,19 @@ def launch(
     with store.transaction():
         if store.find_one(JOBS_COLLECTION, {"run_id": run_id}) is not None:
             return  # started at the same time with the same key (once())
+        started_by = run_tokens.starter(caller())
         WorkflowStatusLogger(store=store).workflow_queued(
-            run_id, definition, resumes[0] if resumes else None
+            run_id,
+            definition,
+            resumes[0] if resumes else None,
+            (started_by["user_id"], started_by["name"]) if started_by else None,
         )
         if resumes is not None:
             resumed_from, plan = resumes
             CheckpointStore(store).resume(
                 resumed_from, run_id, plan.docs, plan.fresh, plan.repeated[resumed_from]
             )
-        JobQueue(store).enqueue(run_id, kind, spec)
+        JobQueue(store).enqueue(run_id, kind, {**spec, "starter": started_by})
     _work_on(ctx, run_id)
 
 
@@ -331,9 +338,10 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
         return
     if run.status != QUEUED:
         await asyncio.to_thread(_forget_lost_attempt, store, run_id)
+    token = await asyncio.to_thread(run_tokens.issue, ctx, run_id, spec.get("starter"))
     try:
         run_logger = RunLogger(store, job=job)
-        run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
+        run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger, token)
         await asyncio.to_thread(check_model, run_engine, spec["definition"])
         await _execute_run(
             run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
@@ -341,6 +349,11 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
     except Exception as e:  # e.g. no model any more
         await asyncio.to_thread(_fail_if_queued, store, run_id, str(e))
         raise
+    finally:
+        try:
+            run_tokens.revoke(ctx, token)  # not in a thread: that would be cancelled with the job
+        except Exception as e:  # the token is of no use either way: the run has ended
+            logger.warning("The token of run %s wasn't deleted: %s", run_id, e)
 
 
 async def _execute_run(
@@ -690,7 +703,10 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
 
 
 def engine(
-    ctx: "AppContext", dry_run: bool, run_logger: Optional[RunLogger] = None
+    ctx: "AppContext",
+    dry_run: bool,
+    run_logger: Optional[RunLogger] = None,
+    run_token: Optional[str] = None,
 ) -> WorkflowEngine:
     """An engine for a run (with ``run_logger``) or for its preflight; without a model
     configured it only runs workflows that need none (:func:`check_model`)."""
@@ -703,7 +719,7 @@ def engine(
         prompt_dirs=None if assets else ctx.prompt_dirs,
         workflows_dir=None if assets else ctx.workflows_dir,
         escalations=EscalationStore(ctx.run_store()),
-        mcp_servers=ctx.mcp_config(),
+        mcp_servers=ctx.mcp_config(run_token),
         unattended_tools=ctx.settings.unattended_tools,
         builder_workflows=ctx.settings.builder_workflows,
         max_builder_workflows=ctx.settings.max_builder_workflows or MAX_BUILDER_WORKFLOWS,

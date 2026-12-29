@@ -20,6 +20,8 @@ expired, cancelled). A cancel request is a run event with ``event``
 ``cancel_requested`` and ``cancelled_by`` (``status``: the run's, unchanged).
 """
 
+import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List, Optional
 
@@ -31,12 +33,38 @@ EVENTS_COLLECTION = "events"
 SEQ_COLLECTION = "events_seq"
 
 
+#: Internal field of runs, escalations and events: the ID of the user who started the run at the
+#: top. Runs also have the name, ``started_by``. Neither for schedules, or without a login
+STARTER = "_starter"
+_starters: "OrderedDict[str, Optional[str]]" = OrderedDict()  # of the runs last seen
+_starters_guard = threading.Lock()
+
+
+def starter_of(store: NoSQLEngine, run_id: str) -> Optional[str]:
+    """The ID of the user who started the run (:data:`STARTER`). It never changes, so it is
+    remembered, not read for each event."""
+    with _starters_guard:
+        if run_id in _starters:
+            return _starters[run_id]
+    run = store.find_one("workflow_runs", {"run_id": run_id})
+    if run is None:
+        return None
+    starter: Optional[str] = run.get(STARTER)
+    with _starters_guard:
+        _starters[run_id] = starter
+        while len(_starters) > 1000:
+            _starters.popitem(last=False)
+    return starter
+
+
 def record_event(
     store: NoSQLEngine, kind: str, run_id: Optional[str], status: Optional[str], **fields: Any
 ) -> Event:
     """Add an event with the store's next ``seq`` (in its own transaction, which
     joins the caller's); returns it."""
     with store.transaction():
+        if run_id is not None and (starter := starter_of(store, run_id)):
+            fields[STARTER] = starter
         seq = last_seq(store) + 1
         if seq == 1:
             store.insert(SEQ_COLLECTION, {"name": EVENTS_COLLECTION, "value": seq})
@@ -51,7 +79,7 @@ def record_event(
             **fields,
         }
         store.insert(EVENTS_COLLECTION, event)
-    return Event.model_validate(event)
+    return Event.model_validate({k: v for k, v in event.items() if not k.startswith("_")})
 
 
 def last_seq(store: NoSQLEngine) -> int:

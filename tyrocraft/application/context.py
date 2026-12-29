@@ -3,6 +3,7 @@
 import os
 import threading
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import (
@@ -254,11 +255,12 @@ class AppContext:
         if self._logs is not None:
             self._logs.set_level(settings.stored_log_level())
 
-    def mcp_config(self) -> Dict[str, MCPServerConfig]:
+    def mcp_config(self, run_token: Optional[str] = None) -> Dict[str, MCPServerConfig]:
         """The MCP servers runs may use: those of the bundled ``mcp.json`` (the framework's own,
         which the Studio serves unless the setting ``mcp_server`` is off, and the basic tools),
         and those configured, which replace one of the same name. What the setting
-        ``mcp_disabled`` names is switched off.
+        ``mcp_disabled`` names is switched off. The framework's own server gets ``run_token``
+        (:mod:`.run_tokens`); one that replaces it doesn't.
 
         Raises:
             MCPConfigError: The configuration can't be read or is not valid
@@ -266,6 +268,9 @@ class AppContext:
         bundled = load_mcp_config(BUNDLED_MCP_CONFIG)
         if not self.settings.serves_mcp:
             del bundled[OWN_MCP_SERVER]
+        if run_token and OWN_MCP_SERVER in bundled:
+            headers = {"Authorization": f"Bearer {run_token}"}
+            bundled[OWN_MCP_SERVER] = replace(bundled[OWN_MCP_SERVER], headers=headers)
         configured = load_mcp_config(self.mcp_servers) if self.mcp_servers else {}
         return switch_off({**bundled, **configured}, self.settings.mcp_disabled)
 

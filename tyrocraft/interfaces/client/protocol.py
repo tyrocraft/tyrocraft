@@ -30,7 +30,7 @@ A new operation: its use case, one ``@operation`` here, its route (and a
 
 import functools
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Callable,
@@ -90,6 +90,7 @@ class Call(Generic[M]):
     body: Any = None
     content: Optional[str] = None
     download: bool = False
+    operation: str = ""  # its name, in the table of roles
 
 
 class Operation(Generic[P, M]):
@@ -114,7 +115,7 @@ class Operation(Generic[P, M]):
         request = self.request
 
         def operation(*args: Any, **kwargs: Any) -> Any:
-            return client.send(request(*args, **kwargs))
+            return client.send(replace(request(*args, **kwargs), operation=request.__name__))
 
         return functools.update_wrapper(operation, request)
 
