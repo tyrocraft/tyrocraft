@@ -181,6 +181,7 @@ PARAMETERS = {
     "path": "Only this part, e.g. nodes[0].input_mapping",
     "prebuilt": "Also the package's own",
     "preview": "Start nothing, say what would run again",
+    "claim": "Claim what the run asks people for the person whose token this is",
     "proposed_by": "A name of yours for the decision log",
     "reason": "The evidence, for the person who decides",
     "replaces": "The content_version (get_workflow_definition) your change is based on",

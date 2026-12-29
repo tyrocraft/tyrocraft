@@ -11,6 +11,9 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Changed:** `responder`, `author` and `proposed_by` in requests can only be the name of who is logged in, and may be left out.
 - **Users, roles and tokens** (experimental): `tyrocraft users` and `tyrocraft tokens` [manage who may do what](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md).
 - **Logging in with the browser** (experimental): `tyrocraft studio` creates a super admin for you and opens the browser with a one-time link (`--no-browser`: prints it only). [How it works](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#logging-in-with-the-browser).
+- **Requests of your own runs** can be claimed for you as they come, and creators and admins can take over a claim ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/human-in-the-loop.md)).
+- **Fixed:** a claimed request whose timeout passed kept its run waiting forever, and a worker busy. Its timeout action is taken now.
+- **Changed:** requests that start, build or resume a run, or answer a request, are refused if they have a misspelled field.
 - **The login of a proxy** (experimental): `--trusted-proxy` and `--user-header` let people in whom oauth2-proxy, Authelia, nginx or the like [logged in](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/deployment.md#behind-the-login-of-your-organisation).
 - **Runs have the rights of whoever starts them**, once they log in with a token: their calls to the Studio's own MCP server [are limited by that person's role](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#runs).
 - **Encrypted stores** (experimental): [`sqlcipher:///path`](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md#encrypted-stores) keeps a project's data in an encrypted SQLite file. `tyrocraft store backup` copies a SQLite store, encrypted or not, while it is in use.

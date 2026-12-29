@@ -230,7 +230,9 @@ def test_misspelled_fields_are_refused(ctx: AppContext) -> None:
 
 def test_a_timeout_takes_its_action_from_the_holder(ctx: AppContext, tmp_path: Path) -> None:
     timed = _workflow(_human("first", timeout_seconds=1, on_timeout="yes"))
-    (tmp_path / "workflows" / "timed.json").write_text(json.dumps({**timed, "workflow_id": "t"}))
+    (tmp_path / "workflows" / "timed.json").write_text(
+        json.dumps({**timed, "workflow_id": "timed"})
+    )
     with _as(ctx, "alex"):
         run_id = _start(ctx, file="timed.json")
     deadline = time.monotonic() + 30

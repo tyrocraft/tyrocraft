@@ -46,14 +46,14 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | List runs, newest first |
 | `tyrocraft runs get` | `run_id` `--output-only` | all | Show how a run went, step by step, and its output |
 | `tyrocraft runs node` | `run_id` `node_run_id` | all | Show one step of a run: its input and output, and its errors |
-| `tyrocraft runs start` | `file` `--input JSON` `--dry-run` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Run one of the project's workflows and print the result |
-| `tyrocraft runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Go on with a run that failed, was cancelled or waited for a person |
+| `tyrocraft runs start` | `file` `--input JSON` `--dry-run` `--idempotency-key IDEMPOTENCY_KEY` `--claim` `--wait` `--output-only` | all | Run one of the project's workflows and print the result |
+| `tyrocraft runs resume` | `run_id` `--file FILE` `--from-node FROM_NODE` `--idempotency-key IDEMPOTENCY_KEY` `--claim` `--wait` `--output-only` | all | Go on with a run that failed, was cancelled or waited for a person |
 | `tyrocraft runs resume-plan` | `run_id` `--file FILE` `--from-node FROM_NODE` | all | Show what resuming a run would keep and what it would run again |
 | `tyrocraft runs cancel` | `run_id` `--responder RESPONDER` | all | Stop a run |
 | `tyrocraft runs events` | `run_id` `--after AFTER` `--follow` | all | List what happened in a run, or follow it |
 | `tyrocraft events` | `--after AFTER` `--limit LIMIT` | all | List what happened in all runs |
 | `tyrocraft logs` | `--before BEFORE` `--after AFTER` `--level LEVEL` `--source SOURCE` `--workflow-id WORKFLOW_ID` `--q Q` `--limit LIMIT` | all | Search the log of all runs |
-| `tyrocraft build` | `JSON` `--dry-run` `--without-model` `--idempotency-key IDEMPOTENCY_KEY` `--wait` `--output-only` | all | Have a workflow built from a description of the task |
+| `tyrocraft build` | `JSON` `--dry-run` `--without-model` `--idempotency-key IDEMPOTENCY_KEY` `--claim` `--wait` `--output-only` | all | Have a workflow built from a description of the task |
 | `tyrocraft bpmn read` | `FILE` `--calls JSON` | all | Show what a BPMN file contains and what is left open in it |
 | `tyrocraft bpmn build` | `FILE` `--leave-out` `--clarify` `--dry-run` `--without-model` `--calls JSON` `--wait` `--output-only` | all | Have a workflow built from a BPMN file |
 | `tyrocraft escalations list` | `--status STATUS` `--run-id RUN_ID` `--claimed-by CLAIMED_BY` `--unclaimed` `--limit LIMIT` | all | List what runs ask or asked |
@@ -61,6 +61,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft escalations claim` | `escalation_id` `--responder RESPONDER` | all | Say that you answer a request, so that nobody else does |
 | `tyrocraft escalations release` | `escalation_id` `--responder RESPONDER` | all | Give back a request you claimed |
 | `tyrocraft escalations resolve` | `escalation_id` `--responder RESPONDER` `--action ACTION` `--response JSON` `--idempotency-key IDEMPOTENCY_KEY` | all | Answer a request; its run goes on |
+| `tyrocraft escalations take-over` | `escalation_id` `--responder RESPONDER` `--holder HOLDER` | all | Claim a request that somebody else holds, who may be away |
 | `tyrocraft schedules list` |  | all | List the schedules and when they run next |
 | `tyrocraft schedules get` | `schedule_id` | all | Show one schedule |
 | `tyrocraft schedules create` | `JSON` | all | Run a workflow at set times |

@@ -22,6 +22,7 @@ with a pull request to `integration/access`, merged when CI passes.
 | #52 | access/52 | Login required: `create_app(login=True)`, `--no-login`, `ctx.login`. `LoginGuard` puts the caller in `scope[CALLER]` and how to find them again in `scope[FIND_CALLER]`; `api/base.py: authorize` checks the route's name for every router; `still_allowed(request)` for streams. `/mcp`: `bearer(ctx, header, mcp=True)`. `roles.signed(name)`: names come from the login. `interfaces/client/tokens.py`: `config_folder()` (`~/.config/tyrocraft`, for #55 too), `token_for`, `keep_token`. `access.renew_local_token`. `is_local` still decides in `api/settings.py` (`LOCAL_ONLY`, copies) until #53. Tests: `conftest.py` makes `create_app` default to `login=False`; `test_access_control.py` goes through every route and tool |
 | #53 | access/53 | `project_settings.py`: `SERVER_SETTINGS`, `ADMIN_SETTINGS` (all others are a super admin's), `stored_settings/store_settings/with_stored`, `with_mcp_document`; `mcp` is a path (files) or JSON text (store). `ctx.refresh_settings()` runs before every route and job. `settings.save_settings(ctx, document, send_key, replaces)`, `sees_all()`, `keep_settings`. `roles.confirm()` and `ConfirmationNeeded` (403 with `confirm: true`; the browser asks and repeats the request with `X-Confirm-Token`); `Caller.confirmed`. `is_local` is only left for `--no-login`. A new group setting (#62): add the field and put it into `ADMIN_SETTINGS` |
 | #54 | access/54 | `guard.py: ProxyLogin` (before `LoginGuard`) puts the name into `scope[PROXY_USER]`; `Access.by_name`; `Caller.by_proxy`, `session.by_proxy`. Tried with a real nginx |
+| #61 | access/61 | Runs keep `_claim` (`core/events.py: CLAIM`: the starter with limits); `EscalationStore(may_claim=...)`, `take_over`, `release_claims`; `access._release_claims` after role changes (one store so far: #56 must do it in each group's). `runs._claiming`. `PUT /api/session` keeps preferences with the user. `heldNote` in `app.js` |
 
 ## Lessons
 
@@ -31,6 +32,7 @@ with a pull request to `integration/access`, merged when CI passes.
 - A new operation needs: use case, `Operations`, route, `commands.COMMANDS`, `command_help`, the role table, a test in `client_contract.py`, the number of routes in `test_api.py`, `WRITES` in `test_cli.py`; then `generate_docs`. Helpers in a use case module: `HELPERS` in `test_client_local.py`.
 - `store.transaction()` holds the engine's lock: never take another lock inside it that is held around `close()`.
 - POST and PUT routes need a documented JSON body (`test_api.py`); routes that aren't operations need a test in `TestResponsesMatchTheirModels`.
+- A new parameter of an MCP tool needs its text in the dictionary at the top of `mcp_server.py`.
 - Pydantic answers leave out unset fields (`exclude_unset`): give every field of a view a value, or scripts get `undefined`.
 - The header of the Studio has no room: new things go into the menu `#me`.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.

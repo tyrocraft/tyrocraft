@@ -488,7 +488,8 @@ class EscalationStore:
                 return escalation
             if escalation["status"] not in ACTIVE:
                 raise EscalationConflict(_state(escalation))
-            if escalation["status"] == CLAIMED and escalation["claimed_by"] != responder:
+            held = escalation["status"] == CLAIMED and escalation["claimed_by"] != responder
+            if held and status != EXPIRED:  # a timeout counts, whoever claimed it
                 raise EscalationConflict(_state(escalation))
             chosen = next((a for a in escalation["actions"] if a.get("id") == action), None)
             if chosen is None:

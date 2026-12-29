@@ -41,7 +41,7 @@ Failed runs are listed unless you switch them off. For successful ones too, swit
 ## Answer a request
 
 1. Click the request. Its question is at the top, with the information you need to decide below it.
-2. If several people share the Inbox, click **Claim**, so that nobody else answers at the same time. **Release** gives the request back. You can also answer without claiming.
+2. If several people share the Inbox, click **Claim**, so that nobody else answers at the same time. **Release** gives the request back. You can also answer without claiming. If you log in, tick **Claim its requests for me** when you start a run, or switch it on for all your runs in **Settings**, under **You**. If somebody who holds a request is away, a creator or admin can **Take over**.
 3. Click your answer.
 
 <!-- screenshot: request | A request with its question, its answers and the button to claim it -->
