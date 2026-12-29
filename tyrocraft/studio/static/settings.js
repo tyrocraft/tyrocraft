@@ -207,6 +207,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task steps that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
+  { group: "Runs", name: "runs_of_others", label: "Runs of others", options: [["", "Act on them, as the role allows"], ["view", "See them, but don't act"], ["hidden", "Don't see them"]], hint: "What viewers and runners may do with runs that others started; creators and admins may always act. If somebody else should approve a step, that takes a creator or admin then. Don't see them is a filter within one store: what has to be strictly apart belongs in a group of its own. Applies at once, also to earlier runs." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
   { group: "Advanced", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
   { group: "Advanced", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
@@ -271,7 +272,7 @@ function projectSection(data) {
       : field.switches
       ? workflowSwitches(value || [], editable)
       : field.options
-      ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
+      ? choice(value === "files" || value === "on" || value === "act" ? "" : value ?? "", field.options, () => {})
       : field.text
       ? el("textarea", { rows: "6", spellcheck: "false", class: "mono" })
       : field.list

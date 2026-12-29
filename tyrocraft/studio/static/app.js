@@ -1008,7 +1008,8 @@ function renderList(data, params) {
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
-            el("a", { href: "#/create?start" }, "create a workflow"), "."]));
+            el("a", { href: "#/create?start" }, "create a workflow"), "."]),
+    onlyMine());
 }
 
 let searching = null; // the pause after typing into the search of the run list
@@ -3676,6 +3677,7 @@ async function renderInbox(data, filter, severity) {
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer requests, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
+    onlyMine(),
     el("div", { class: "toolbar" }, tabs, severities),
     finished,
     recommended,
@@ -3964,12 +3966,17 @@ function callApproval(call) {
   return el("a", { href: `#/escalations/${encodeURIComponent(call.escalation_id)}` }, call.approved_by || "not approved");
 }
 
+// Why somebody can't act on a run that others started: the group's setting
+const notMine = () => el("p", { class: "muted" }, "Somebody else started this run. In this group, only creators and admins act on it.");
+const onlyMine = () => (session.runs_of_others === "hidden"
+  ? el("p", { class: "muted" }, "You see the runs that you started, and scheduled ones.") : null);
+
 // An escalation's question: its message, its context and, while it is open, its answers;
 // ended: what shows instead of the answers
 function questionCard(e, message, title, ended) {
   const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
   const heldByOther = e.status === "claimed" && e.claimed_by !== responder();
-  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther && Boolean(responder()));
+  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther && e.may_act !== false && Boolean(responder()));
   return el("section", { class: "answer" },
     title,
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
@@ -3979,7 +3986,7 @@ function questionCard(e, message, title, ended) {
       ? valueView(e.context, `escalation:${e.escalation_id}`) : null,
     approvedCalls(e),
     active
-      ? [heldByOther ? heldNote(e, escalationAction(e, message)) : null,
+      ? [e.may_act === false ? notMine() : heldByOther ? heldNote(e, escalationAction(e, message)) : null,
         responder() ? null : nameForm(),
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
       : ended,
@@ -3993,7 +4000,7 @@ function renderEscalation(e) {
   const mine = e.claimed_by && e.claimed_by === name;
   const act = escalationAction(e, message);
 
-  const claim = active
+  const claim = active && e.may_act !== false
     ? (e.status === "claimed"
       ? (mine ? el("button", { onclick: () => act("release") }, icon("release"), "Release") : null)
       : el("button", { onclick: () => act("claim") }, icon("claim"), "Claim"))
@@ -4045,6 +4052,7 @@ function renderEscalation(e) {
 
 // The question answered on the run page: the first open one, a chat's before others
 function shownQuestion(run) {
+  for (const e of run.escalations || []) e.may_act = run.may_act;
   const open = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
   return run.escalations?.some((e) => e.presentation === "chat") ? open.find((e) => e.presentation === "chat") : open[0];
 }
@@ -4054,7 +4062,7 @@ function shownQuestion(run) {
 function runActions(run) {
   const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
   const message = el("div", {});
-  const cancel = ACTIVE_RUN_STATUSES.includes(run.status)
+  const cancel = ACTIVE_RUN_STATUSES.includes(run.status) && run.may_act !== false
     ? el("button", {
       onclick: async () => {
         if (needName(message)) return;
@@ -4065,7 +4073,7 @@ function runActions(run) {
     }, icon("stop"), "Cancel run")
     : null;
   const versions = el("div", { class: "resume-versions" });
-  const resume = run.resumable
+  const resume = run.resumable && run.may_act !== false
     ? [el("button", {
       class: "primary",
       title: "Start a new run that goes on where this one ended: its finished steps don't run again",
@@ -4239,7 +4247,7 @@ function chatPanel(run, chat, open) {
   let composer = null;
   if (open) {
     const act = escalationAction(open, message);
-    const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
+    const heldByOther = run.may_act === false || (open.status === "claimed" && open.claimed_by !== responder());
     const send = messageAction(open);
     const started = Array.isArray(open.context?.history) && open.context.history.length > 0;
     // Before the first turn there is nothing to act on but a message
@@ -4274,7 +4282,7 @@ function chatPanel(run, chat, open) {
     composer = el("div", { class: "composer" },
       approvedCalls(open),
       responder() ? null : nameForm(),
-      heldByOther ? heldNote(open, act) : null,
+      run.may_act === false ? notMine() : heldByOther ? heldNote(open, act) : null,
       send ? box : null,
       el("div", { class: "create-actions" },
         send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,

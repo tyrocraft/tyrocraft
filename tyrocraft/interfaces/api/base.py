@@ -100,16 +100,19 @@ def authorize(request: Request) -> None:
     person.check(name, ctx.group)
 
 
-def still_allowed(request: Request) -> bool:
-    """Whether the sender of an open stream may still use it: their session, token or role may
-    have ended meanwhile. Asks the store."""
+def sender(request: Request) -> Optional[Caller]:
+    """Who reads an open stream, as they are now, if they still may: their session, token or role
+    may have ended meanwhile. Asks the store.
+
+    Raises:
+        ApplicationError: They may not any more
+    """
+    context(request).refresh_settings()
     if (find := request.scope.get(FIND_CALLER)) is None:
-        return True
-    try:
-        find().check(request.scope["route"].name, context(request).group)
-    except ApplicationError:
-        return False
-    return True
+        return None
+    person: Caller = find()
+    person.check(request.scope["route"].name, context(request).group)
+    return person
 
 
 #: A route parameter that gets the app's :class:`AppContext`

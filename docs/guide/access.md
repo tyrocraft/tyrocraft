@@ -79,6 +79,22 @@ A run shows who started it, and may do no more than they may. When it calls the 
 - Scheduled runs belong to nobody and act as `creator` of their group. So do runs of commands, and those that an earlier version started.
 - For its calls, a run has a token of its own, which ends with it. Other MCP servers never get it, also not one that replaces `tyrocraft` in the project's `mcp.json`.
 
+### Runs of others
+
+By default, everyone in a group sees its runs, and every runner can cancel them and answer their requests. The project setting `runs_of_others` limits that for viewers and runners, for example where people send in their own expenses:
+
+| Value | Runs that others started |
+|---|---|
+| `act` (default) | as the role allows |
+| `view` | they see them, but don't cancel or resume them, nor claim or answer their requests |
+| `hidden` | they don't see them, their requests, events or what quotes them (lessons, recommendations, errors). Totals still count everybody's; the analysis of a single step, which quotes errors, only theirs |
+
+- **Creators and admins are exempt.** So a workflow in which somebody else should approve needs a creator or admin for that with `view` or `hidden`.
+- A run that somebody else resumes stays whose it was.
+- Scheduled runs are nobody's and stay visible. Runs without a starter, from before the login, count as somebody else's. Viewers start none, so with `hidden` they only see scheduled ones.
+- It applies at once, to earlier runs too. A token limited to `runner` is treated as a runner.
+- `hidden` is a filter within one store. What has to be strictly apart belongs in a group of its own.
+
 ## Where it is kept
 
 In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only; [encrypted](stores.md#encrypted-stores) if the store is. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.

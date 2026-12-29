@@ -96,7 +96,7 @@ ADMIN_SETTINGS = frozenset(
     {
         *INT_SETTINGS,
         *("model", "log_level", "mcp_server", "mcp_tools", "mcp_workflows", "mcp_disabled"),
-        "builder_workflows",
+        *("builder_workflows", "runs_of_others"),
     }
 )
 #: What the settings file says once they are in the store
@@ -207,6 +207,13 @@ class StudioSettings:
         metadata={
             "help": "The most workflows `builder_workflows` takes",
             "default_text": str(MAX_BUILDER_WORKFLOWS),
+        },
+    )
+    runs_of_others: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "What viewers and runners may do with [runs that others started](access.md#runs-of-others): `act` as their role allows, only `view` them, or `hidden`. Creators and admins are exempt",
+            "default_text": "`act`",
         },
     )
     log_level: Optional[str] = field(
@@ -599,6 +606,8 @@ class StudioSettings:
         known_sets = ("run", "author", "improve", "read-only")
         if unknown := [name for name in self.mcp_tools if name not in known_sets]:
             errors["mcp_tools"] = f"{', '.join(unknown)}: must be of {', '.join(known_sets)}"
+        if self.runs_of_others not in (None, "act", "view", "hidden"):
+            errors["runs_of_others"] = "must be act, view or hidden"
         if self.log_level not in (None, LOG_OFF, *LOG_LEVELS):
             errors["log_level"] = f"must be one of {', '.join((LOG_OFF, *LOG_LEVELS))}"
         if self.model and not self.base_url:

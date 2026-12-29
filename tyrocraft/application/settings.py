@@ -44,6 +44,7 @@ from .project_settings import (
     store_settings,
 )
 from .roles import ADMIN, at_least, caller, confirm
+from .visibility import mark_scheduled
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -297,6 +298,8 @@ def _save_settings(
             raise SettingsError(problems)
     except SettingsError as e:
         raise Invalid(str(e), e.errors) from e
+    if settings.runs_of_others not in (None, before.runs_of_others):
+        mark_scheduled(ctx.run_store(), "scheduled")
     changed = [k for k, v in settings.to_dict().items() if v != getattr(before, k)]
     ctx.apply(settings, trusted=in_process or (send_key and _confirmed()))
     try:

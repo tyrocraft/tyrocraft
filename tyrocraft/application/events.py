@@ -15,6 +15,7 @@ from ..core.status_logger import ABANDONED, CANCELLED, FAILED, SUCCEEDED
 from ..runtime.leases import Lease, default_holder
 from . import logs, models
 from .errors import NotFound
+from .visibility import for_caller
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -48,7 +49,7 @@ def list_events(
     store.refresh()  # see what other processes wrote
     if last_seq(store) <= after:
         return []
-    return events_after(store, after, run_id, limit)
+    return events_after(for_caller(ctx, store), after, run_id, limit)
 
 
 def run_finished(ctx: "AppContext", run_id: str) -> bool:

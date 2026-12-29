@@ -38,6 +38,7 @@ from .models import (
 )
 from .prompt_uses import PromptUses
 from .roles import signed
+from .visibility import HIDDEN, rule
 from .workflows import by_id_and_version
 
 #: The days that the estimate of extra checks looks back
@@ -62,8 +63,9 @@ def analytics_overview(ctx: AppContext) -> AnalyticsOverview:
 
     Each row's ``recommendations`` is how many its Inbox item holds.
     """
-    with ctx.status() as logger:
+    with ctx.status(everything=True) as logger:  # totals: they name no run
         rows = core.analytics_overview(logger, **ctx.analytics_options())
+    with ctx.status() as logger:
         items = {i.workflow_id: i for i in _inbox_items(ctx, logger)}
     for row in rows:
         item = items.get(row["workflow_id"])
@@ -76,13 +78,22 @@ def workflow_analytics(
 ) -> WorkflowAnalytics:
     """The workflow's KPIs (all versions) over its last runs; ``run_id``: compare a run."""
     with ctx.status() as logger:
+        if run_id is not None and logger.get_run(run_id, include_nodes=False) is None:
+            run_id = None
+    with ctx.status(everything=True) as logger:
         return kpis(ctx, logger, workflow_id, run_id, last)
 
 
 def workflow_history(ctx: AppContext, workflow_id: str, last: Optional[int]) -> WorkflowHistory:
     """The workflow's KPIs over a rolling window of its last ``last`` runs (None: all)."""
-    with ctx.status() as logger:
-        return WorkflowHistory.model_validate(core.workflow_history(logger, workflow_id, last=last))
+    with ctx.status(everything=True) as logger:
+        history = WorkflowHistory.model_validate(
+            core.workflow_history(logger, workflow_id, last=last)
+        )
+    if rule(ctx) == HIDDEN:  # the numbers, not whose run they end with
+        for point in [*history.workflow, *(p for node in history.nodes for p in node.points)]:
+            point.run_id = None
+    return history
 
 
 def node_analysis(
@@ -162,7 +173,7 @@ def extra_checks(ctx: AppContext) -> ExtraCheckEstimate:
     now = datetime.now(UTC)
     since = (now - timedelta(days=ESTIMATE_DAYS)).isoformat()
     found: Dict[Tuple[str, str], Tuple[Optional[str], int]] = {}
-    with ctx.status() as logger:
+    with ctx.status(everything=True) as logger:
         recent = {"started_at": {"$gte": since}}
         runs = logger.store.find(logger.runs_collection, recent)
         dry = [run["run_id"] for run in runs if DRY_RUN_TAG in run.get("tags", ())]

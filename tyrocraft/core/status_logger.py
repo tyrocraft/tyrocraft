@@ -221,17 +221,20 @@ class WorkflowStatusLogger:
         run_id: str,
         workflow_definition: Dict[str, Any],
         resumed_from: Optional[str] = None,
-        started_by: Optional[Tuple[str, str]] = None,
+        started_by: Optional[Tuple[str, Optional[str]]] = None,
         claim: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
-        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user;
+        ``resumed_from``: the run it resumes; ``started_by``: ID and name of the user
+        (``events.SCHEDULE`` and None for a schedule);
         ``claim``: for whom the requests of the run are claimed (``EscalationStore.may_claim``)."""
         record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
         if started_by is not None:
-            record[STARTER], record["started_by"] = started_by
+            record[STARTER], name = started_by
+            if name is not None:
+                record["started_by"] = name
         if claim is not None:
             record[CLAIM] = claim
         with self.store.transaction():

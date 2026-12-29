@@ -24,6 +24,7 @@ with a pull request to `integration/access`, merged when CI passes.
 | #54 | access/54 | `guard.py: ProxyLogin` (before `LoginGuard`) puts the name into `scope[PROXY_USER]`; `Access.by_name`; `Caller.by_proxy`, `session.by_proxy`. Tried with a real nginx |
 | #61 | access/61 | Runs keep `_claim` (`core/events.py: CLAIM`: the starter with limits); `EscalationStore(may_claim=...)`, `take_over`, `release_claims`; `access._release_claims` after role changes (one store so far: #56 must do it in each group's). `runs._claiming`. `PUT /api/session` keeps preferences with the user. `heldNote` in `app.js` |
 | #55 | access/55 | `core/user_folder.py` (`config_folder`, `write_private`); `sqlcipher_engine.py`: `key_file`, `key_place`, `ensure_key`; `project_settings.create_served_project(path, store)`; `cli._create_served`. `access.location` follows the store's scheme, `_encrypt` converts the users once. `FILE_PROJECT_USERS` (1; tests: 1000 in `conftest.py`). Image: `--settings /data/studio.json`. One key per account, for #56 too |
+| #62 | access/62 | `application/visibility.py`: `rule(ctx)`, `for_caller(ctx, store)` (a read-only store without others' runs: collections not named there show nothing), `check_may_act`, `may_act`. `ctx.status()` is filtered, `ctx.status(everything=True)` for totals. Runs of schedules have the starter `schedule`. A new collection with documents about runs goes into `_BY_STARTER` or `_BY_RUN`; one for everybody into `_FOR_ALL`. `sender(request)` for streams. Idempotency keys are per user |
 
 ## Lessons
 
@@ -34,6 +35,7 @@ with a pull request to `integration/access`, merged when CI passes.
 - `store.transaction()` holds the engine's lock: never take another lock inside it that is held around `close()`.
 - POST and PUT routes need a documented JSON body (`test_api.py`); routes that aren't operations need a test in `TestResponsesMatchTheirModels`.
 - A new parameter of an MCP tool needs its text in the dictionary at the top of `mcp_server.py`.
+- See each new test fail: switch the protection off and run it. The first MCP test of #62 passed without the filter, as its arguments were refused before.
 - Pydantic answers leave out unset fields (`exclude_unset`): give every field of a view a value, or scripts get `undefined`.
 - The header of the Studio has no room: new things go into the menu `#me`.
 - `.venv/bin/ruff check --fix` and `ruff format` before mypy.

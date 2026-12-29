@@ -58,6 +58,7 @@ from .project_settings import (
     with_stored,
 )
 from .roles import DEFAULT_GROUP
+from .visibility import for_caller
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
@@ -457,8 +458,9 @@ class AppContext:
         self.access.close()
 
     @contextmanager
-    def status(self) -> Iterator[WorkflowStatusLogger]:
-        """A status logger on a fresh store, for reads.
+    def status(self, everything: bool = False) -> Iterator[WorkflowStatusLogger]:
+        """A status logger on a fresh store, for reads: without the runs of others if the caller
+        may not see them (:mod:`.visibility`), unless ``everything``, for totals.
 
         TinyDB caches query results per instance and would not see runs another
         process records meanwhile, and its reads wait for this process's run writes
@@ -471,7 +473,8 @@ class AppContext:
                 runs = self._run_stores
                 reads = runs[0].transaction() if runs else nullcontext()
             with reads:
-                yield WorkflowStatusLogger(store=reading)
+                shown = reading if everything else for_caller(self, reading)
+                yield WorkflowStatusLogger(store=shown)
 
     @contextmanager
     def escalations(self) -> Iterator[EscalationStore]:
