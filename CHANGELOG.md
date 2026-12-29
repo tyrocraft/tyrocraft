@@ -6,6 +6,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 - **Changed: a command that only reads refuses a missing `--store`**, such as a mistyped one, with exit code 2. Before, it created an empty store there and said that there was nothing. This also goes for the store that `assets export` and `store copy` read. **Scripts that read a store before anything was written to it now get an error.** Commands that write, the Studio, `worker` and `mcp` still create a new store, and a project's own store may still be missing before its first run.
 - **Fixed:** `assets import --dry-run` created the store if it was missing.
+- **Fixed:** the Studio could fail to start when a queued run used an MCP tool.
 
 ## 0.2.0 (2026-12-29)
 

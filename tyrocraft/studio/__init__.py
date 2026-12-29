@@ -292,15 +292,18 @@ def create_app(
             maintenance=partial(events_uc.prune_events_due, ctx),
         )
         app.state.scheduler = scheduler
-        if schedule_interval_seconds is not None:
-            await run_in_threadpool(schedules_uc.ship_schedules, ctx)
-            scheduler.start()
-        if run_worker:  # also picks up runs queued while no worker ran
-            await run_in_threadpool(ctx.worker)
-        async with mcp.running():
-            yield
-        await run_in_threadpool(scheduler.stop)
-        await run_in_threadpool(ctx.close)  # the app may start again
+        try:
+            # A queued or scheduled run could otherwise race the server's first import of the SDK.
+            async with mcp.running():
+                if schedule_interval_seconds is not None:
+                    await run_in_threadpool(schedules_uc.ship_schedules, ctx)
+                    scheduler.start()
+                if run_worker:  # also picks up runs queued while no worker ran
+                    await run_in_threadpool(ctx.worker)
+                yield
+        finally:
+            await run_in_threadpool(scheduler.stop)
+            await run_in_threadpool(ctx.close)  # the app may start again
 
     app = create_api(ctx, lifespan)
     app.router.routes.append(Route("/mcp", mcp))

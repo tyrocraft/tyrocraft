@@ -2,11 +2,14 @@
 
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator
+from unittest.mock import patch
 
 import pytest
 
@@ -83,6 +86,38 @@ def _finished(url: str, run_id: str) -> Dict[str, Any]:
             return run
         time.sleep(0.05)
     raise AssertionError("still running")
+
+
+def test_studio_loads_mcp_before_starting_work(tmp_path: Path) -> None:
+    # A fresh interpreter: collecting the tests already imports the SDK.
+    code = """
+import sys
+from fastapi.testclient import TestClient
+from tyrocraft.runtime.scheduler import Scheduler
+from tyrocraft.studio import create_app
+
+app = create_app(sys.argv[1])
+assert "mcp" not in sys.modules
+started = {}
+Scheduler.start = lambda self: started.update(scheduler="mcp.server" in sys.modules)
+app.state.ctx.worker = lambda: started.update(worker="mcp.server" in sys.modules)
+with TestClient(app):
+    assert started == {"scheduler": True, "worker": True}, started
+"""
+    subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "s.sqlite")], check=True, timeout=120
+    )
+
+
+def test_studio_stops_scheduler_if_worker_fails_to_start(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "s.sqlite")
+    with patch("tyrocraft.runtime.worker.Worker.start", side_effect=RuntimeError("worker failed")):
+        with pytest.RaisesGroup(
+            pytest.RaisesExc(RuntimeError, match="worker failed"), allow_unwrapped=True
+        ):
+            with TestClient(app):
+                pytest.fail("startup should have failed")
+    assert app.state.scheduler._thread is None
 
 
 def test_a_run_calls_the_studio_it_runs_in(tmp_path: Path, monkeypatch: Any) -> None:
