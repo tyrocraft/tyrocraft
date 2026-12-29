@@ -563,6 +563,8 @@ def _render_new_token(token: Dict[str, Any]) -> str:
     shown = f"token: {token['token']}\nIt is only shown now. It expires: {until}"
     if made_with := token.get("made_with"):
         shown += f"\nIt ends with the token it was made with ({made_with}), at the latest"
+    if only_from := token.get("only_from"):
+        shown += f"\nIt only works from {', '.join(only_from)}"
     return shown
 
 

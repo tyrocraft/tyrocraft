@@ -13,7 +13,7 @@ import time
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv6Address, ip_address
 from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple
@@ -40,7 +40,7 @@ OTHER_PLACES, OTHER_PROGRAMS = "other places", "other programs"
 #: times as many
 REFUSED_OFTEN = 5
 #: Why a token was refused, if not for what it may do
-ENDED_TOKEN = "ended"
+ENDED_TOKEN, ELSEWHERE = "ended", "elsewhere"
 #: So many places are remembered in between
 _REMEMBERED = 5000
 
@@ -131,7 +131,8 @@ class _Waiting:
     written: float = 0.0
     refusals_written: float = 0.0
     refused: int = 0
-    reason: Optional[str] = None
+    tried: int = 0  # those of them that were refused for what the token was used for
+    reason: Optional[str] = None  # that of the others
 
 
 _Key = Tuple[str, str, Optional[str], str]
@@ -178,6 +179,7 @@ class Uses:
             self._places.move_to_end(key)
             self._of_login.setdefault(key[:2], set()).add(key)
             waiting.refused += refused
+            waiting.tried += 0 if reason else refused
             waiting.reason = reason or waiting.reason
             written, every = waiting.written, USE_EVERY
             if refused:
@@ -226,22 +228,25 @@ class Uses:
     def _write(self, key: _Key, waiting: _Waiting) -> None:
         # No lock while it is written: whoever calls may be in a transaction that others wait for
         with self._guard:
-            refused, waiting.refused = waiting.refused, 0
+            left = replace(waiting)
+            waiting.refused, waiting.tried, waiting.reason = 0, 0, None
             waiting.written = time.monotonic()
-            if refused:
+            if left.refused:
                 waiting.refusals_written = waiting.written
         try:
             if store := self._store():
                 with store.transaction():
-                    self._keep(store, key, waiting, refused)
+                    self._keep(store, key, left)
         except Exception as e:  # e.g. the disk is full: the request is answered all the same
             with self._guard:
-                waiting.refused += refused
+                waiting.refused += left.refused
+                waiting.tried += left.tried
+                waiting.reason = waiting.reason or left.reason
             # Of a fresh context: not in the log of the group that the request was for
             Context().run(logger.warning, "Where a login is used can't be noted: %s", e)
 
     @staticmethod
-    def _keep(store: NoSQLEngine, key: _Key, waiting: _Waiting, refused: int) -> None:
+    def _keep(store: NoSQLEngine, key: _Key, waiting: _Waiting) -> None:
         kind, login_id, area, with_program = key
         own = {"kind": kind, "login_id": login_id}
         moment = datetime.now(UTC).isoformat()
@@ -262,17 +267,19 @@ class Uses:
             found = where | new | {"refused_at": None, "folded": []}
             others = store.find_one(USES, own | {"program": OTHER_PLACES})
             if others and where["address"] in others["folded"]:  # it comes back: no news
-                reasons = {n: others[n] for n in ("ended_at",) if others.get(n)}
+                reasons = {n: others[n] for n in ("ended_at", "elsewhere_at") if others.get(n)}
                 found |= {"back": True, **reasons}
             store.insert(USES, found)
         change: Dict[str, Any] = {"last_at": moment}
-        if refused:
-            change |= {"refused": found["refused"] + refused, "refused_at": moment}
+        if waiting.refused:
+            change |= {"refused": found["refused"] + waiting.refused, "refused_at": moment}
             if waiting.reason and not found.get(f"{waiting.reason}_at"):
                 change[f"{waiting.reason}_at"] = moment  # the first time
-            if kind == TOKEN and not waiting.reason:
-                here_often = found["refused"] < REFUSED_OFTEN <= change["refused"]
-                _count(store, login_id, refused, moment, here_often and not found.get("back"))
+        if waiting.tried and kind == TOKEN:
+            before = found.get("tried") or 0
+            change["tried"] = before + waiting.tried
+            often = before < REFUSED_OFTEN <= change["tried"] and not found.get("back")
+            _count(store, login_id, waiting.tried, moment, often)
         store.update(USES, where, change)
 
 
@@ -322,6 +329,7 @@ def _make_room(store: NoSQLEngine, own: Dict[str, Any]) -> None:
         | latest
         | {
             "refused": old["refused"] + others["refused"],
+            "tried": (old.get("tried") or 0) + (others.get("tried") or 0),
             "folded": [a for a in others["folded"] if a != old["address"]][-MOST_FOLDED + 1 :]
             + [old["address"]],
         },

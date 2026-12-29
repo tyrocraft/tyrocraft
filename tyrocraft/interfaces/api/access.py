@@ -192,7 +192,14 @@ async def create_token(request: Request, ctx: Ctx) -> NewToken:
     ``X-Confirm-Token`` needs a personal token of the caller (403 with ``confirm`` else)."""
     new = await request_model(request, CreateTokenRequest)
     return await run_in_threadpool(
-        access_uc.create_token, ctx, new.name, new.user, new.expires, new.only_group, new.max_role
+        access_uc.create_token,
+        ctx,
+        new.name,
+        new.user,
+        new.expires,
+        new.only_group,
+        new.max_role,
+        new.only_from,
     )
 
 

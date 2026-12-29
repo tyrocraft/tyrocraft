@@ -90,13 +90,30 @@ Everybody makes and revokes their own tokens, whatever their role; for others, a
 
 The Studio shows everybody where their tokens and logins were used, below their tokens, and `tyrocraft logins list` does with `--server`: the address, the program, first and last use, and how many requests were refused as not allowed. It is one record for each place, not a log of requests: nothing of what was asked is kept.
 
-- **Warnings**, also as a red dot on the person icon: a token was made for you by somebody or from somewhere else than where you are looking; a token is still tried after it was revoked or has expired; a token tried five times what it may not do. The first is a reason to revoke it if it isn't yours. The second is often a program of your own that nobody told.
-- **I know about this** (`logins seen UNTIL`) ends the warnings so far, for the address where you say so: whoever stole a token can't silence the warning for you. At another address, you see them once more. A token that has ended only warns again if it is tried from a new place, one that tries what it may not do again at a new place, or at ten times as many. The record stays, and the changes to your access say when and from where that was said.
+- **Warnings**, also as a red dot on the person icon: a token was made for you by somebody or from somewhere else than where you are looking; a token is still tried after it was revoked or has expired; a token was tried from [where it doesn't work](#only-from-certain-addresses); a token tried five times what it may not do. The first is a reason to revoke it if it isn't yours. The second is often a program of your own that nobody told.
+- **I know about this** (`logins seen UNTIL`) ends the warnings so far, for the address where you say so: whoever stole a token can't silence the warning for you. At another address, you see them once more. A token that has ended, or doesn't work somewhere, only warns again if it is tried from a new place, one that tries what it may not do again at a new place, or at ten times as many. The record stays, and the changes to your access say when and from where that was said.
 - **Browsers** in which you are logged in are listed, and each can be logged out (`logins end LOGIN_ID`). That also covers logins with a link, which have no token.
 - **Who sees it:** everybody their own, super admins also that of others (`logins list --user alex`). A token with limits doesn't.
 - **How long:** 90 days after the last use, also what is known of revoked tokens. Deleting a user deletes it at once.
 - **What it can't tell.** Programs say themselves what they are. Somebody on your own computer or network has your address. Of an IPv6 address the network is kept (`/64`), as computers change the rest. For each token or login, 50 places are kept apart; those unused the longest are counted together.
 - **Behind a proxy**, the address is the one that the proxy adds last to `X-Forwarded-For`, which only counts if it comes from `--trusted-proxy`, or without that option from this machine. In a container without it, everybody has the address of the proxy: then somebody else can also end the warnings for you.
+
+### Only from certain addresses
+
+A token for a program that always runs on the same computers can be limited to their addresses. Whoever steals it can't use it elsewhere, and its user [is warned](#where-they-are-used) at the first try:
+
+```bash
+tyrocraft tokens create nightly --user alex --only-from 192.0.2.7 --only-from 2001:db8:1::/48
+```
+
+- The limit also holds for logins with the token, and for tokens and login links that somebody makes for themselves with it. A new token can have fewer addresses, not others.
+- It can't be changed later: make another token. If the address of the computer changes, the token stops working.
+- A super admin's token can make users, and tokens for others, which don't have its limit.
+- Runs that were started with the token go on from the server, wherever that is.
+- The address that counts is the one under **Where you are logged in**: the Studio shows yours there. On the server's own computer that is `127.0.0.1` or `::1`. If it isn't known, the token doesn't work.
+- **Behind a proxy**, the limit is only as good as the address that the proxy reports: it has to set `X-Forwarded-For` itself, not pass on what the client sent, as in [the example](deployment.md). Without `--trusted-proxy` (which also makes the proxy log people in, so read there what that needs), only a proxy on the same machine is believed, and with any other everybody has the proxy's address. The same goes for `tyrocraft mcp --http`, which has no such option.
+- Whoever has an account on the server's own computer can claim any address.
+- An earlier version of Tyrocraft doesn't know the limit and ignores it, if you go back to one.
 
 ### A limit for the whole server
 

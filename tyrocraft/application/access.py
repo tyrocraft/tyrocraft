@@ -36,7 +36,7 @@ from ..core.nosql_engine import (
     store_file,
 )
 from ..core.user_folder import only_one_process
-from . import models, uses, visibility
+from . import addresses, models, uses, visibility
 from .errors import (
     ApplicationError,
     BadRequest,
@@ -276,7 +276,8 @@ class Access:
         """The user of a personal ``token``, as they are now.
 
         Raises:
-            Unauthorized: It is unknown, revoked or expired, or its user is disabled
+            Unauthorized: It is unknown, revoked or expired, it doesn't work from where the request
+                comes from, or its user is disabled
         """
         store = self.store()
         found = store.find_one("tokens", {"hash": digest(token)}) if store else None
@@ -290,6 +291,7 @@ class Access:
             raise Unauthorized(
                 "This token has expired. Ask a super admin for a login link, and create another one"
             )
+        self._check_place(found.get("only_from"), found["token_id"], found["user_id"])
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         # Read after the user: whoever becomes super admin loses their tokens in the same moment
         if not store.find_one("tokens", {"token_id": found["token_id"]}):
@@ -299,9 +301,24 @@ class Access:
             store.update_one(
                 "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
             )
-        person = replace(person, token_id=found["token_id"])
+        person = replace(person, token_id=found["token_id"], only_from=found.get("only_from"))
         self.uses.of(person)
         return person
+
+    def _check_place(
+        self, only_from: Optional[List[str]], token_id: Optional[str], user_id: str
+    ) -> None:
+        """Raise ``Unauthorized`` unless the request comes from one of these addresses, which has
+        to be known then. ``token_id``: the token of the login, whose user is warned."""
+        here = uses.place()
+        address = here.address if here else None
+        if addresses.allows(only_from, address):
+            return
+        if token_id is not None:
+            self.uses.note(uses.TOKEN, token_id, user_id, 1, uses.ELSEWHERE)
+        raise Unauthorized(
+            f"This login only works from certain addresses, not from {address or 'an unknown one'}"
+        )
 
     def by_name(self, name: str) -> Caller:
         """The user whom a trusted proxy names, as they are now.
@@ -371,6 +388,7 @@ class Access:
                     "by_link": by_link,
                     "only_group": caller.only_group,
                     "max_role": caller.max_role,
+                    "only_from": caller.only_from,
                     "created_at": moment.isoformat(),
                     "last_used_at": moment.isoformat(),
                 },
@@ -381,16 +399,20 @@ class Access:
         """Whose session it is, as they are now.
 
         Raises:
-            Unauthorized: It has ended: by time or logout, with its token, or its user is disabled
+            Unauthorized: It has ended: by time or logout, with its token, or its user is disabled;
+                or its token doesn't work from where the request comes from
         """
         store = self.store()
         found = store.find_one("sessions", {"hash": digest(session_id)}) if store else None
         if store is None or found is None or _session_over(found):
             raise Unauthorized("Your session has ended: log in again")
+        only_from = found.get("only_from")
         if found["token_id"]:
             token = store.find_one("tokens", {"token_id": found["token_id"]})
             if token is None or _is_past(token["expires_at"]):  # it may end earlier than it did
                 raise Unauthorized("Your session has ended: log in again")
+            only_from = addresses.common(only_from, token.get("only_from"))
+        self._check_place(only_from, found["token_id"], found["user_id"])
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         if not store.find_one("sessions", {"hash": found["hash"]}):  # as with tokens
             raise Unauthorized("Your session has ended: log in again")
@@ -402,7 +424,13 @@ class Access:
         by_link = found.get("by_link", not found["token_id"])  # not there: an earlier version's
         fresh = by_link and not _is_past(_after(found["created_at"], LINK_LASTS))
         login_id = session_name(found)
-        person = replace(person, token_id=found["token_id"], login_id=login_id, confirmed=fresh)
+        person = replace(
+            person,
+            token_id=found["token_id"],
+            only_from=only_from,
+            login_id=login_id,
+            confirmed=fresh,
+        )
         self.uses.of(person)
         return person
 
@@ -410,9 +438,14 @@ class Access:
         if store := self.store():
             store.delete("sessions", {"hash": digest(session_id)})
 
-    def add_link(self, user_id: str, made_with: Optional[str] = None) -> Tuple[str, str]:
+    def add_link(
+        self,
+        user_id: str,
+        made_with: Optional[str] = None,
+        only_from: Optional[List[str]] = None,
+    ) -> Tuple[str, str]:
         """A code that logs the user in once, and until when it works. ``made_with``: the ID of
-        their token that made it, with which the login ends."""
+        their token that made it, with which the login ends. ``only_from``: where it works."""
         code, store = secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         until = (now() + LINK_LASTS).isoformat()
@@ -421,8 +454,17 @@ class Access:
                 if _is_past(old["expires_at"]):
                     store.delete("links", {"hash": old["hash"]})
             link = {"hash": digest(code), "user_id": user_id, "expires_at": until}
-            store.insert("links", {**link, "made_with": made_with})
+            store.insert("links", {**link, "made_with": made_with, "only_from": only_from})
         return code, until
+
+    def check_link(self, code: str) -> None:
+        """Raise ``Unauthorized`` if ``code`` doesn't work from where the request comes from. It
+        isn't used up then. Not in a transaction, which would take back that this is noted."""
+        store = self.store()
+        found = store.find_one("links", {"hash": digest(code)}) if store else None
+        if found and not _is_past(found["expires_at"]):
+            place = found.get("only_from"), found.get("made_with"), found["user_id"]
+            self._check_place(*place)
 
     def use_link(self, code: str) -> Caller:
         """The user of a one-time ``code``, which doesn't work again. Raises ``Unauthorized``."""
@@ -437,7 +479,11 @@ class Access:
                 "This link was used already or has expired. For another one, start the Studio "
                 "again, or run: tyrocraft users link NAME"
             )
-        return replace(self.person(found["user_id"]), token_id=found.get("made_with"))
+        return replace(
+            self.person(found["user_id"]),
+            token_id=found.get("made_with"),
+            only_from=found.get("only_from"),
+        )
 
     def person_name(self, user_id: str) -> str:
         """The name of a user, also of one who is disabled."""
@@ -468,6 +514,7 @@ class Access:
         local: bool = False,
         made_with: Optional[str] = None,
         made_by: Optional[Dict[str, Any]] = None,
+        only_from: Optional[List[str]] = None,
     ) -> models.NewToken:
         """Store a new token; the only time that it is known. ``local``: for the commands on the
         server (:func:`renew_local_token`). ``made_with``: the ID of the token it ends with.
@@ -487,6 +534,7 @@ class Access:
             "local": local,
             "made_with": made_with,
             "made_by": made_by,
+            "only_from": only_from,
         }
         store.insert("tokens", document)
         return models.NewToken(token=token, **_token(document, {}).model_dump())
@@ -804,7 +852,8 @@ def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
         user = ctx.access.user(name)
         login = _own_login(store, user)
         made_with = login["token_id"] if login else None
-        code, until = ctx.access.add_link(user["user_id"], made_with)
+        only_from = login["only_from"] if login else None
+        code, until = ctx.access.add_link(user["user_id"], made_with, only_from)
         ctx.access.note(store, f"made a login link for {user['name']}", user["user_id"])
     return models.LoginLink(
         user=user["name"], path=f"#/login/{code}", expires_at=until, made_with=made_with
@@ -861,6 +910,7 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
         store = access.store()
         if store is None:
             raise Unauthorized("This link isn't valid")
+        access.check_link(asked.code.strip())
         with store.transaction():  # or its user becomes super admin in between
             return access.start_session(access.use_link(asked.code.strip()), replaces, None, True)
     else:
@@ -973,7 +1023,7 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
     """The token that ``owner`` is logged in with, if they are the caller: what they make for
     themselves ends with it, so that whoever got hold of it can't stay for longer. None for a login
     without one (a link, a proxy), unless they confirmed the request with one. With both, the one
-    that ends first.
+    that ends first, with the addresses (``only_from``) that both allow.
 
     Raises:
         Unauthorized: It was revoked, or has expired, since the request came in
@@ -987,7 +1037,12 @@ def _own_login(store: Optional[NoSQLEngine], owner: Dict[str, Any]) -> Optional[
         if found is None or _is_past(found["expires_at"]):
             raise Unauthorized("The token you are logged in with has ended: log in again")
         used.append(found)
-    return min(used, key=lambda t: t["expires_at"] or "9", default=None)
+    if not used:
+        return None
+    only_from = person.only_from
+    for token in used:
+        only_from = addresses.common(only_from, token.get("only_from"))
+    return {**min(used, key=lambda t: t["expires_at"] or "9"), "only_from": only_from}
 
 
 def _maker() -> Optional[Dict[str, Any]]:
@@ -1088,16 +1143,19 @@ def create_token(
     expires: Union[str, int, None] = None,
     only_group: Optional[str] = None,
     max_role: Optional[str] = None,
+    only_from: Optional[List[str]] = None,
 ) -> models.NewToken:
-    """Create a personal token, limited to a group, to a highest role, or both, if given.
+    """Create a personal token, limited to a group, to a highest role, to addresses, if given.
 
     ``expires``: in how many days, or ``never``; by default in :data:`TOKEN_DAYS`, or earlier if
     ``max_token_days`` says so. One that somebody makes for themselves ends with the token they are
-    logged in with, at the latest (``made_with``).
+    logged in with, at the latest (``made_with``). ``only_from``: the IP addresses and networks from
+    which it works, with what is made or logged in with it; none beyond those of the token they are
+    logged in with, which are the default.
 
     Raises:
         BadRequest: No name; unknown role or group; a limit above what the user may do; it would be
-            valid for longer than the server allows
+            valid for longer than the server allows; an address that is none, or beyond the limit
         Forbidden: It is for somebody else, and the caller isn't super admin; or they are logged in
             by a session alone and have to confirm it
         NotFound: No such user
@@ -1110,6 +1168,7 @@ def create_token(
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
     expires_at = _expiry(expires, _max_days(ctx))
+    only_from = addresses.networks(only_from)
     group_id = None
     if only_group is not None:
         try:
@@ -1139,6 +1198,13 @@ def create_token(
             if ends := login["expires_at"]:
                 latest = datetime.fromisoformat(ends)
                 expires_at = min(expires_at or latest, latest)
+            if only_from is None:
+                only_from = login["only_from"]
+            elif not addresses.within(only_from, login["only_from"]):
+                raise BadRequest(
+                    "only_from: the token you are logged in with only works from "
+                    f"{', '.join(login['only_from'])}, so the new one can't work from elsewhere"
+                )
         token = ctx.access.add_token(
             store,
             owner,
@@ -1148,6 +1214,7 @@ def create_token(
             max_role,
             made_with=made_with,
             made_by=_maker(),
+            only_from=only_from,
         )
         ctx.access.note(
             store, f"created the token {token.token_id} of {owner['name']}", owner["user_id"]

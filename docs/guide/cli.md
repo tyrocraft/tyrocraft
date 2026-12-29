@@ -115,7 +115,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft logins seen` | `until` | all | Say that you know what logins list warned of |
 | `tyrocraft logins end` | `login_id` | all | Log a browser out |
 | `tyrocraft tokens list` | `--user USER` | all | List tokens: whose, what for, when last used and until when valid |
-| `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` | all | Create a token and print it, which is only possible then |
+| `tyrocraft tokens create` | `name` `--user USER` `--expires EXPIRES` `--only-group ONLY_GROUP` `--max-role MAX_ROLE` `--only-from ONLY_FROM` | all | Create a token and print it, which is only possible then |
 | `tyrocraft tokens revoke` | `token_id` `--stop-runs` | all | Make a token invalid at once, with those made with it |
 | `tyrocraft tokens runs` | `token_id` | all | List the unfinished runs that were started with a token |
 | `tyrocraft tokens changes` | `--user USER` `--limit LIMIT` | all | List who changed your tokens, login links and roles, newest first |

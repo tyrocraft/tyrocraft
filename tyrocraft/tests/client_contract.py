@@ -825,7 +825,11 @@ class ClientContract:
             client.revoke_token(token.token_id)
         with self.raises(NotFound):
             client.token_runs("nope")
-        kept = client.create_token("kept", "alex")
+        for wrong in (["10.0.0.300"], [], "10.0.0.1"):
+            with self.raises(BadRequest):
+                client.create_token("kept", "alex", only_from=wrong)
+        kept = client.create_token("kept", "alex", only_from=["10.0.0.0/8"])
+        assert kept.only_from == ["10.0.0.0/8"]
         for wrong in ("maybe", 7):  # nothing ends if it isn't clear what is asked
             with self.raises(BadRequest):
                 client.revoke_token(kept.token_id, wrong)

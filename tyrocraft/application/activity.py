@@ -17,7 +17,7 @@ from .access import (
 )
 from .errors import BadRequest, NotFound, Unauthorized
 from .roles import caller
-from .uses import ENDED, ENDED_TOKEN, KEPT, OTHER_PLACES, PROXY, TOKEN, USES, place
+from .uses import ELSEWHERE, ENDED, ENDED_TOKEN, KEPT, OTHER_PLACES, PROXY, TOKEN, USES, place
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -159,7 +159,10 @@ def _warnings(
             found.append(_warning("created", token, token["created_at"], text))
         own = [u for u in uses if u["kind"] == TOKEN and u["login_id"] == token_id]
         after = "was revoked" if "ended_at" in token else "has expired"
-        for kind, text in ((ENDED_TOKEN, f"{after}, but is still tried from"),):
+        for kind, text in (
+            (ENDED_TOKEN, f"{after}, but is still tried from"),
+            (ELSEWHERE, "was tried from where it doesn't work:"),
+        ):
             # Again only from a new place: a forgotten program would hide what matters
             if new := [u for u in own if (u.get(f"{kind}_at") or "") > until]:
                 more = f" and {len(new) - 1} more" if len(new) > 1 else ""
@@ -167,7 +170,7 @@ def _warnings(
                 found.append(_warning(kind, token, new[0][f"{kind}_at"], text))
         if "ended_at" not in token and (at := token.get("refused_often_at") or "") > until:
             text = f"The token {name} tried {token['refused']} times what it may not do"
-            if refused := [u for u in own if u["refused_at"]]:
+            if refused := [u for u in own if u.get("tried")]:
                 text += f", last from {_where(max(refused, key=lambda u: str(u['refused_at'])))}"
             found.append(_warning("refused", token, at, text))
     return sorted(found, key=lambda warning: warning.at, reverse=True)
