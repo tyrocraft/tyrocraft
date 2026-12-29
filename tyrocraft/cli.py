@@ -684,7 +684,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     import anyio
 
     from .interfaces.client import AsyncHttpClient, AsyncLocalClient
-    from .interfaces.guard import MCP_TOKEN_VARIABLE, TokenGuard, is_loopback
+    from .interfaces.guard import MCP_TOKEN_VARIABLE, is_loopback
     from .mcp_server import READ_ONLY, TOOL_SETS, Offer, build_server
 
     sets = [name.strip() for name in (args.tools or "").split(",") if name.strip()]
@@ -715,8 +715,7 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     if args.http and args.no_token and not is_loopback(args.host):
         print(f"Warning: anyone who can reach {args.host}:{args.port} can use it", file=sys.stderr)
 
-    def _guard(app: Any) -> Any:
-        return TokenGuard(app, token, None if args.server else ctx, args.no_token)
+    users = None if args.server else ctx
 
     async def serve() -> None:
         async with client:
@@ -725,7 +724,9 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
                 await anyio.to_thread.run_sync(client.ctx.worker)
             server = build_server(client, args.server, lambda: offer)
             if args.http:
-                await _serve_http(server, args.host, args.port, args.allowed_host, _guard)
+                await _serve_http(
+                    server, args.host, args.port, args.allowed_host, token, users, args.no_token
+                )
             else:
                 await server.run_stdio_async()
 
@@ -735,20 +736,26 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
 
 async def _serve_http(
-    server: Any, host: str, port: int, names: Sequence[str], guard: Callable[[Any], Any]
+    server: Any,
+    host: str,
+    port: int,
+    names: Sequence[str],
+    token: Optional[str],
+    users: Any = None,
+    open_to_all: bool = False,
 ) -> None:
     """Serve the MCP ``server`` at ``/mcp``, with the checks of :mod:`.interfaces.guard`."""
     import uvicorn
     from mcp.server.transport_security import TransportSecuritySettings
 
-    from .interfaces.guard import ALLOWED_ORIGINS, HostGuard
+    from .interfaces.guard import ALLOWED_ORIGINS, HostGuard, TokenGuard
 
     app = server.streamable_http_app(
         transport_security=TransportSecuritySettings(
             validate_host=False, allowed_origins=ALLOWED_ORIGINS
         )
     )
-    guarded = HostGuard(guard(app), names)
+    guarded = HostGuard(TokenGuard(app, token, users, open_to_all), names)
     await uvicorn.Server(uvicorn.Config(guarded, host=host, port=port)).serve()
 
 

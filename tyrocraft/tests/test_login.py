@@ -60,6 +60,7 @@ def test_the_cookie_and_the_headers(http: TestClient) -> None:
     _log_in(http, max_role="viewer")
     answer = http.get("/api/session")
     assert answer.json() == {
+        "login": True,
         "name": "alex",
         "role": "viewer",
         "super_admin": False,
@@ -170,7 +171,7 @@ def test_other_websites_change_nothing(http: TestClient) -> None:
     evil = {"origin": "http://evil.example"}  # logging the visitor in as somebody else
     assert http.post("/api/session", json={"token": "x"}, headers=evil).status_code == 403
     http.cookies.clear()
-    assert cancel() == 404  # without a session as before
+    assert cancel(origin="http://127.0.0.1") == 401
 
 
 def test_who_is_logged_in_starts_the_run(http: TestClient) -> None:
@@ -296,12 +297,10 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
     assert found["elsewhere"] == 200
 
 
-def test_the_studio_starts_without_a_place_for_users(
-    tmp_path: Path, monkeypatch: Any, capsys: Any
-) -> None:
+def test_the_studio_needs_a_place_for_users(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
     served = Mock()
     monkeypatch.setattr("uvicorn.run", served)
     (tmp_path / "access.sqlite").mkdir()
-    cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
-    assert served.called and "No login link" in capsys.readouterr().err
-    served.call_args.args[0].state.ctx.close()
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(tmp_path / "s.sqlite")])
+    assert not served.called and "users can't be kept" in capsys.readouterr().err

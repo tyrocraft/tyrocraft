@@ -3,6 +3,7 @@ which OpenAPI describes, and the client contract over HTTP reaches every JSON
 route with bodies that match their models."""
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Type
 
 import pytest
@@ -13,6 +14,7 @@ from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
+from tyrocraft.application.access import add_user, login_link  # noqa: E402
 from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.client import Client, HttpClient  # noqa: E402
@@ -143,13 +145,13 @@ class TestResponsesMatchTheirModels(ClientContract):
             routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
             assert routes - REACHED == set()
 
-    def test_a_browser_logs_in_and_out(self, client: HttpClient) -> None:
-        code = client.login_link(client.add_user("alex").user.name).path.rpartition("/")[2]
-        http = client.http
+    def test_a_browser_logs_in_and_out(self, tmp_path: Path) -> None:
+        app = create_app(tmp_path / "s.sqlite", login=True)
+        code = login_link(app.state.ctx, add_user(app.state.ctx, "alex").user.name).path[8:]
+        http = TestClient(checking(app), headers={"origin": "http://127.0.0.1"})
         assert http.post("/api/session", json={"code": code}).json()["name"] == "alex"
-        same = {"origin": "http://127.0.0.1"}
         assert http.get("/api/session").json()["name"] == "alex"
-        assert http.delete("/api/session", headers=same).json()["name"] is None
+        assert http.delete("/api/session").json()["name"] is None
 
     @pytest.fixture
     def client(self, project: Project) -> Iterator[Client]:

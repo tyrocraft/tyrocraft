@@ -42,7 +42,9 @@ def ctx(tmp_path: Path) -> Iterator[AppContext]:
     new = {**workflow, "workflow_id": "new"}
     calls = [(SAVE, {"workflow": new, "file": "new.json"})]
     llm = ScriptedLLM(_message(calls=calls), _answer(answer="done"))
-    app = create_app(tmp_path / "s.sqlite", tmp_path, llm_client=llm.client, default_model="m")
+    app = create_app(
+        tmp_path / "s.sqlite", tmp_path, llm_client=llm.client, default_model="m", login=True
+    )
     context: AppContext = app.state.ctx
     context.app, context.llm = app, llm  # type: ignore[attr-defined]
     access.add_user(context, "boss", "super_admin")
@@ -143,12 +145,13 @@ def test_only_the_frameworks_own_server_gets_the_token(ctx: AppContext) -> None:
 def test_a_request_cannot_say_who_starts_a_run(ctx: AppContext) -> None:
     from starlette.testclient import TestClient
 
-    http = TestClient(ctx.app)  # type: ignore[attr-defined]
+    token = access.create_token(ctx, "t", "alex").token
+    http = TestClient(ctx.app, headers={"authorization": f"Bearer {token}"})  # type: ignore[attr-defined]
     body = {"file": "ask.json", "input": {}, "dry_run": True}
     said = http.post("/api/runs", json={**body, "started_by": "boss"})
     assert said.status_code == 400
     run_id = http.post("/api/runs", json=body).json()["run_id"]
-    assert "started_by" not in http.get(f"/api/runs/{run_id}").json()
+    assert http.get(f"/api/runs/{run_id}").json()["started_by"] == "alex"
 
 
 def test_what_a_run_leads_to_has_its_starter(ctx: AppContext, tmp_path: Path) -> None:

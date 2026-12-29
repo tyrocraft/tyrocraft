@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..application.context import AppContext
-from ..application.errors import Unauthorized
+from ..application.errors import ApplicationError, Forbidden, NotFound, Unauthorized
 from ..application.roles import Caller, acting_as
 from ..application.run_tokens import RUN_TOKEN_PREFIX, run_caller
 
@@ -163,7 +163,7 @@ class LoginGuard:
             # nginx passes requests on with HTTP/1.0 unless told otherwise; no browser uses it
             if not mcp and (not is_local(request) or scope.get("http_version") == "1.0"):
                 error = "This Studio runs without a login (--no-login): only for this machine"
-                await _refuse(error, 403)(scope, receive, send)
+                await _refuse(Forbidden(error))(scope, receive, send)
                 return
             await self.app(scope, receive, send)
             return
@@ -175,19 +175,20 @@ class LoginGuard:
             with_cookie = find is not None and "authorization" not in request.headers
             if changes and (with_cookie or (own and by_page)) and from_another_site(request):
                 error = "Another website can't change anything here"
-                await _refuse(error, 403)(scope, receive, send)
+                await _refuse(Forbidden(error))(scope, receive, send)
                 return
             if find is None:
                 raise Unauthorized(HOW_TO_LOG_IN)
             person = await run_in_threadpool(find)
-        except Unauthorized as e:
+        except (Unauthorized, NotFound) as e:
             if own:
                 await self.app(scope, receive, send)
             else:
-                await _refuse(e.message, 401)(scope, receive, send)
+                await _refuse(e)(scope, receive, send)
             return
+        scope[CALLER], scope[FIND_CALLER] = person, find
         with acting_as(person):
-            await self.app({**scope, CALLER: person, FIND_CALLER: find}, receive, send)
+            await self.app(scope, receive, send)
 
     def _how(self, request: Request, mcp: bool) -> Optional[Callable[[], Caller]]:
         """How to find out who sent the request; None if it doesn't say."""
@@ -201,18 +202,23 @@ class LoginGuard:
 
 def bearer(ctx: AppContext, header: str, mcp: bool = False) -> Caller:
     """The caller by the ``Authorization`` header: whose personal token it is, or for the MCP
-    server also whose run's. Raises ``Unauthorized``."""
+    server also whose run's. Raises ``Unauthorized``; for the MCP server also ``NotFound`` without
+    a role in the group, as already its list of tools names workflows."""
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer":
         raise Unauthorized(HOW_TO_LOG_IN)
     if mcp and token.strip().startswith(RUN_TOKEN_PREFIX):
         return replace(run_caller(ctx, token.strip()), mcp=True)
-    return replace(ctx.access.authenticate(token.strip()), mcp=mcp)
+    person = replace(ctx.access.authenticate(token.strip()), mcp=mcp)
+    if mcp:
+        person.check("list_workflows", ctx.group)
+    return person
 
 
-def _refuse(error: str, status: int) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
-    return JSONResponse({"error": error}, status, headers)
+def _refuse(error: ApplicationError) -> JSONResponse:
+    if isinstance(error, Unauthorized):
+        return JSONResponse({"error": error.message}, 401, {"WWW-Authenticate": "Bearer"})
+    return JSONResponse({"error": error.message}, 404 if isinstance(error, NotFound) else 403)
 
 
 def _safely(send: Send, no_store: bool) -> Send:
@@ -264,8 +270,8 @@ class TokenGuard:
             if self.ctx is None or not header:
                 raise Unauthorized(f"A bearer token is needed: {tokens}")
             person = await run_in_threadpool(bearer, self.ctx, header, True)
-        except Unauthorized as e:
-            await _refuse(e.message, 401)(scope, receive, send)
+        except (Unauthorized, NotFound) as e:
+            await _refuse(e)(scope, receive, send)
             return
         with acting_as(person):
             await self.app(scope, receive, send)

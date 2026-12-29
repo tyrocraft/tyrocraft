@@ -87,7 +87,7 @@ def test_runs_and_build(run: Cli, project: Project) -> None:
     assert run.json("runs", "get", run_id)["status"] == "succeeded"
     assert run.json("runs", "node", run_id, node_run_id)["node_run_id"] == node_run_id
     assert run("runs", "cancel", run_id, "--responder", "alex")[0] == 4
-    assert run("runs", "cancel", run_id)[0] == 2  # --responder is required (argparse)
+    assert run("runs", "cancel", run_id)[0] == 6  # without a login, a name is needed
     assert run("runs", "start", FILE, "--input", inputs)[0] == 4  # no LLM: Unavailable
     (project.root / "workflows" / "free.json").write_text(json.dumps(MODEL_FREE))
     free = run.json("runs", "start", "free.json", "--input", '{"given": {"a": 1}}')

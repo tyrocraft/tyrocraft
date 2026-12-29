@@ -141,6 +141,7 @@ def _demo_studio(folder: Path) -> Iterator[tuple[str, Dict[str, str]]]:
         workflows,
         llm_client=_DemoClient(),
         default_model="demo-model",
+        login=False,
     )
     # As from this machine: the Studio refuses other names
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 0)) as client:
