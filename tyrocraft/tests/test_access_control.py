@@ -280,8 +280,8 @@ def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -
         with HttpClient(url) as client, pytest.raises(Exception, match="super_admin"):
             client.list_users()
     monkeypatch.delenv(tokens.TOKEN_VARIABLE)
-    assert tokens.token_for("http://elsewhere.example:8765") is None
-    assert tokens.token_for(url.replace("http://", "https://")) is None
+    assert tokens.kept_token("http://elsewhere.example:8765") is None
+    assert tokens.kept_token(url.replace("http://", "https://")) is None
 
 
 def test_mcp_over_http_takes_personal_tokens(app: Any) -> None:

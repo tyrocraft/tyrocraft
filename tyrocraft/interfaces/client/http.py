@@ -4,6 +4,7 @@
 the Studio REST API, on :mod:`httpx`."""
 
 import json
+import os
 import re
 from typing import Any, Dict, Generator, Optional, Type, TypeVar
 from urllib.parse import unquote
@@ -22,7 +23,7 @@ from tyrocraft.application.errors import (
     Unavailable,
 )
 from tyrocraft.interfaces.client.protocol import AsyncClient, Call, Client
-from tyrocraft.interfaces.client.tokens import TOKEN_VARIABLE, kept_token, token_for
+from tyrocraft.interfaces.client.tokens import LOOPBACK, TOKEN_VARIABLE, kept_token
 
 # Error status -> error class, the inverse of ``interfaces.api.base.ERROR_STATUS``. 409 is both
 # ``Conflict`` and ``Unavailable`` there; it comes back as ``Conflict``.
@@ -35,8 +36,6 @@ ERRORS: Dict[int, Type[ApplicationError]] = {
     422: Invalid,
 }
 
-#: The addresses of ``localhost``
-LOOPBACK = ("127.0.0.1", "::1")
 #: What to do if the token that the Studio keeps for commands isn't enough
 KEPT_IS_LIMITED = (
     ". The token that tyrocraft studio keeps for your commands is an admin's at most: run the "
@@ -103,12 +102,14 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
 def _options(
     base_url: str, timeout: float, token: Optional[str], group: Optional[str]
 ) -> Dict[str, Any]:
-    url = _address(httpx.URL(base_url))
-    options: Dict[str, Any] = {"base_url": url, "timeout": timeout}
-    if token:
+    url = httpx.URL(base_url)
+    options: Dict[str, Any] = {"timeout": timeout}
+    if token := token or os.environ.get(TOKEN_VARIABLE, "").strip():
         options["headers"] = {"Authorization": f"Bearer {token}"}
     elif not url.userinfo:  # else httpx sends that
-        options["auth"] = _TokenFor(str(url))
+        url = _address(url)
+        options["auth"] = _KeptToken(str(url))
+    options["base_url"] = url
     if url.host in ("localhost", *LOOPBACK):  # no proxy of the environment gets the token
         options["mounts"] = {f"all://{url.netloc.decode()}": None}
     if group is not None:
@@ -119,22 +120,22 @@ def _options(
 def _address(url: httpx.URL) -> httpx.URL:
     """``url``, with the address of the Studio that keeps a token instead of ``localhost``: at the
     other address of that name, a program of somebody else may listen."""
-    if url.host == "localhost":
+    if url.host == "localhost" and not kept_token(str(url)):
         for host in LOOPBACK:
             if kept_token(str(there := url.copy_with(host=host))):
                 return there
     return url
 
 
-class _TokenFor(httpx.Auth):
-    """Sends the token for the Studio at ``url`` as it is with each request: a kept one is renewed
+class _KeptToken(httpx.Auth):
+    """Sends the kept token for the Studio at ``url`` as it is with each request: it is renewed
     while a client is open, such as ``tyrocraft mcp --server``."""
 
     def __init__(self, url: str) -> None:
         self.url = url
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
-        if token := token_for(self.url):
+        if "Authorization" not in request.headers and (token := kept_token(self.url)):
             request.headers["Authorization"] = f"Bearer {token}"
         yield request
 
@@ -149,7 +150,7 @@ class HttpClient(Client):
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
-            :func:`~.tokens.token_for` at each request
+            ``TYROCRAFT_TOKEN``, else the one that the Studio keeps (:mod:`~.tokens`)
         group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
@@ -197,7 +198,7 @@ class AsyncHttpClient(AsyncClient):
             in-process app; :meth:`close` closes it
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
-            :func:`~.tokens.token_for` at each request
+            ``TYROCRAFT_TOKEN``, else the one that the Studio keeps (:mod:`~.tokens`)
         group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:

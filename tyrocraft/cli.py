@@ -40,6 +40,7 @@ from datetime import timedelta
 from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -331,19 +332,15 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     app = _studio_app(parser, args)
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     url = f"http://{address}:{args.port}"
-    stopped = threading.Event()
+    stopped = _Stopped()
     keeper = threading.Thread(target=_keep_token, args=(app.state.ctx, url, stopped), daemon=True)
 
-    def stop() -> None:
-        if not stopped.is_set():  # a second signal may come while this thread sets it
-            stopped.set()
-
     def end_token() -> None:
-        stop()
+        stopped.set()
         if keeper.ident is not None:  # it was started
             keeper.join(END_TOKEN_SECONDS)
             if keeper.is_alive():
-                print(f"{_MAY_WORK.format(url)}: this takes too long", file=sys.stderr)
+                _warn(f"{_MAY_WORK.format(url)}: this takes too long")
 
     with _cleaning_up(end_token):
         if not args.no_login:
@@ -351,7 +348,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         # With a trusted proxy, the address of the connection itself counts
         options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
         started = (lambda: None) if args.no_login else keeper.start
-        _serve(app, started, stop, host=args.host, port=args.port, **options)
+        _serve(app, started, stopped.set, host=args.host, port=args.port, **options)
 
 
 def _serve(
@@ -414,7 +411,30 @@ END_TOKEN_SECONDS = 10.0
 _MAY_WORK = "The token for commands with --server {} may work for another day"
 
 
-def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
+class _Stopped:
+    """Whether the Studio has stopped, for the one thread that waits for it. A signal can say so
+    while the one before does: a ``threading.Event`` would wait for itself then."""
+
+    def __init__(self) -> None:
+        self._said: SimpleQueue[None] = SimpleQueue()
+
+    def set(self) -> None:
+        self._said.put(None)
+
+    def wait(self, seconds: float) -> bool:
+        try:
+            self._said.get(timeout=seconds)
+        except Empty:
+            return False
+        return True
+
+
+def _warn(text: str) -> None:
+    with suppress(OSError):  # the terminal may be gone
+        print(text, file=sys.stderr)
+
+
+def _keep_token(ctx: Any, url: str, stopped: _Stopped) -> None:
     """Keep a token for the commands of whoever started the Studio, and renew it, until the Studio
     has ``stopped``: then it is revoked and removed."""
     from .application.access import now, renew_local_token, revoke_local_tokens
@@ -434,12 +454,12 @@ def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
         except Exception as e:  # also the database's own; the next time it may work again
             before, said = said, str(e) or type(e).__name__
             if said != before:
-                print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}", file=sys.stderr)
+                _warn(f"Commands with --server {url} need TYROCRAFT_TOKEN: {said}")
     for end in (partial(revoke_local_tokens, ctx, made), partial(forget_token, url, made)):
         try:
             end()
         except Exception as e:
-            print(f"{_MAY_WORK.format(url)}: {e}", file=sys.stderr)
+            _warn(f"{_MAY_WORK.format(url)}: {e}")
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -722,21 +742,28 @@ def _cleaning_up(clean_up: Callable[[], None]) -> Iterator[None]:
     sends it on once it has stopped) or SIGHUP (a closed terminal). They end the process as ever
     then. One that is ignored, as with nohup, stays so."""
 
-    def end(number: int, _: Any) -> None:
+    def clean_up_once() -> None:
+        """Another signal would start it again inside itself: a closed terminal can send two."""
+        for number in handled:
+            signal.signal(number, signal.SIG_IGN)
         clean_up()
+
+    def end(number: int, _: Any) -> None:
+        clean_up_once()
         signal.signal(number, signal.SIG_DFL)
         signal.raise_signal(number)
 
-    numbers = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]  # Windows
-    if os.getpid() == 1:  # in a container: they don't end it
-        numbers = []
+    names: Sequence[str] = ("SIGTERM", "SIGHUP")
+    if os.getpid() == 1 or threading.current_thread() is not threading.main_thread():
+        names = ()  # they don't end the first process of a container; a thread can't handle them
+    numbers = [getattr(signal, name) for name in names if hasattr(signal, name)]  # Windows
     handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
     for number in handled:
         signal.signal(number, end)
     try:
         yield
     finally:
-        clean_up()
+        clean_up_once()
         for number in handled:
             signal.signal(number, signal.SIG_DFL)
 

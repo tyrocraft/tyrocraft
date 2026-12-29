@@ -12,6 +12,8 @@ from tyrocraft.core.user_folder import config_folder, only_one_process, write_pr
 
 #: The environment variable with a personal token
 TOKEN_VARIABLE = "TYROCRAFT_TOKEN"
+#: The addresses of ``localhost``
+LOOPBACK = ("127.0.0.1", "::1")
 
 
 def _file() -> Path:
@@ -43,14 +45,13 @@ def _kept() -> Dict[str, Any]:
     return kept if isinstance(kept, dict) else {}
 
 
-def token_for(url: str) -> Optional[str]:
-    """The token for the Studio at ``url``; a kept one only goes to the server it is for."""
-    return os.environ.get(TOKEN_VARIABLE, "").strip() or kept_token(url)
-
-
 def kept_token(url: str) -> Optional[str]:
-    """The token that the Studio at ``url`` keeps for the commands of whoever started it."""
-    return _kept().get(_origin(url))
+    """The token that the Studio at ``url`` keeps for the commands of whoever started it: for that
+    server only. One that was started with ``--host localhost`` is at both its addresses."""
+    kept, server = _kept(), _origin(url)
+    if server not in kept and (host := urlsplit(url).hostname) in LOOPBACK:
+        server = server.replace(str(host), "localhost")
+    return kept.get(server)
 
 
 def keep_token(url: str, token: str) -> None:

@@ -675,12 +675,14 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
 LOCAL_TOKEN = "commands on the server, for"
 #: How long it is valid, if the Studio ends without :func:`revoke_local_tokens`
 LOCAL_TOKEN_LASTS = timedelta(hours=24)
+#: How long the one before goes on: a command may be using it. More than the hour until the next
+#: one, as Studios of one PostgreSQL store on several machines can have the same address
+LOCAL_TOKEN_GRACE = timedelta(minutes=65)
 
 
 def renew_local_token(ctx: "AppContext", url: str) -> str:
     """A new token for the commands of whoever runs the server (:func:`local_user`) at ``url``: a
-    project may have several. It is in a file, so it is limited to the role admin. The one from
-    before ends an hour later, as a command may be using it."""
+    project may have several. It is in a file, so it is limited to the role admin."""
     user = local_user(ctx)
     store = ctx.access.store(create=True)
     assert user is not None and store is not None
@@ -688,7 +690,7 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
         old = {"user_id": user["user_id"], "name": f"{LOCAL_TOKEN} {url}", "local": True}
         for token in store.find("tokens", old):
             if token["expires_at"] is None or not _is_past(token["expires_at"]):
-                soon = min(token["expires_at"] or "9", (now() + timedelta(hours=1)).isoformat())
+                soon = min(token["expires_at"] or "9", (now() + LOCAL_TOKEN_GRACE).isoformat())
                 store.update_one("tokens", {"token_id": token["token_id"]}, {"expires_at": soon})
             else:
                 store.delete("tokens", {"token_id": token["token_id"]})

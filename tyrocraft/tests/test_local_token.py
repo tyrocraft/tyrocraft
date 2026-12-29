@@ -90,7 +90,7 @@ def clock(monkeypatch: Any) -> Clock:
 def test_commands_act_as_an_admin_at_most(app: Any, ctx: AppContext, monkeypatch: Any) -> None:
     with serving(app, monkeypatch) as url:
         tokens.keep_token(url, access.renew_local_token(ctx, url))
-        kept = tokens.token_for(url)
+        kept = tokens.kept_token(url)
         assert kept is not None
         with HttpClient(url) as client:
             assert client.list_runs().runs == []
@@ -155,15 +155,47 @@ def test_a_login_in_the_address_is_sent_as_before() -> None:
     assert sent == ["Basic YW5uOnB3", "Bearer tyro_kept", None]
 
 
+def test_a_login_of_ones_own_goes_first(monkeypatch: Any) -> None:
+    sent: List[Any] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"runs": [], "workflow_ids": []})
+
+    def client() -> HttpClient:
+        made = HttpClient(URL)
+        made.http._transport = httpx.MockTransport(answer)
+        return made
+
+    tokens.keep_token(URL, "tyro_kept")
+    with client() as mine:
+        mine.http.get("/", headers={"Authorization": "Bearer mine"})
+        mine.http.headers["Authorization"] = "Bearer mine"
+        mine.list_runs()
+    monkeypatch.setenv(tokens.TOKEN_VARIABLE, "tyro_ann")
+    with client() as ann:
+        assert ann.http.headers["Authorization"] == "Bearer tyro_ann"
+        monkeypatch.setenv(tokens.TOKEN_VARIABLE, "tyro_bob")
+        with client() as bob:
+            ann.list_runs()
+            bob.list_runs()
+        monkeypatch.delenv(tokens.TOKEN_VARIABLE)
+        ann.list_runs()
+    names = ["mine", "mine", "tyro_ann", "tyro_bob", "tyro_ann"]
+    assert sent == [f"Bearer {name}" for name in names]
+
+
 def test_localhost_is_the_studio_that_keeps_the_token(monkeypatch: Any) -> None:
     """At the other address of that name, somebody else may listen."""
     monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
     tokens.keep_token("http://127.0.0.1:1", "tyro_four")
     tokens.keep_token("http://[::1]:2", "tyro_six")
+    tokens.keep_token("http://localhost:4", "tyro_both")
     for given, connected in {
         "http://localhost:1": "http://127.0.0.1:1",
         "http://localhost:2": "http://[::1]:2",
         "http://localhost:3": "http://localhost:3",
+        "http://localhost:4": "http://localhost:4",
         "https://localhost:1": "https://localhost:1",
         "http://studio.example:1": "http://studio.example:1",
     }.items():
@@ -172,7 +204,9 @@ def test_localhost_is_the_studio_that_keeps_the_token(monkeypatch: Any) -> None:
             assert str(url) == connected
             by_proxy = client.http._transport_for_url(url) is not client.http._transport
             assert by_proxy is ("studio.example" in given)
-    assert tokens.token_for("http://[::1]:1") is None
+    kept = [tokens.kept_token(f"http://{host}:4") for host in ("localhost", "127.0.0.1", "[::1]")]
+    assert kept == ["tyro_both"] * 3
+    assert tokens.kept_token("http://[::1]:1") is None
 
 
 def test_a_session_ends_when_its_token_is_shortened(ctx: AppContext, clock: Clock) -> None:
@@ -225,7 +259,8 @@ def test_it_lasts_a_day_if_the_studio_is_killed(ctx: AppContext) -> None:
     assert _stored(ctx)[0]["expires_at"] == stored["expires_at"]
     access.renew_local_token(ctx, URL)
     soon = {t["hash"]: t["expires_at"] for t in _stored(ctx)}[access.digest(token)]
-    assert access.datetime.fromisoformat(soon) - access.now() <= timedelta(hours=1)
+    assert access.datetime.fromisoformat(soon) - access.now() <= access.LOCAL_TOKEN_GRACE
+    assert access.LOCAL_TOKEN_GRACE > cli.RENEW_TOKEN_EVERY + timedelta(minutes=1)
 
 
 def test_the_token_of_another_studio_stays(ctx: AppContext, clock: Clock) -> None:
@@ -383,6 +418,70 @@ def test_a_token_that_cant_be_ended_in_time_is_said(
     cli.main(["studio", "--no-browser", "--store", str(tmp_path / "s.sqlite")])
     go_on.set()
     assert "may work for another day" in capsys.readouterr().err
+
+
+def test_a_second_signal_doesnt_disturb_the_end(tmp_path: Path) -> None:
+    """A closed terminal can send SIGHUP twice: from the system and from the shell."""
+    script = f"""
+import signal, sys
+from tyrocraft import cli
+stopped = cli._Stopped()
+def clean_up():
+    signal.raise_signal(signal.SIGHUP)
+    signal.raise_signal(signal.SIGTERM)
+    stopped.set()
+    open({str(tmp_path / "ended")!r}, "a").write("once ")
+with cli._cleaning_up(clean_up):
+    signal.raise_signal(signal.SIGHUP)
+    sys.exit("it goes on")
+"""
+    ended = subprocess.run([sys.executable, "-c", script], preexec_fn=_no_ignored, timeout=60)
+    assert ended.returncode == -signal.SIGHUP
+    assert (tmp_path / "ended").read_text() == "once "
+
+
+def test_whether_it_stopped_can_be_said_within_itself() -> None:
+    """As by a signal at any moment of the one before."""
+    stopped = cli._Stopped()
+    assert stopped.wait(0) is False
+    before = signal.signal(signal.SIGALRM, lambda *_: stopped.set())
+    signal.setitimer(signal.ITIMER_REAL, 0.0001, 0.0001)
+    try:
+        for _ in range(20_000):
+            stopped.set()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert stopped.wait(0) is True
+
+
+def test_a_studio_can_be_started_in_a_thread(tmp_path: Path, monkeypatch: Any) -> None:
+    served: List[Any] = []
+    monkeypatch.setattr(cli, "_serve", lambda *given, **_: served.append(given))
+    command = ["studio", "--no-browser", "--store", str(tmp_path / "s.sqlite")]
+    thread = threading.Thread(target=cli.main, args=(command,))
+    thread.start()
+    thread.join(60)
+    assert served
+
+
+def test_a_terminal_that_is_gone_doesnt_keep_the_token(
+    ctx: AppContext, clock: Clock, monkeypatch: Any
+) -> None:
+    class Gone:
+        def write(self, _: str) -> None:
+            raise OSError(5, "Input/output error")
+
+    def fails(*_: Any) -> None:
+        raise RuntimeError("the database is away")
+
+    def an_hour_later() -> None:
+        monkeypatch.setattr(sys, "stderr", Gone())
+        monkeypatch.setattr(access, "renew_local_token", fails)
+        clock.later(hours=1)
+
+    clock.keep_token(ctx, an_hour_later, lambda: None)
+    assert tokens.kept_token(URL) is None and _stored(ctx) == []
 
 
 def _no_ignored() -> None:
