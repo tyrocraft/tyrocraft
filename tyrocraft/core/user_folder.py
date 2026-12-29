@@ -1,7 +1,11 @@
-"""Where this account keeps what belongs into no project: the key of its stores, its tokens."""
+"""Files of this account: what belongs into no project (the key of its stores, its tokens), and
+changes of files that only one process may make at a time."""
 
+import contextlib
 import os
+import sys
 from pathlib import Path
+from typing import Iterator
 
 
 def config_folder() -> Path:
@@ -28,3 +32,14 @@ def write_private(path: Path, text: str, replace: bool = True) -> bool:
     finally:
         new.unlink(missing_ok=True)
     return True
+
+
+@contextlib.contextmanager
+def only_one_process(lock: Path) -> Iterator[None]:
+    """A block that other processes, and other threads, wait for. ``lock`` stays as a file."""
+    with lock.open("a") as file:
+        if sys.platform != "win32":
+            import fcntl
+
+            fcntl.flock(file, fcntl.LOCK_EX)  # ends when the file is closed
+        yield

@@ -6,10 +6,12 @@ password hash wouldn't add anything. What is changed, and by whom, is kept in ``
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import uuid
 from dataclasses import replace
@@ -23,12 +25,12 @@ from ..core.nosql_engine import (
     SQLCIPHER_SCHEME,
     SQLITE_SCHEME,
     NoSQLEngine,
-    copy_store,
     is_open_store,
     is_sqlite_store,
     open_store,
     store_file,
 )
+from ..core.user_folder import only_one_process
 from . import models
 from .errors import (
     ApplicationError,
@@ -123,20 +125,43 @@ def _as_it_is(location: str) -> str:
 
 
 def _encrypt(location: str) -> bool:
-    """Encrypt the users of a project that was moved to an encrypted store; whether it did."""
+    """Encrypt the users of a project that was moved to an encrypted store; whether it did.
+
+    Raises:
+        Unavailable: Another process uses them: what it writes meanwhile would be lost
+    """
     file = Path(store_file(location))
-    if not location.startswith(SQLCIPHER_SCHEME) or not file.stat().st_size:
+    if not location.startswith(SQLCIPHER_SCHEME):
         return False
-    if is_open_store(file) or not is_sqlite_store(file):
-        return False
-    new = file.with_name(f".{file.name}.encrypted")
-    new.unlink(missing_ok=True)
-    os.close(os.open(new, os.O_CREAT, 0o600))
-    with open_store(file) as plain, open_store(f"{SQLCIPHER_SCHEME}{new}") as encrypted:
-        copy_store(plain, encrypted)
-    os.replace(new, file)
-    for rest in ("-wal", "-shm"):
-        file.with_name(file.name + rest).unlink(missing_ok=True)
+    with only_one_process(file.with_name(f".{file.name}.lock")):  # look, convert and replace
+        if not file.stat().st_size or is_open_store(file) or not is_sqlite_store(file):
+            return False
+        plain = sqlite3.connect(file, isolation_level=None, timeout=5)
+        try:
+            # Only possible without other connections; it folds the -wal into the file, too
+            if plain.execute("PRAGMA journal_mode = DELETE").fetchone()[0] != "delete":
+                raise sqlite3.OperationalError("in use")
+            plain.execute("BEGIN EXCLUSIVE")
+            documents: Dict[str, List[Dict[str, Any]]] = {}
+            for collection, text in plain.execute("SELECT collection, doc FROM documents"):
+                documents.setdefault(collection, []).append(json.loads(text))
+            new = file.with_name(f".{file.name}.encrypted")
+            new.unlink(missing_ok=True)
+            os.close(os.open(new, os.O_CREAT, 0o600))
+            with open_store(f"{SQLCIPHER_SCHEME}{new}") as encrypted, encrypted.transaction():
+                for collection, found in documents.items():
+                    encrypted.drop_collection(collection)  # the new store has its format already
+                    encrypted.insert_many(collection, found, keep_metadata=True)
+            with new.open("rb") as written:
+                os.fsync(written.fileno())
+            os.replace(new, file)
+        except sqlite3.OperationalError as e:
+            raise Unavailable(
+                f"{file} has to be encrypted, as the project's store is, but another process uses "
+                f"it ({e}): stop the Studio and all commands of the project first"
+            ) from e
+        finally:
+            plain.close()
     logger.info("%s is encrypted now, as the project's store", file)
     return True
 

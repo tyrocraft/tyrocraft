@@ -8,9 +8,10 @@ The Studio asks everybody to [log in](access.md). Other machines should reach it
 
 ```bash
 docker build -t tyrocraft .
-openssl rand -hex 32 > store.key && chmod 644 store.key   # the container's user has to read it
+mkdir -p ~/tyrocraft-key && (umask 077 && openssl rand -hex 32 > ~/tyrocraft-key/store.key)
+sudo chown 10001 ~/tyrocraft-key/store.key   # the user in the image, who has to read it
 docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
-  -v "$PWD/store.key:/run/secrets/tyrocraft_store_key:ro" \
+  -v ~/tyrocraft-key/store.key:/run/secrets/tyrocraft_store_key:ro \
   -e OPENAI_API_KEY tyrocraft
 ```
 
@@ -81,6 +82,7 @@ services:
   worker:
     image: tyrocraft
     command: [worker, --settings, /data/studio.json]
+    depends_on: {studio: {condition: service_healthy}}  # it creates the project of a new volume
     secrets: [tyrocraft_store_key]
     environment: [OPENAI_API_KEY]
     healthcheck: {disable: true}
@@ -90,7 +92,7 @@ services:
 volumes:
   data:
 secrets:
-  tyrocraft_store_key: {file: ./store.key}
+  tyrocraft_store_key: {file: ~/tyrocraft-key/store.key}
 ```
 
 - All of them share one store, which has to be SQLite **on a local disk of one machine**: SQLite's locks don't work reliably on network drives.

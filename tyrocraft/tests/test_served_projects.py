@@ -19,7 +19,7 @@ from starlette.testclient import TestClient  # noqa: E402
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import Conflict  # noqa: E402
+from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import load_settings  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
 from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, key_file  # noqa: E402
@@ -215,6 +215,73 @@ def test_a_project_with_files_is_for_one_person(home: Path, monkeypatch: Any) ->
         access.add_user(ctx, "bo", "runner")
     assert access.local_user(ctx) is not None  # whoever starts the Studio gets in
     ctx.close()
+
+
+def _plain_users(count: int) -> Path:
+    """A served project whose users aren't encrypted yet."""
+    cli.main(["init", "--served", "p"])
+    ctx = AppContext.from_settings("sqlite:///p/x.sqlite", settings_path=Path("p/studio.json"))
+    store = ctx.access.store(create=True)
+    assert store is not None
+    store.insert_many("users", [{"user_id": str(n), "name": f"user{n}"} for n in range(count)])
+    ctx.close()
+    return Path("p/access.sqlite").resolve()
+
+
+def test_processes_that_encrypt_the_users_at_once(home: Path) -> None:
+    file = _plain_users(2000)
+    script = (
+        "import sys; from tyrocraft.application.access import Access\n"
+        "print(Access(sys.argv[1]).store().count('users'))"
+    )
+    command = [sys.executable, "-c", script, f"sqlcipher:///{file}"]
+    started = [
+        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(4)
+    ]
+    for process in started:
+        out, err = process.communicate(timeout=60)
+        assert out.strip() == "2000", err
+    assert b"user1999" not in file.read_bytes()
+
+
+def test_users_in_use_are_not_encrypted(home: Path) -> None:
+    file = _plain_users(1)
+    script = (
+        "import sys, time; from tyrocraft.core.nosql_engine import open_store\n"
+        "s = open_store(sys.argv[1]); print('open', flush=True); sys.stdin.read()\n"
+        "s.insert('users', {'name': 'late'})"
+    )
+    other = subprocess.Popen(
+        [sys.executable, "-c", script, str(file)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert other.stdout is not None
+    assert other.stdout.readline() == "open\n"
+    users = access.Access(f"sqlcipher:///{file}")
+    with pytest.raises(Unavailable, match="another process uses"):
+        users.store()
+    other.communicate("", timeout=30)
+    store = users.store()
+    assert store is not None and store.count("users") == 2
+    users.close()
+
+
+def test_only_the_studio_creates_a_project_that_is_named(home: Path, capsys: Any) -> None:
+    for command in (["worker"], ["users", "add", "alex"]):
+        with pytest.raises(SystemExit):
+            cli.main([*command, "--settings", "typo/studio.json"])
+        assert "store: not set" in capsys.readouterr().err
+    assert not Path("typo").exists()
+
+
+def test_an_empty_file_is_no_earlier_store(home: Path) -> None:
+    Path("p").mkdir()
+    Path("p/studio.sqlite").touch()
+    cli.main(["init", "--served", "p"])
+    assert load_settings(Path("p/studio.json")).store == "sqlcipher:///studio.sqlite"
 
 
 def test_users_stay_encrypted_when_the_store_is_not_any_more(home: Path) -> None:

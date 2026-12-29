@@ -697,7 +697,7 @@ def _from_studio_options(
     settings_path: Optional[Path]
     if args.settings:
         settings_path = args.settings
-        if args.store is None and args.command in ("studio", "worker"):
+        if args.store is None and args.command == "studio":
             _create_served(parser, args.settings)
     elif args.store:
         settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE

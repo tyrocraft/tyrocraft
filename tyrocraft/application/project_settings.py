@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -676,7 +677,7 @@ def save_settings(path: Path, settings: StudioSettings) -> None:
 
 def _write(path: Path, document: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
 
@@ -700,13 +701,15 @@ def create_served_project(path: Path, store: str = "studio.sqlite") -> Optional[
     if settings.store is not None:
         return None
     file = path.parent / store
-    earlier = file.is_file() and is_sqlite_store(file)
+    earlier = file.is_file() and file.stat().st_size > 0 and is_sqlite_store(file)
     settings.store = f"{SQLITE_SCHEME if earlier else SQLCIPHER_SCHEME}{store}"
     settings.assets = settings.assets or "store"
     if earlier:
         save_settings(path, settings)
         return None
-    if file.exists():  # encrypted: its key is somewhere, a new one would only hide that
+    if (
+        file.exists() and file.stat().st_size
+    ):  # encrypted: its key is somewhere, a new one would only hide that
         store_key()
         made = False
     else:
