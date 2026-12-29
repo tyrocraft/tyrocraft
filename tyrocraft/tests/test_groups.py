@@ -709,6 +709,10 @@ def test_schedules_and_workers_of_each_group(ctx: AppContext, tmp_path: Path) ->
 def test_a_limit_for_all_groups_together(ctx: AppContext) -> None:
     ctx.groups.max_jobs = 1
     projects = [_in(ctx, name) for name in ("default", "sales", "support")]
+    deadline = time.monotonic() + 20
+    while runs.get_run(projects[1], ctx.run_id).status != "suspended":  # type: ignore[attr-defined]
+        assert time.monotonic() < deadline  # its question is there a moment before
+        time.sleep(0.02)
     assert not ctx.groups.full()  # what waits for a person doesn't count
     active = projects[0].active_jobs
     projects[0].active_jobs = lambda: 1  # type: ignore[method-assign]
