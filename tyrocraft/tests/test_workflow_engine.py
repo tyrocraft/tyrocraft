@@ -3354,8 +3354,8 @@ class TestExecutionStrategies:
         }
 
         workflow_input = {"text": "test"}
-        # Set very short timeout
-        result = engine.execute(workflow, workflow_input, timeout_seconds=0.001)
+        # Shorter than any run: the double answers at once
+        result = engine.execute(workflow, workflow_input, timeout_seconds=1e-9)
 
         # Should timeout
         assert not result.success

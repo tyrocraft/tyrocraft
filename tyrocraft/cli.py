@@ -289,14 +289,25 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     import uvicorn
 
     print(f"Workflow Studio on http://{args.host}:{args.port}")
+    stopped = threading.Event()
     if not args.no_login:
-        _show_login(parser, app.state.ctx, f"http://{address}:{args.port}", args.no_browser)
-    uvicorn.run(app, host=args.host, port=args.port)
+        url = f"http://{address}:{args.port}"
+        _show_login(parser, app.state.ctx, url, args.no_browser, stopped)
+    try:
+        uvicorn.run(app, host=args.host, port=args.port)
+    finally:
+        stopped.set()
 
 
-def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool) -> None:
+def _show_login(
+    parser: argparse.ArgumentParser,
+    ctx: Any,
+    url: str,
+    no_browser: bool,
+    stopped: threading.Event,
+) -> None:
     """Log whoever starts the Studio in: open their browser with a one-time link, or print it,
-    and keep a token for their commands."""
+    and keep a token for their commands until the Studio has ``stopped``."""
     from .application.access import local_user
 
     try:
@@ -306,7 +317,7 @@ def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser:
         code, _ = ctx.access.add_link(user["user_id"])
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
         parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
-    threading.Thread(target=_keep_token, args=(ctx, url), daemon=True).start()
+    threading.Thread(target=_keep_token, args=(ctx, url, stopped), daemon=True).start()
     link = f"{url}/#/login/{code}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -325,19 +336,19 @@ def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser:
     threading.Thread(target=open_browser, daemon=True).start()
 
 
-def _keep_token(ctx: Any, url: str) -> None:
+def _keep_token(ctx: Any, url: str, stopped: threading.Event) -> None:
     """Keep a token for the commands of whoever started the Studio, and renew it daily."""
     from .application.access import renew_local_token
     from .interfaces.client.tokens import keep_token
 
-    time.sleep(1)  # if the port is taken, the process has ended by then: another Studio has it
-    while True:
+    wait = 1.0  # if the port is taken, the Studio has stopped by then: another one has it
+    while not stopped.wait(wait):
         try:
             keep_token(url, renew_local_token(ctx, url))
         except (OSError, sqlite3.Error, ValueError) as e:
             print(f"Commands with --server {url} need TYROCRAFT_TOKEN: {e}", file=sys.stderr)
             return
-        time.sleep(24 * 3600)
+        wait = 24 * 3600
 
 
 def _init(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
