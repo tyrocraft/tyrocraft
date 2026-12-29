@@ -3,6 +3,7 @@ made with, and no longer than the server allows."""
 
 import json
 import re
+from contextlib import contextmanager
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,9 @@ from tyrocraft.application.errors import (  # noqa: E402
     Unauthorized,
     Unavailable,
 )
+from tyrocraft.application.project_settings import SettingsError  # noqa: E402
 from tyrocraft.application.roles import acting_as  # noqa: E402
+from tyrocraft.core.nosql_engine import open_store, same_store  # noqa: E402
 from tyrocraft.interfaces.api import base  # noqa: E402
 from tyrocraft.interfaces.client.protocol import Operations  # noqa: E402
 from tyrocraft.interfaces.commands import RENDER  # noqa: E402
@@ -571,6 +574,194 @@ def test_a_process_with_folders_of_its_own_keeps_to_the_limit(ctx: AppContext) -
         assert json.loads(path.read_text())["max_token_days"] == 5
     finally:
         own.close()
+
+
+@contextmanager
+def _opened(path: Path) -> Iterator[AppContext]:
+    opened = AppContext.from_settings(settings_path=path)
+    try:
+        yield opened
+    finally:
+        opened.close()
+
+
+@pytest.mark.parametrize("folders", [True, False])
+def test_a_process_with_another_store_keeps_to_the_limit(ctx: AppContext, folders: bool) -> None:
+    """``--store other``, also with ``--workflows own``: it has the users of the server."""
+    path = ctx.settings_path
+    assert path is not None
+    (folder := path.parent / "own").mkdir()
+    other = AppContext.from_settings(
+        f"sqlcipher:///{path.parent / 'other.sqlite'}",
+        workflows_dir=folder if folders else None,
+        settings_path=path,
+    )
+    try:
+        assert access.create_token(other, "x", "alex", expires="never")
+        for days in (5, 3):
+            _limit(ctx, days)
+            with pytest.raises(BadRequest, match=f"at most {days} days"):
+                access.create_token(other, "x", "alex", expires="never")
+        assert access.list_tokens(other, "alex").max_days == 3
+        _limit(ctx, None)
+        assert access.create_token(other, "x", "alex", expires="never")
+        _limit(ctx, 3)
+        # Its save makes its store that of the project: the limit goes along
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        with _opened(path) as again:
+            assert again.settings.max_token_days == 3
+    finally:
+        other.close()
+
+
+def test_a_process_that_goes_on_while_the_project_moves_keeps_to_the_limit(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    _limit(ctx, 30)
+    with _opened(path) as mover:
+        document = {**mover.settings.to_dict(), "store": "sqlcipher:///new.sqlite"}
+        settings_uc.save_settings(mover, document)
+    with _opened(path) as moved:
+        assert not same_store(moved.store, ctx.store)
+        _limit(moved, 5)
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(ctx, "x", "alex", expires="never")
+
+
+def test_a_named_store_that_is_gone_or_cant_be_read(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    _limit(ctx, 5)
+    named = path.parent / "named.sqlite"
+    path.write_text(json.dumps({"store": f"sqlcipher:///{named.name}", "assets": "store"}))
+    with pytest.raises(Unavailable):  # nobody knows the limit, as if a volume isn't mounted
+        access.create_token(ctx, "x", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    assert not named.exists()
+    named.write_bytes(b"no store" * 1000)
+    before = path.read_text()
+    with pytest.raises(Unavailable) as refused:
+        access.create_token(ctx, "x", "alex")
+    assert str(path.parent) not in str(refused.value)
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1  # the list to revoke from
+    with pytest.raises(Invalid) as unsaved:  # it would abandon the limit
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert str(path.parent) not in str(unsaved.value.errors)
+    assert path.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "store",
+    ["postgresql://h/db?schema=a&x=1", "a\0b", "~no-such-user/x", "sqlcipher:///bad.sqlite"],
+)
+def test_a_named_store_with_a_bad_location_or_content(ctx: AppContext, store: str) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    with open_store(f"sqlcipher:///{path.parent / 'bad.sqlite'}") as bad:
+        bad.insert("project_settings", {"settings": "{bad", "send_key": False, "in_file": False})
+    path.write_text(json.dumps({"store": store, "assets": "store"}))
+    with pytest.raises(Unavailable):
+        access.create_token(ctx, "x", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+
+
+def test_no_save_gives_up_a_limit_in_a_store_that_is_missing(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    named = path.read_text()
+    path.write_text(json.dumps({"store": "sqlcipher:///gone.sqlite", "assets": "store"}))
+    before = path.read_text()
+    shown = settings_uc.get_settings(ctx).settings.to_dict()  # with the limit null
+    for save, document in (
+        (settings_uc.import_settings, {"max_jobs": 3}),
+        (settings_uc.import_settings, {"max_token_days": None}),
+        (settings_uc.save_settings, {**shown, "max_jobs": 3}),
+    ):
+        with pytest.raises(Invalid) as refused:
+            save(ctx, document)
+        assert "put the file right" in str(refused.value.errors)
+        assert path.read_text() == before
+    path.write_text(named)
+    assert settings_uc.import_settings(ctx, {"max_jobs": 3}).settings.max_jobs == 3
+
+
+def test_another_store_doesnt_take_the_settings_out_of_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    document = {"store": "real.sqlite", "assets": "store", "max_token_days": 5, "max_jobs": 2}
+    path.write_text(json.dumps(document))
+    before = path.read_text()
+    other = AppContext.from_settings(tmp_path / "other.sqlite", settings_path=path)
+    try:
+        assert path.read_text() == before
+        assert (other.settings.max_token_days, other.settings.max_jobs) == (5, 2)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.add_user(other, "alex", "runner", "never")
+    finally:
+        other.close()
+    with _opened(path) as real:
+        assert (real.settings.max_token_days, real.settings.max_jobs) == (5, 2)
+        assert "max_token_days" not in path.read_text()  # its own store takes them
+
+
+def test_another_settings_file_beside_it_keeps_to_the_limit(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    mine = path.with_name("mine.json")
+    mine.write_text(json.dumps({"store": "sqlcipher:///mine.sqlite", "assets": "store"}))
+    with _opened(mine) as other:
+        assert access.create_token(other, "x", "alex", expires="never")
+        _limit(ctx, 5)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(other, "x", "alex", expires="never")
+        _limit(other, 3)  # the lower one counts
+        with pytest.raises(BadRequest, match="at most 3 days"):
+            access.create_token(other, "x", "alex", expires=4)
+        _limit(other, 30)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(other, "x", "alex", expires=6)
+
+
+def test_who_is_refused_learns_which_file_to_put_right(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    mine = path.with_name("mine.json")
+    mine.write_text(json.dumps({"store": "sqlcipher:///mine.sqlite", "assets": "store"}))
+    with _opened(mine) as other:
+        path.write_text("{")
+        with pytest.raises(Unavailable, match="studio.json") as refused:
+            access.create_token(other, "x", "alex")
+        assert str(path.parent) not in str(refused.value)
+
+
+@pytest.mark.parametrize("damaged", ["{bad", "null", None, 5])
+def test_damaged_settings_in_its_own_store_dont_hide_the_tokens(
+    ctx: AppContext, damaged: Any
+) -> None:
+    made = access.create_token(ctx, "x", "boss")
+    http = _bearer(ctx, made.token)
+    ctx.run_store().update("project_settings", {}, {"settings": damaged})
+    ctx._settings_checked = 0.0
+    with pytest.raises(Unavailable):
+        access.create_token(ctx, "y", "alex")
+    assert len(access.list_tokens(ctx, "alex").tokens) == 1
+    with pytest.raises(Invalid):
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    ctx._settings_checked = 0.0
+    assert http.get("/api/tokens").status_code == 200
+    assert http.get("/api/settings").status_code == 200
+    with pytest.raises(SettingsError):
+        AppContext.from_settings(settings_path=ctx.settings_path)
+
+
+def test_a_limit_in_the_file_counts_until_it_is_in_the_store(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    document = {"store": "sqlcipher:///named.sqlite", "assets": "store", "max_token_days": 5}
+    path.write_text(json.dumps(document))
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(ctx, "x", "alex", expires="never")
 
 
 def test_no_save_gives_up_settings_in_the_store_that_cant_be_read(ctx: AppContext) -> None:

@@ -267,9 +267,9 @@ def _save(
     are one step, also for other processes that share the store."""
     in_store = ctx.settings.assets == "store"
     with ctx.settings_guard, ctx.run_store().transaction() if in_store else nullcontext():
-        ctx.refresh_settings(at_once=True)
         try:
-            latest = latest_limits(ctx.settings, ctx.settings_path, ctx.run_store)
+            ctx.refresh_settings(at_once=True)
+            latest = latest_limits(ctx.settings, ctx.settings_path, ctx.store, ctx.run_store)
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
                 raise Invalid("The settings in the store can't be read", e.errors) from e
