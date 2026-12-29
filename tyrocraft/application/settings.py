@@ -271,8 +271,20 @@ def _save(
         try:
             ctx.refresh_settings(at_once=True)
             latest = latest_limits(ctx.settings, ctx.settings_path, ctx.store, ctx.run_store)
-        except StoreMissing:  # a save makes the store in use that of the project
-            logger.warning("No store where the settings file says: the limits known here count")
+        except StoreMissing as e:  # a save makes the store in use that of the project
+            unknown = [
+                name
+                for name in SERVER_WIDE_SETTINGS
+                if ctx.group == DEFAULT_GROUP
+                and getattr(ctx.settings, name) is None
+                and not (isinstance(document, dict) and name in document)
+            ]
+            if unknown:
+                why = (
+                    "it may be in the store that the settings file names, and that is missing. "
+                    "Bring it back, or save this setting too (null: no limit)"
+                )
+                raise Invalid("A limit could be lost", dict.fromkeys(unknown, why)) from e
         except SettingsError as e:
             if _readable(ctx.settings_path):  # it is those in the store: saving would abandon them
                 raise Invalid("The settings in the store can't be read", e.errors) from e

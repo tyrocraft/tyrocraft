@@ -735,7 +735,7 @@ def with_stored(settings: StudioSettings, stored: Dict[str, Any]) -> StudioSetti
     own = {name: getattr(settings, name) for name in SERVER_SETTINGS}
     try:
         document = json.loads(stored["settings"])
-    except ValueError as e:
+    except (KeyError, TypeError, ValueError) as e:
         raise SettingsError({"settings": f"those in the store are damaged: {e}"}) from e
     return replace(StudioSettings.from_dict(document), **own)
 

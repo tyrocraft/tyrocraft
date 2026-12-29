@@ -986,19 +986,22 @@ def _max_days(ctx: "AppContext") -> Optional[int]:
     as it is kept now. Another settings file beside ``studio.json`` has the same users
     (:func:`location`): the lower limit of the two counts. Raises ``Unavailable`` if it can't be read."""
     project = ctx.groups.default
+    path, here = project.settings_path, (project.store, project.run_store)
+    read = path  # the file that is to blame if that fails
     try:
         project.refresh_settings(at_once=True)
-        path, here = project.settings_path, (project.store, project.run_store)
         limits = [latest_limits(project.settings, path, *here)]
         if path is not None and not is_database(project.store):
             main = path.resolve().parent / SETTINGS_FILE
             if main != path.resolve():
+                read = main
                 limits.append(latest_limits(StudioSettings(), main, *here))
         return min((s.max_token_days for s in limits if s.max_token_days), default=None)
     except SettingsError as e:
         # Not why: that names a path, which not everybody may see, nor in the log
         raise Unavailable(
-            "The server's settings can't be read: are its file and those in the store valid?"
+            f"The server's settings can't be read: is {read.name if read else 'its file'} valid, "
+            "and is the store that it names there?"
         ) from e
 
 

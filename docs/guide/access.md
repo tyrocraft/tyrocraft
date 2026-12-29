@@ -117,7 +117,7 @@ tyrocraft tokens create nightly --user alex --only-from 192.0.2.7 --only-from 20
 
 ### A limit for the whole server
 
-With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. For a process with another settings file in the folder of `studio.json`, which has the same users, the lower limit of the two counts. If the store that the settings file names is missing, nobody knows the limit, and no tokens are made. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
+With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. For a process with another settings file in the folder of `studio.json`, which has the same users, the lower limit of the two counts. If the store that the settings file names is missing, nobody knows the limit, and no tokens are made. If you moved it for good, put its new place into the file. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash
 tyrocraft settings import '{"max_token_days": 90}'

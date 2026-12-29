@@ -677,6 +677,19 @@ def test_a_project_whose_store_was_moved_by_hand_goes_on_after_a_save(ctx: AppCo
         access.create_token(ctx, "x", "alex", expires="never")
 
 
+def test_no_save_gives_up_a_limit_in_a_store_that_is_missing(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    path.write_text(json.dumps({"store": "sqlcipher:///gone.sqlite", "assets": "store"}))
+    before = path.read_text()
+    with pytest.raises(Invalid) as refused:
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+    assert list(refused.value.errors or {}) == ["max_token_days"]
+    assert path.read_text() == before
+    settings_uc.import_settings(ctx, {"max_jobs": 3, "max_token_days": None})  # says so
+    assert access.create_token(ctx, "x", "alex", expires="never")
+
+
 def test_another_store_doesnt_take_the_settings_out_of_the_file(tmp_path: Path) -> None:
     path = tmp_path / "studio.json"
     document = {"store": "real.sqlite", "assets": "store", "max_token_days": 5, "max_jobs": 2}
@@ -713,10 +726,25 @@ def test_another_settings_file_beside_it_keeps_to_the_limit(ctx: AppContext) -> 
             access.create_token(other, "x", "alex", expires=6)
 
 
-def test_damaged_settings_in_its_own_store_dont_hide_the_tokens(ctx: AppContext) -> None:
+def test_who_is_refused_learns_which_file_to_put_right(ctx: AppContext) -> None:
+    path = ctx.settings_path
+    assert path is not None
+    mine = path.with_name("mine.json")
+    mine.write_text(json.dumps({"store": "sqlcipher:///mine.sqlite", "assets": "store"}))
+    with _opened(mine) as other:
+        path.write_text("{")
+        with pytest.raises(Unavailable, match="studio.json") as refused:
+            access.create_token(other, "x", "alex")
+        assert str(path.parent) not in str(refused.value)
+
+
+@pytest.mark.parametrize("damaged", ["{bad", "null", None, 5])
+def test_damaged_settings_in_its_own_store_dont_hide_the_tokens(
+    ctx: AppContext, damaged: Any
+) -> None:
     made = access.create_token(ctx, "x", "boss")
     http = _bearer(ctx, made.token)
-    ctx.run_store().update("project_settings", {}, {"settings": "{bad"})
+    ctx.run_store().update("project_settings", {}, {"settings": damaged})
     ctx._settings_checked = 0.0
     with pytest.raises(Unavailable):
         access.create_token(ctx, "y", "alex")
