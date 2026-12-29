@@ -161,9 +161,14 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
     ):
         answer = http.request(method, path, json=body, headers=SAME)
         assert answer.status_code in (200, 201), answer.text
+    made = http.post("/api/tokens", json={"name": "x", "user": "alex"}, headers=SAME).json()
+    alex = TestClient(http.app, headers={"authorization": f"Bearer {made['token']}"})
+    assert alex.get("/api/runs").status_code == 200
     for method, path, body in risky:
         answer = http.request(method, path, json=body, headers={**SAME, "X-Confirm-Token": token})
         assert answer.status_code in (200, 201), answer.text
+    # A token that the session could make for them isn't one of a super admin now
+    assert alex.get("/api/runs").status_code == 401
 
 
 def test_logging_out_everywhere(http: TestClient) -> None:

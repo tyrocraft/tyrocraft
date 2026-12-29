@@ -376,7 +376,10 @@ class Groups:
             try:
                 _stop_runs(ctx)
             except Exception:  # its store broke: its files go all the same
-                logger.exception("The runs of the group %s can't be stopped", name)
+                # Not in the log of the group whose page it was done on
+                Context().run(
+                    logger.error, "The runs of the group %s can't be stopped", name, exc_info=True
+                )
         self._remove(group_id)
         self.sync()
 

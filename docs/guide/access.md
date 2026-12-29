@@ -69,7 +69,7 @@ A limited token (`--max-role`, `--only-group`) may do the lower of its limit and
 
 An admin changes the settings that only concern how the group works: limits, retention, analytics, recommendations, the default model, which tools are on. The others can start programs, read files, send secrets or switch off approvals: the MCP configuration, the model registry, `base_url`, `api_key_env`, `unattended_tools`, the store and the directories. Only super admins see and change them, and copy assets or stores to files.
 
-With a browser's session, such a change asks for a personal token again, each time, so that a session somebody else got hold of isn't enough. So does what gives somebody the rights of a super admin: making one, or an unlimited token or login link for one. A super admin who logs in through a proxy makes the first token with `tyrocraft tokens create` on the server. A request that sends a token as its login needs nothing more. Nor do commands on the project itself, or a browser in the first 15 minutes after a one-time link, as when `tyrocraft studio` opened it.
+With a browser's session, such a change asks for a personal token again, each time, so that a session somebody else got hold of isn't enough. So does what gives somebody the rights of a super admin: making one, or an unlimited token or login link for one. Whoever becomes super admin has to log in again, with a new token or link: the earlier ones end. A super admin who logs in through a proxy makes the first token with `tyrocraft tokens create` on the server. A request that sends a token as its login needs nothing more. Nor do commands on the project itself, or a browser in the first 15 minutes after a one-time link, as when `tyrocraft studio` opened it.
 
 ## Runs
 

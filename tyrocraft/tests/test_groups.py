@@ -309,13 +309,16 @@ def test_the_log_of_default_names_no_other_group(tmp_path: Path, monkeypatch: An
             boss.create_group("layoffs")  # the first one
             boss.create_group("second")
             boss.rename_group("second", "third")
-            boss.delete_group("third", "third")
+            with monkeypatch.context() as broken:
+                broken.setattr(groups, "_stop_runs", lambda _: 1 / 0)
+                boss.delete_group("third", "third")
             server = " ".join(r.message for r in boss.logs(source="server", level="INFO").records)
         with HttpClient(url, token=_headers(ctx, "dave")["authorization"][7:]) as dave:
             seen = " ".join(r.message for r in dave.logs(level="DEBUG").records)
             for name in ("layoffs", "second", "third"):
                 assert name not in seen
     assert "renamed the group second to third" in server
+    assert "The runs of the group third can't be stopped" in server
 
 
 def test_an_admin_doesnt_learn_a_members_other_groups(ctx: AppContext) -> None:
