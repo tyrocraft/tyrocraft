@@ -823,6 +823,7 @@ class ClientContract:
         assert client.revoke_token(token.token_id).deleted
         with self.raises(NotFound):
             client.revoke_token(token.token_id)
+        assert client.login_link("alex").path.startswith("#/login/")
         assert client.remove_user("alex").deleted and client.list_users().users == []
         changes = client.access_changes(limit=1)
-        assert len(changes.changes) == 1 and changes.total == 7
+        assert len(changes.changes) == 1 and changes.total == 8

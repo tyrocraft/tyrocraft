@@ -143,6 +143,14 @@ class TestResponsesMatchTheirModels(ClientContract):
             routes = {f"{m} {route.path}" for route in json_routes() for m in route.methods}
             assert routes - REACHED == set()
 
+    def test_a_browser_logs_in_and_out(self, client: HttpClient) -> None:
+        code = client.login_link(client.add_user("alex").user.name).path.rpartition("/")[2]
+        http = client.http
+        assert http.post("/api/session", json={"code": code}).json()["name"] == "alex"
+        same = {"origin": "http://127.0.0.1"}
+        assert http.get("/api/session").json()["name"] == "alex"
+        assert http.delete("/api/session", headers=same).json()["name"] is None
+
     @pytest.fixture
     def client(self, project: Project) -> Iterator[Client]:
         app = create_app(**project.options, schedule_interval_seconds=None)

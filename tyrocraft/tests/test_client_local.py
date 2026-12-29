@@ -40,6 +40,9 @@ HELPERS = {
     "location",
     "now",
     "digest",
+    "log_in",  # a browser's, over HTTP only
+    "whoami",
+    "local_user",
     # a request as a whole: start_run, start_draft_run, start_build and resume_run
     "start_definition",  # of a file of this machine: tyrocraft run
     "start_requested",

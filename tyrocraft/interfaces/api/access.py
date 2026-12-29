@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...application import access as access_uc
@@ -13,15 +13,20 @@ from ...application.models import (
     CreateTokenRequest,
     Deleted,
     DisabledRequest,
+    LoginLink,
+    LoginLinkRequest,
+    LoginRequest,
     MemberList,
     NewToken,
     NewUser,
     RoleRequest,
+    Session,
     TokenList,
     User,
     UserList,
 )
-from ..guard import is_local
+from ...application.roles import acting_as
+from ..guard import cookie_name, is_local, session_cookie
 from .base import Ctx, body, request_model, returns
 
 
@@ -29,6 +34,51 @@ def _only_here(request: Request) -> None:
     """403 over the network, until the Studio asks for a login."""
     if not is_local(request):
         raise Forbidden("Users can only be managed on the machine the Studio runs on")
+
+
+#: The browser's login. For everyone, so not on ``router``
+login = APIRouter(prefix="/api", tags=["access"])
+
+
+@login.get("/session", **returns(Session))
+async def whoami(ctx: Ctx) -> Session:
+    """Who is logged in."""
+    return await run_in_threadpool(access_uc.whoami, ctx)
+
+
+@login.post("/session", **returns(Session), openapi_extra=body(LoginRequest))
+async def log_in(request: Request, response: Response, ctx: Ctx) -> Session:
+    """Log a browser in with a personal token or a one-time code: it gets a session cookie."""
+    asked = await request_model(request, LoginRequest)
+    before = session_cookie(request, await run_in_threadpool(ctx.access.studio_id))
+    secret = await run_in_threadpool(access_uc.log_in, ctx, asked, before)
+    name = cookie_name(request, await run_in_threadpool(ctx.access.studio_id))
+    response.set_cookie(
+        name,
+        secret,
+        max_age=int(access_uc.SESSION_LONGEST.total_seconds()),
+        secure=request.url.scheme == "https",
+        httponly=True,
+        samesite="strict",
+    )
+    person = await run_in_threadpool(ctx.access.session, secret)
+    with acting_as(person):
+        return await run_in_threadpool(access_uc.whoami, ctx)
+
+
+@login.delete("/session", **returns(Session))
+async def log_out(request: Request, response: Response, ctx: Ctx) -> Session:
+    """End this browser's session."""
+    studio = await run_in_threadpool(ctx.access.studio_id)
+    if secret := session_cookie(request, studio):
+        await run_in_threadpool(ctx.access.end_session, secret)
+    response.delete_cookie(
+        cookie_name(request, studio),
+        secure=request.url.scheme == "https",
+        httponly=True,
+        samesite="strict",
+    )
+    return Session(name=None, role=None, super_admin=False, groups={}, limited=False)
 
 
 router = APIRouter(prefix="/api", tags=["access"], dependencies=[Depends(_only_here)])
@@ -66,6 +116,13 @@ async def disable_user(name: str, request: Request, ctx: Ctx) -> User:
 async def remove_user(name: str, ctx: Ctx) -> Deleted:
     """Delete a user with their tokens."""
     return await run_in_threadpool(access_uc.remove_user, ctx, name)
+
+
+@router.post("/login-links", **returns(LoginLink), openapi_extra=body(LoginLinkRequest))
+async def login_link(request: Request, ctx: Ctx) -> LoginLink:
+    """A link that logs the user in once."""
+    name = (await request_model(request, LoginLinkRequest)).name
+    return await run_in_threadpool(access_uc.login_link, ctx, name)
 
 
 @router.get("/members", **returns(MemberList))

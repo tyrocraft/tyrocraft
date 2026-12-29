@@ -14,6 +14,7 @@ import threading
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
@@ -46,6 +47,11 @@ NO_ROLE = "none"
 #: ``last_used_at`` is written at most this often per token
 _USE_NOTED_EVERY = timedelta(minutes=5)
 
+#: A browser's session ends after this long without use, and at the latest after that
+SESSION_IDLE, SESSION_LONGEST = timedelta(hours=12), timedelta(days=30)
+#: How long a one-time login link works
+LINK_LASTS = timedelta(minutes=15)
+
 _USER_NAME = re.compile(r"[a-z0-9][a-z0-9._@+-]{0,99}")
 
 
@@ -68,6 +74,18 @@ def digest(secret: str) -> str:
 
 def _is_past(moment: Optional[str]) -> bool:
     return moment is not None and datetime.fromisoformat(moment) <= now()
+
+
+def _after(moment: str, time: timedelta) -> str:
+    return (datetime.fromisoformat(moment) + time).isoformat()
+
+
+def _session_over(session: Dict[str, Any]) -> bool:
+    return (
+        _is_past(_after(session["last_used_at"], SESSION_IDLE))
+        or _is_past(_after(session["created_at"], SESSION_LONGEST))
+        or _is_past(session["token_expires"])
+    )
 
 
 class Access:
@@ -161,7 +179,7 @@ class Access:
             raise Unauthorized("This token has expired: create another one")
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
         used = found["last_used_at"]
-        if used is None or _is_past((datetime.fromisoformat(used) + _USE_NOTED_EVERY).isoformat()):
+        if used is None or _is_past(_after(used, _USE_NOTED_EVERY)):
             store.update_one(
                 "tokens", {"token_id": found["token_id"]}, {"last_used_at": now().isoformat()}
             )
@@ -182,6 +200,96 @@ class Access:
         return Caller(
             user["name"], user_id, user["super_admin"], user["groups"], only_group, max_role
         )
+
+    def studio_id(self) -> str:
+        """A name for this server, for its cookies: a browser shares them between ports."""
+        store = self.store()
+        found = store.find_one("server", {}) if store else None
+        return str(found["id"]) if found else ""
+
+    def start_session(
+        self, caller: Caller, replaces: Optional[str] = None, token_expires: Optional[str] = None
+    ) -> str:
+        """A new session for ``caller``: the secret for the browser's cookie. The session the
+        browser had (``replaces``) ends."""
+        secret, store = secrets.token_urlsafe(32), self.store(create=True)
+        assert store is not None
+        moment = now()
+        with store.transaction():
+            if replaces:
+                store.delete("sessions", {"hash": digest(replaces)})
+            for old in store.find("sessions"):
+                if _session_over(old):
+                    store.delete("sessions", {"hash": old["hash"]})
+            if not store.find_one("server", {}):
+                store.insert("server", {"id": uuid.uuid4().hex[:8]})
+            store.insert(
+                "sessions",
+                {
+                    "hash": digest(secret),
+                    "user_id": caller.user_id,
+                    "token_id": caller.token_id,
+                    "token_expires": token_expires,
+                    "only_group": caller.only_group,
+                    "max_role": caller.max_role,
+                    "created_at": moment.isoformat(),
+                    "last_used_at": moment.isoformat(),
+                },
+            )
+        return secret
+
+    def session(self, secret: str) -> Caller:
+        """Whose session it is, as they are now.
+
+        Raises:
+            Unauthorized: It has ended: by time or logout, with its token, or its user is disabled
+        """
+        store = self.store()
+        found = store.find_one("sessions", {"hash": digest(secret)}) if store else None
+        if (
+            store is None
+            or found is None
+            or _session_over(found)
+            or (found["token_id"] and not store.find_one("tokens", {"token_id": found["token_id"]}))
+        ):
+            raise Unauthorized("Your session has ended: log in again")
+        person = self.person(found["user_id"], found["only_group"], found["max_role"])
+        if _is_past(_after(found["last_used_at"], _USE_NOTED_EVERY)):
+            store.update_one(
+                "sessions", {"hash": found["hash"]}, {"last_used_at": now().isoformat()}
+            )
+        return replace(person, token_id=found["token_id"])
+
+    def end_session(self, secret: str) -> None:
+        if store := self.store():
+            store.delete("sessions", {"hash": digest(secret)})
+
+    def add_link(self, user_id: str) -> Tuple[str, str]:
+        """A code that logs the user in once, and until when it works."""
+        code, store = secrets.token_urlsafe(32), self.store(create=True)
+        assert store is not None
+        until = (now() + LINK_LASTS).isoformat()
+        with store.transaction():
+            for old in store.find("links"):
+                if _is_past(old["expires_at"]):
+                    store.delete("links", {"hash": old["hash"]})
+            store.insert("links", {"hash": digest(code), "user_id": user_id, "expires_at": until})
+        return code, until
+
+    def use_link(self, code: str) -> Caller:
+        """The user of a one-time ``code``, which doesn't work again. Raises ``Unauthorized``."""
+        store = self.store()
+        found = None
+        if store:
+            with store.transaction():
+                found = store.find_one("links", {"hash": digest(code)})
+                store.delete("links", {"hash": digest(code)})
+        if found is None or _is_past(found["expires_at"]):
+            raise Unauthorized(
+                "This link was used already or has expired. For another one, start the Studio "
+                "again, or run: tyrocraft users link NAME"
+            )
+        return self.person(found["user_id"])
 
     # ------------------------------------------------------------------ writing
 
@@ -262,6 +370,17 @@ def list_members(ctx: "AppContext") -> models.MemberList:
     return models.MemberList(group=ctx.group, members=members)
 
 
+def _new_user(name: str, role: Optional[str], group: str) -> Dict[str, Any]:
+    return {
+        "user_id": uuid.uuid4().hex,
+        "name": name,
+        "super_admin": role == SUPER_ADMIN,
+        "groups": {group: role} if role in GROUP_ROLES else {},
+        "disabled": False,
+        "created_at": now().isoformat(),
+    }
+
+
 def add_user(
     ctx: "AppContext",
     name: Any,
@@ -288,14 +407,7 @@ def add_user(
     with store.transaction():
         if store.find_one("users", {"name": name}):
             raise Conflict(f"There is a user {name} already")
-        user = {
-            "user_id": uuid.uuid4().hex,
-            "name": name,
-            "super_admin": role == SUPER_ADMIN,
-            "groups": {ctx.group: role} if role in GROUP_ROLES else {},
-            "disabled": False,
-            "created_at": now().isoformat(),
-        }
+        user = _new_user(name, role, ctx.group)
         store.insert("users", user)
         access.note(store, f"added the user {name}{f' as {role}' if role else ''}")
         token = access.add_token(store, user, "first token", expires_at)
@@ -375,9 +487,43 @@ def remove_user(ctx: "AppContext", name: str) -> models.Deleted:
         user = access.user(name)
         _keep_a_super_admin(store, user)
         store.delete("tokens", {"user_id": user["user_id"]})
+        store.delete("sessions", {"user_id": user["user_id"]})
         store.delete("users", {"user_id": user["user_id"]})
         access.note(store, f"removed the user {user['name']}")
     return models.Deleted(deleted=True)
+
+
+def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
+    """A link that logs the user in once, e.g. for somebody new. Raises ``NotFound``."""
+    _unlimited()
+    user = ctx.access.user(name)
+    code, until = ctx.access.add_link(user["user_id"])
+    store = ctx.access.store(create=True)
+    assert store is not None
+    ctx.access.note(store, f"made a login link for {user['name']}")
+    return models.LoginLink(user=user["name"], path=f"#/login/{code}", expires_at=until)
+
+
+def local_user(ctx: "AppContext") -> Optional[Dict[str, Any]]:
+    """The super admin for whoever starts the Studio: the one made for them, else the oldest
+    one, else a new one with the name of their account. None without a place for users."""
+    if ctx.access.location is None:
+        return None
+    store = ctx.access.store(create=True)
+    assert store is not None
+    with store.transaction():
+        found = [u for u in ctx.access.users() if u["super_admin"] and not u["disabled"]]
+        if found:
+            return min(found, key=lambda u: (not u.get("local"), u["created_at"]))
+        own = re.sub(r"[^a-z0-9._@+-]", "", caller().name.lower()).lstrip("._@+-")[:90]
+        names = {u["name"] for u in ctx.access.users()}
+        name = next(
+            n for i in count(1) if (n := (own or "admin") + (str(i) * (i > 1))) not in names
+        )
+        user = _new_user(name, SUPER_ADMIN, ctx.group)
+        store.insert("users", {**user, "local": True})
+        ctx.access.note(store, f"added the user {name} as {SUPER_ADMIN}")
+        return user
 
 
 def access_changes(ctx: "AppContext", limit: int = 100) -> models.AccessChanges:
@@ -387,6 +533,39 @@ def access_changes(ctx: "AppContext", limit: int = 100) -> models.AccessChanges:
     return models.AccessChanges(
         changes=[models.AccessChange(at=c["at"], by=c["by"], change=c["change"]) for c in found],
         total=store.count("changes") if store else 0,
+    )
+
+
+# ---------------------------------------------------------------------- a browser's login
+
+
+def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str]) -> str:
+    """Start a session with a personal token, or the code of a one-time link: its secret.
+    Raises ``Unauthorized``, ``BadRequest``."""
+    if (asked.token is None) == (asked.code is None):
+        raise BadRequest("Send either a token or a code")
+    access, expires = ctx.access, None
+    if asked.code is not None:
+        person = access.use_link(asked.code.strip())
+    else:
+        person = access.authenticate((asked.token or "").strip())
+        store = access.store()
+        found = store.find_one("tokens", {"token_id": person.token_id}) if store else None
+        expires = found["expires_at"] if found else None
+    return access.start_session(person, replaces, expires)
+
+
+def whoami(ctx: "AppContext") -> models.Session:
+    """Who is logged in."""
+    person = caller()
+    if person.user_id is None:
+        return models.Session(name=None, role=None, super_admin=False, groups={}, limited=False)
+    return models.Session(
+        name=person.name,
+        role=person.role_in(ctx.group),
+        super_admin=person.super_admin and not person.limited,
+        groups={g: r for g in ctx.access.groups() if (r := person.role_in(g))},
+        limited=person.limited,
     )
 
 

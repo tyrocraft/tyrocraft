@@ -189,7 +189,7 @@ def test_every_operation_and_route_has_a_role() -> None:
 
     declared = {n for n, value in vars(Operations).items() if isinstance(value, Operation)}
     routes: List[str] = [r.name for router in ROUTERS for r in router.routes]
-    assert declared | set(routes) == set(roles.OPERATIONS)
+    assert declared | set(routes) - roles.WITHOUT_LOGIN == set(roles.OPERATIONS)
 
 
 def test_without_users_nothing_is_created(ctx: AppContext, tmp_path: Path) -> None:

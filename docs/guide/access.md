@@ -2,7 +2,7 @@
 
 Who may use a Studio and what they may do there: users have a role, and log in with personal tokens.
 
-> **Not enforced yet.** The Studio doesn't ask for a login so far; users and tokens can only be prepared.
+> **Not enforced yet.** The Studio doesn't ask for a login so far. Whoever logs in, is recorded with what they do; their role isn't checked yet.
 
 ## Users and roles
 
@@ -22,6 +22,15 @@ tyrocraft users disable alex                # their tokens stop working at once
 | `super_admin` | everything, on the whole server: also users and the server's files |
 
 The first four are roles in a group; so far there is one group, `default`. Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. The last super admin can't be removed, disabled or demoted.
+
+## Logging in with the browser
+
+`tyrocraft studio` creates the first super admin, named like your account, and opens the browser logged in, so locally there is nothing to type. Where it can't open one (a container, a service, `--no-browser`), it only prints the link. Such a link works once, for 15 minutes; `tyrocraft users link alex` makes one for anybody. Others paste a token once, at `#/login`.
+
+- The browser gets a session, not the token: a cookie that scripts can't read. The session ends after 12 hours without use, after 30 days at the latest, with *Log out*, and when the user is disabled or the token it began with is revoked or expires. It has the limits of that token.
+- If it ends while you fill in a form, the page asks for the login and keeps what you typed.
+- Other websites can't change anything with your session, nor show the Studio in a frame.
+- Over plain HTTP, everyone on the way can read the cookie: put HTTPS before a Studio that other machines reach.
 
 ## Tokens
 

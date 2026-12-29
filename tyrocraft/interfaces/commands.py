@@ -259,6 +259,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("users", "disable", "disable_user"),
     Command("users", "enable", "enable_user"),
     Command("users", "remove", "remove_user"),
+    Command("users", "link", "login_link"),
     Command("users", "changes", "access_changes"),
     Command("tokens", "list", "list_tokens"),
     Command("tokens", "create", "create_token"),
@@ -542,11 +543,19 @@ def _render_new_token(token: Dict[str, Any]) -> str:
     return f"token: {token['token']}\nIt is only shown now. It expires: {until}"
 
 
+def _render_link(link: Dict[str, Any]) -> str:
+    return (
+        f"Add this to the Studio's address, e.g. http://127.0.0.1:8765/{link['path']}\n"
+        f"It logs {link['user']} in, once, until {link['expires_at']}"
+    )
+
+
 RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "validate_workflow": _render_validation,
     "list_users": _render_users,
     "add_user": _render_new_user,
     "create_token": _render_new_token,
+    "login_link": _render_link,
     **dict.fromkeys((*STARTS, "get_run"), _render_run),
 }
 

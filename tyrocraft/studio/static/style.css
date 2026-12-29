@@ -1234,6 +1234,14 @@ button.problem { cursor: pointer; }
 button.problem:hover { box-shadow: inset 0 0 0 var(--line) var(--bad-line); }
 .create-details { margin: var(--space-5) 0; }
 .create-details > summary { cursor: pointer; font-weight: var(--strong); }
+#me summary { padding: 0; width: var(--control-h); }
+#me .menu-items { background: var(--bar); }
+#me .menu-items p { margin: 0; padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+.login-form { display: grid; gap: var(--space-3); max-width: 30rem; justify-items: start; }
+.login-form label { display: grid; gap: var(--space-2); width: 100%; }
+.login-form p { margin: 0; }
+dialog.login-dialog { width: min(32rem, 94vw); padding: var(--space-5); }
+dialog.login-dialog::backdrop { background: var(--backdrop); }
 dialog.create-dialog { width: min(var(--w-2xl), 94vw); padding: var(--space-4) var(--space-5) var(--space-5); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; }
 .dialog-head h3 { margin: 0; }

@@ -3425,9 +3425,9 @@ const INBOX_FILTERS = {
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const responseDrafts = new KeptMap("responses"); // "<escalation>:<action>" -> response being edited
 
-// Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
+// Who acts (claims, resolves, cancels): who is logged in, else the name set in Settings, kept in this browser
 function responder() {
-  return (localStorage.getItem(RESPONDER_KEY) || "").trim();
+  return session.name ?? (localStorage.getItem(RESPONDER_KEY) || "").trim();
 }
 
 // Asks for the name where it is needed first; the same as Settings → Your name
@@ -4467,6 +4467,9 @@ async function route() {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
+  } else if (/^\/login(\/|$)/.test(hash)) {
+    const code = decodeURIComponent(hash.split("/")[2] ?? "");
+    page = { url: hash, load: async () => null, render: () => renderLogin(code), title: () => "Log in", interval: () => null };
   } else if (hash === "/settings" || hash === "/settings/project") {
     const project = hash === "/settings/project";
     page = { url: "api/settings", render: (data) => renderSettings(data, project), interval: () => null }; // a form: rendered once
@@ -4588,7 +4591,10 @@ function openStream(url, refresh) {
   const changed = () => { clearTimeout(pending); pending = setTimeout(refresh, 100); };
   stream = new EventSource(url);
   stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
-  stream.onerror = () => { streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS); };
+  stream.onerror = () => {
+    if (stream?.readyState === EventSource.CLOSED) stream = null; // refused, e.g. the session ended: the next refresh opens another
+    streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS);
+  };
   for (const kind of ["run", "node", "escalation"]) stream.addEventListener(kind, changed);
 }
 
@@ -4625,4 +4631,4 @@ setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });
-Promise.all(["13px Overpass", "12px Overpass Mono"].map((font) => document.fonts.load(font))).then(route, route); // a graph measures its labels in it
+Promise.all(["13px Overpass", "12px Overpass Mono"].map((font) => document.fonts.load(font))).catch(() => {}).then(loadSession).then(route); // a graph measures its labels in it
