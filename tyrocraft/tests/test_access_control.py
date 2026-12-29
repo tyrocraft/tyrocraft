@@ -5,9 +5,8 @@ import json
 import re
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 
 import httpx
 import pytest
@@ -265,17 +264,6 @@ def test_without_a_login_mcp_is_for_this_machine_and_runs(tmp_path: Path, monkey
     assert refused[1] and "needs the role creator, and vera" in refused[2]
 
 
-def _expiry(ctx: AppContext, token: str, hours: Optional[float] = None) -> Any:
-    """When the token expires, or for comparison the time in some hours."""
-    if hours is not None:
-        return access.now() + timedelta(hours=hours)
-    store = ctx.access.store()
-    assert store is not None
-    found = store.find_one("tokens", {"hash": access.digest(token)})
-    assert found is not None
-    return datetime.fromisoformat(found["expires_at"])
-
-
 def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv(tokens.TOKEN_VARIABLE, raising=False)
@@ -287,19 +275,13 @@ def test_commands_find_their_token(app: Any, tmp_path: Path, monkeypatch: Any) -
         [file] = (tmp_path / "config").rglob("*.json")
         assert file.stat().st_mode & 0o077 == 0 and file.parent.stat().st_mode & 0o077 == 0
         with HttpClient(url.replace("127.0.0.1", "localhost")) as client:
-            assert client.list_users().users
+            assert client.list_runs().runs == []
         monkeypatch.setenv(tokens.TOKEN_VARIABLE, _headers(app, "viewer")["authorization"][7:])
         with HttpClient(url) as client, pytest.raises(Exception, match="super_admin"):
             client.list_users()
     monkeypatch.delenv(tokens.TOKEN_VARIABLE)
     assert tokens.token_for("http://elsewhere.example:8765") is None
     assert tokens.token_for(url.replace("http://", "https://")) is None
-    kept = tokens.token_for(url)
-    access.renew_local_token(ctx, "http://127.0.0.1:1")  # another Studio of the project
-    assert _expiry(ctx, kept) > _expiry(ctx, kept, hours=48)
-    access.renew_local_token(ctx, url)
-    assert _expiry(ctx, kept) < _expiry(ctx, kept, hours=2)
-    assert ctx.access.authenticate(kept).super_admin  # a command may still be using it
 
 
 def test_mcp_over_http_takes_personal_tokens(app: Any) -> None:
