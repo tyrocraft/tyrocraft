@@ -946,3 +946,29 @@ class TestEngine:
         ]:
             is_valid, errors = engine.validate(_workflow(_task("n", tools, **extra)))
             assert not is_valid, (tools, extra)
+
+
+@pytest.mark.parametrize("awaited", [True, False])
+def test_waiting_too_long_for_a_server_is_a_connection_error(
+    monkeypatch: Any, awaited: bool
+) -> None:
+    """Such as a second node's, behind the first one's attempt: a dry run goes on then."""
+    slow = {"command": sys.executable, "args": ["-c", "import time; time.sleep(60)"]}
+    monkeypatch.setattr("tyrocraft.core.mcp_tools.CONNECT_TIMEOUT_SECONDS", -4.5)  # 0.5 in all
+    monkeypatch.setattr(_Connection, "wait_ready", lambda _: asyncio.sleep(60))
+    manager = MCPToolManager(load_mcp_config({"slow": slow}))
+    references = [{"server": "slow", "tool": "any"}]
+
+    async def resolve() -> None:
+        try:
+            await manager.resolve_async(references)
+        finally:
+            await manager.aclose()
+
+    with pytest.raises(ToolConnectionError, match="Cannot connect to MCP server 'slow' in time"):
+        if awaited:
+            manager._loop = asyncio.new_event_loop()
+            manager._loop.run_until_complete(resolve())
+        else:
+            with manager:
+                manager.resolve(references)

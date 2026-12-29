@@ -546,6 +546,11 @@ class _Connection:
             self._task.cancel()
 
 
+def _not_in_time(references: List[Dict[str, Any]]) -> ToolConnectionError:
+    servers = ", ".join(sorted({f"'{reference['server']}'" for reference in references}))
+    return ToolConnectionError(f"Cannot connect to MCP server {servers} in time")
+
+
 def _config_error(error: BaseException) -> Optional[MCPConfigError]:
     """The ``MCPConfigError`` that ``error`` is or, from the SDK's task group, contains."""
     if isinstance(error, BaseExceptionGroup):
@@ -666,11 +671,17 @@ class MCPToolManager:
             MCPConfigError: Unknown server or tool
             ToolConnectionError: A server cannot be reached
         """
-        return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:
+            raise _not_in_time(references) from e
 
     async def resolve_async(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
         """:meth:`resolve`, awaited."""
-        return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        try:
+            return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+        except TimeoutError as e:  # e.g. another node's attempt took most of the time
+            raise _not_in_time(references) from e
 
     def _resolving(self, references: List[Dict[str, Any]]) -> Tuple[Any, float]:
         """The coroutine resolving ``references`` and its time limit."""

@@ -22,6 +22,7 @@ from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import runs as runs_uc
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict
+from tyrocraft.core.mcp_tools import MCPToolManager
 from tyrocraft.interfaces import commands
 from tyrocraft.interfaces.client import LocalClient
 from tyrocraft.runtime.worker import JOBS_COLLECTION, JobQueue
@@ -331,6 +332,41 @@ def test_a_run_whose_mcp_server_is_starting_is_handed_back(
     assert (run.status, run.error) == ("running", None)
     [job] = after.run_store().find(JOBS_COLLECTION)
     assert job["status"] == "queued"
+
+
+def test_a_stop_right_after_a_run_was_cancelled_leaves_no_mcp_server(
+    project: Path, contexts: Callable[[], AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop cancels the run while it still ends its server."""
+    node = {
+        "node_id": "call",
+        "node_type": "tool",
+        "dependencies": [],
+        "tool_config": {"server": "slow", "tool": "any"},
+        "input_mapping": {},
+    }
+    (project / "workflows" / "call.json").write_text(json.dumps(_workflow(node)))
+    pid = project / "pid"
+    script = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    closing, aclose = threading.Event(), MCPToolManager.aclose
+
+    async def closes(self: MCPToolManager) -> None:
+        closing.set()
+        await aclose(self)
+
+    monkeypatch.setattr(MCPToolManager, "aclose", closes)
+    ctx = contexts()
+    ctx.mcp_servers = {"slow": {"command": sys.executable, "args": ["-c", script]}}
+    run_id = str(runs_uc.start_run(ctx, "call.json", {}))
+    _wait_for(lambda: pid.exists() and pid.read_text())
+    runs_uc.cancel_run(ctx, run_id, "kim")
+    assert closing.wait(20)
+    time.sleep(0.2)
+    began = time.monotonic()
+    ctx.hand_back()
+    ctx.close()
+    assert time.monotonic() - began < 7  # the server has 2 seconds to end by itself
+    _wait_for(lambda: not Path(f"/proc/{pid.read_text()}").exists(), 5)
 
 
 @pytest.mark.parametrize("run_worker", [True, False])

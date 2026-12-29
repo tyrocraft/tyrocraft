@@ -28,7 +28,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Changed: a command that only reads refuses a missing `--store`**, such as a mistyped one, with exit code 2. Before, it created an empty store there and said that there was nothing. This also goes for the store that `assets export` and `store copy` read. **Scripts that read a store before anything was written to it now get an error.** Commands that write, the Studio, `worker` and `mcp` still create a new store, and a project's own store may still be missing before its first run.
 - **Fixed:** `assets import --dry-run` created the store if it was missing.
 - **Fixed:** open pages and requests kept the Studio from stopping, for 30 seconds or without end. `docker stop` killed it before it had handed its runs back. It hands them back first now, and [waits 3 seconds](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/deployment.md#container) for requests.
-- **Fixed:** a run whose worker stopped while one of its MCP servers was still starting could end as failed. It goes back to the queue.
+- **Fixed:** a run whose worker stopped, or that somebody cancelled, while one of its MCP servers was still starting could end as failed, or as succeeded with `strategy: skip`. It goes back to the queue, or is cancelled.
 
 ## 0.2.0 (2026-12-29)
 
