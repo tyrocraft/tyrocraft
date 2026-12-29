@@ -117,7 +117,7 @@ tyrocraft tokens create nightly --user alex --only-from 192.0.2.7 --only-from 20
 
 ### A limit for the whole server
 
-With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Only a process that you start with another `--store` doesn't know the limit. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
+With the setting `max_token_days`, no new token is valid for longer, in any group, and `never` is refused. Tokens that exist keep their end: `tyrocraft tokens list` shows it. A server that others reach should have one:
 
 ```bash
 tyrocraft settings import '{"max_token_days": 90}'

@@ -34,7 +34,10 @@ from ..core.nosql_engine import (
     SQLITE_SCHEME,
     NoSQLEngine,
     is_sqlite_store,
+    open_engine,
     resolve_store,
+    same_store,
+    store_exists,
     store_problem,
 )
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
@@ -654,24 +657,45 @@ def load_settings(path: Path) -> StudioSettings:
 
 
 def latest_limits(
-    settings: StudioSettings, path: Optional[Path], store: Callable[[], NoSQLEngine]
+    settings: StudioSettings,
+    path: Optional[Path],
+    location: str,
+    store: Callable[[], NoSQLEngine],
 ) -> StudioSettings:
-    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as another process may have written them to
-    the file at ``path``, or to the store if the file says that they are in there: then this process
-    was started with folders of its own, or before they moved. A process that has them in the store
-    is up to date (``AppContext.refresh_settings``).
+    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as they are kept now for the project of the
+    file at ``path``: in the file, or in the store that it names. That isn't always the ``store`` of
+    this process, at ``location``: it may have been started with another one, or before the project
+    moved. Where none are kept, those of ``settings`` count.
 
     Raises:
-        SettingsError: The file can't be read
+        SettingsError: The file, or the store that it names, can't be read
     """
-    if settings.assets == "store" or path is None or not path.is_file():
+    if path is None or not path.is_file():
         return settings
     kept = load_settings(path)
     if kept.assets == "store":
-        if (found := stored_settings(store())) is None:
+        named = kept.resolve_store(path.resolve().parent, kept.store)
+        if named is None or same_store(named, location):
+            found = stored_settings(store())
+        else:
+            found = _settings_at(named)
+        if found is None:
             return settings
         kept = with_stored(settings, found)
     return replace(settings, **{name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS})
+
+
+def _settings_at(location: str) -> Optional[Dict[str, Any]]:
+    """The :func:`stored_settings` of a store that isn't the one of this process; None without one."""
+    try:
+        if not store_exists(location):
+            return None
+        with open_engine(location, auto_create_dir=False) as store:  # only read: no upgrade
+            return stored_settings(store)
+    except Exception as e:  # each kind of store has errors of its own
+        # Not which one: not everybody may see its path
+        why = "the one that the settings file names can't be read"
+        raise SettingsError({"store": why}) from e
 
 
 def stored_settings(store: NoSQLEngine) -> Optional[Dict[str, Any]]:

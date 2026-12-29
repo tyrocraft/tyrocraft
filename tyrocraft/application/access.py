@@ -988,7 +988,7 @@ def _max_days(ctx: "AppContext") -> Optional[int]:
     try:
         project.refresh_settings(at_once=True)
         return latest_limits(
-            project.settings, project.settings_path, project.run_store
+            project.settings, project.settings_path, project.store, project.run_store
         ).max_token_days
     except SettingsError as e:
         # Not why: that names a path, which not everybody may see, nor in the log
