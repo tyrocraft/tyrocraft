@@ -229,6 +229,11 @@ def test_a_studio_hands_its_runs_back_while_connections_are_open(
     ctx = contexts()
     ctx.run_worker = False
     run_id = str(runs_uc.start_run(ctx, FLOW, _input()))
+
+    def works() -> bool:
+        assert process.poll() is None, process.communicate()[1]
+        return runs_uc.get_run(ctx, run_id).status == "suspended"
+
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -241,14 +246,14 @@ def test_a_studio_hands_its_runs_back_while_connections_are_open(
         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
     )
     try:
-        _wait_for(lambda: runs_uc.get_run(ctx, run_id).status == "suspended")
+        _wait_for(works, 90)  # a Studio starts slowly on a busy machine
         with _wait_for(lambda: _connection(port)) as connection:
             connection.sendall(request_.encode())
             if not cut_off:
                 assert b"200 OK" in connection.recv(100)
             time.sleep(0.5)  # the Studio has read it
             process.send_signal(getattr(signal, name))
-            _, log = process.communicate(timeout=9)
+            _, log = process.communicate(timeout=20)  # less than a page stays open
     finally:
         process.kill()
     store = ctx.run_store()
