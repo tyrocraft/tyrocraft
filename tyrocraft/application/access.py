@@ -269,6 +269,9 @@ class Access:
         if _is_past(found["expires_at"]):
             raise Unauthorized("This token has expired: create another one")
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
+        # Read after the user: whoever becomes super admin loses their tokens in the same moment
+        if not store.find_one("tokens", {"token_id": found["token_id"]}):
+            raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
         used = found["last_used_at"]
         if used is None or _is_past(_after(used, _USE_NOTED_EVERY)):
             store.update_one(
@@ -359,6 +362,8 @@ class Access:
         ):
             raise Unauthorized("Your session has ended: log in again")
         person = self.person(found["user_id"], found["only_group"], found["max_role"])
+        if not store.find_one("sessions", {"hash": found["hash"]}):  # as with tokens
+            raise Unauthorized("Your session has ended: log in again")
         if _is_past(_after(found["last_used_at"], _USE_NOTED_EVERY)):
             store.update_one(
                 "sessions", {"hash": found["hash"]}, {"last_used_at": now().isoformat()}
@@ -689,12 +694,14 @@ def renew_local_token(ctx: "AppContext", url: str) -> str:
 def login_link(ctx: "AppContext", name: str) -> models.LoginLink:
     """A link that logs the user in once, e.g. for somebody new. Raises ``NotFound``."""
     _unlimited()
-    user = ctx.access.user(name)
-    _confirm_for(user["super_admin"])
-    code, until = ctx.access.add_link(user["user_id"])
+    ctx.access.user(name)
     store = ctx.access.store(create=True)
     assert store is not None
-    ctx.access.note(store, f"made a login link for {user['name']}")
+    with store.transaction():  # or they become super admin in between
+        user = ctx.access.user(name)
+        _confirm_for(user["super_admin"])
+        code, until = ctx.access.add_link(user["user_id"])
+        ctx.access.note(store, f"made a login link for {user['name']}")
     return models.LoginLink(user=user["name"], path=f"#/login/{code}", expires_at=until)
 
 
@@ -740,7 +747,11 @@ def log_in(ctx: "AppContext", asked: models.LoginRequest, replaces: Optional[str
         raise BadRequest("Send either a token or a code")
     access, expires = ctx.access, None
     if asked.code is not None:
-        person = access.use_link(asked.code.strip())
+        store = access.store()
+        if store is None:
+            raise Unauthorized("This link isn't valid")
+        with store.transaction():  # or its user becomes super admin in between
+            return access.start_session(access.use_link(asked.code.strip()), replaces)
     else:
         person = access.authenticate((asked.token or "").strip())
         store = access.store()

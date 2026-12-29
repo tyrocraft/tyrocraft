@@ -479,6 +479,7 @@ class CopyStoreRequest(Model):
 
     target: Optional[str] = None
     dry_run: bool = False
+    with_groups: bool = Field(False, description="Users, tokens and the groups' projects too")
 
 
 # --- Responses -------------------------------------------------------------
@@ -1486,6 +1487,12 @@ class StoreCopied(Model):
     copied: Dict[str, int]
     source: str
     target: str
+    users: Optional[Dict[str, int]] = Field(
+        None, description="What was copied of the users' store, with ``with_groups``"
+    )
+    groups: Optional[Dict[str, Dict[str, int]]] = Field(
+        None, description="What was copied of each group, with ``with_groups``"
+    )
 
 
 class LogEntry(LogRecord):

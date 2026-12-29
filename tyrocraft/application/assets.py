@@ -130,6 +130,18 @@ def copy_assets(
     )
 
 
+def count_documents(ctx: StoreContext) -> Dict[str, int]:
+    """How many documents of each collection a copy of the store would have."""
+    source = ctx.run_store()
+    source.refresh()  # see what other processes wrote
+    with source.transaction():
+        return {
+            c: n
+            for c in source.list_collections()
+            if c not in NOT_COPIED and (n := source.count(c))
+        }
+
+
 def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCopied:
     """Copy everything in the store to ``target``, an empty or new store.
 
@@ -153,12 +165,7 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
     source.refresh()  # see what other processes wrote
     try:
         if dry_run:
-            with source.transaction():
-                copied = {
-                    c: n
-                    for c in source.list_collections()
-                    if c not in NOT_COPIED and (n := source.count(c))
-                }
+            copied = count_documents(ctx)
         # Before its format is looked at: a store that isn't copied to mustn't be upgraded
         if store_file(location) != ":memory:" and store_exists(location):
             with open_engine(location, auto_create_dir=False) as existing:
@@ -171,4 +178,11 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
         raise Invalid(str(e)) from e
     if not dry_run:
         logger.info("Store copied to %s: %d documents", location, sum(copied.values()))
-    return StoreCopied(dry_run=bool(dry_run), copied=copied, source=ctx.store, target=location)
+    return StoreCopied(
+        dry_run=bool(dry_run),
+        copied=copied,
+        source=ctx.store,
+        target=location,
+        users=None,
+        groups=None,
+    )

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from ...application import assets as assets_uc
+from ...application import groups as groups_uc
 from ...application import settings as settings_uc
 from ...application.context import AppContext
 from ...application.errors import Conflict
@@ -139,6 +140,5 @@ async def copy_store(request: Request, ctx: Ctx) -> StoreCopied:
     copy = await _settings_request(request, ctx, CopyStoreRequest)
     if not copy.dry_run:
         confirm()
-    return await run_in_threadpool(
-        lambda: assets_uc.copy_store(ctx, copy.target, dry_run=copy.dry_run)
-    )
+    use_case = groups_uc.copy_server if copy.with_groups else assets_uc.copy_store
+    return await run_in_threadpool(lambda: use_case(ctx, copy.target, dry_run=copy.dry_run))

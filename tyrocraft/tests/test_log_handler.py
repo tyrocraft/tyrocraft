@@ -200,3 +200,28 @@ def test_a_queued_handler_survives_a_failing_store(
     handler.close()
     assert [r.message for r in handler.records()] == ["kept"]
     assert "1 log records not stored: disk full" in capsys.readouterr().err
+
+
+def test_logs_go_on_after_logging_is_configured_anew(tmp_path: Path) -> None:
+    """uvicorn.Config does so, which closes every handler."""
+    uvicorn = pytest.importorskip("uvicorn")
+    from tyrocraft.application.context import AppContext
+
+    code = (tmp_path / "studio.json", '{"store": "s.sqlite"}')
+    code[0].write_text(code[1])
+    ctx = AppContext.from_settings(settings_path=code[0])
+    server = logging.getLogger("uvicorn")
+    before = server.propagate, list(server.handlers), server.level
+    try:
+        ctx.start_logs()
+        logging.getLogger("tyrocraft.x").warning("before")
+        uvicorn.Config(lambda: None)
+        logging.getLogger("tyrocraft.x").warning("after")
+        ctx.start_logs()  # as when the app starts
+        logging.getLogger("uvicorn.error").error("the server's own")
+        ctx.flush_logs()
+        stored = [r["message"] for r in ctx.run_store().find("log_records")]
+        assert stored == ["before", "after", "the server's own"]
+    finally:
+        ctx.close()
+        server.propagate, server.handlers[:], server.level = before[0], before[1], before[2]

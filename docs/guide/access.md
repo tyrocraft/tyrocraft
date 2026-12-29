@@ -109,7 +109,7 @@ tyrocraft runs list --group sales
 
 - **Super admins** create, rename and delete groups. The admins of a group manage its members and [their settings](#settings-and-files) of it.
 - **The address names the group**: `?group=sales` with the API and with `/mcp`, `--group` with commands. Without it, it is `default`. Each MCP client is set up for one group.
-- **Workers:** `tyrocraft worker` executes the runs of all groups, also of new ones; with `--group`, those of one. The setting `max_jobs` counts per group; `--max-server-jobs` limits all of them together.
+- **Workers:** `tyrocraft worker` executes the runs of all groups, also of new ones; with `--group`, those of one. The setting `max_jobs` counts per group; `--max-server-jobs` limits all of them together. When several groups start runs at once, there can be a few more for a moment.
 - **Copying a workflow** to another group (`tyrocraft workflows copy FILE --to-group NAME`) needs the role `creator` there. The copy brings the schemas and prompts it uses.
 - **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it.
 - **If a group's store is damaged**, the others go on. `tyrocraft groups list` tells super admins which one it is, and why.

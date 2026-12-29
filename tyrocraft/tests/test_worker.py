@@ -523,6 +523,15 @@ def test_a_run_whose_job_ended_with_an_error_fails_with_its_child_runs(tmp_path:
         assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
 
 
+def test_a_child_run_doesnt_outlive_a_run_that_has_ended(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        _, job = _unfinished_run(store)
+        WorkflowStatusLogger(store=store).workflow_finished("r", True)  # the child's end was lost
+        runs_uc._fail_unfinished(store, job, "the store was gone")
+        assert _recorded(store, "r") == ("succeeded", [], None)
+        assert _recorded(store, "child") == ("failed", ["failed"], "the store was gone")
+
+
 def test_a_run_that_another_worker_took_over_goes_on(tmp_path: Path) -> None:
     with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
         queue, job = _unfinished_run(store)

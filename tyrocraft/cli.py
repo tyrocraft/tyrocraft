@@ -223,6 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
+    copying.add_argument(
+        "--with-groups",
+        action="store_true",
+        help="Copy the whole server: also its users, roles and tokens, and the project of every "
+        "group. Stop the Studio and its workers first",
+    )
     _add_store_options(copying)
     backing_up = store_actions.add_parser(
         "backup",
@@ -959,6 +965,10 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     from .core.nosql_engine import resolve_store, same_store, store_problem
     from .interfaces.commands import fail
 
+    if args.with_groups and (args.source or args.group):
+        parser.error(
+            "--with-groups copies the server of a project: leave out the source and --group"
+        )
     client = _store_client(parser, args, args.source, "the source store")
     target = args.target
     try:
@@ -971,7 +981,8 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
             if same_store(source, args.target):
                 parser.error("source and target are the same store")
             target = resolve_store(Path.cwd(), args.target)  # the project's root may differ
-        copied = client.copy_store(target, dry_run=args.dry_run).copied
+        result = client.copy_store(target, args.dry_run, args.with_groups)
+        copied = result.copied
     except ApplicationError as e:
         fail(e)
     finally:
@@ -980,6 +991,13 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
     verb = "Would copy" if args.dry_run else "Copied"
     print(f"{verb} {total} documents to {args.target}" + (f": {detail}" if detail else ""))
+    if args.with_groups:
+        if result.users is None:
+            parser.exit(1, "Only the project: this Studio is too old to copy users and groups\n")
+        people = result.users
+        print(f"{verb} {people.get('users', 0)} users with {people.get('tokens', 0)} tokens")
+        for name, counts in (result.groups or {}).items():
+            print(f"{verb} {sum(counts.values())} documents of the group {name}")
 
 
 def _show_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

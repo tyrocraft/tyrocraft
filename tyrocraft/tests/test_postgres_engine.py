@@ -627,6 +627,40 @@ def test_the_command_line(project: AppContext, tmp_path: Path, capsys: Any) -> N
         assets.copy_store(project, project.store)
 
 
+def test_a_whole_server_moves_there_and_back(
+    new: Callable[..., str], tmp_path: Path, monkeypatch: Any
+) -> None:
+    pytest.importorskip("sqlcipher3")
+    location, runs_of = new(), {}
+    cli.main(["init", "--served", str(tmp_path / "files")])
+    files = AppContext.from_settings(settings_path=tmp_path / "files" / "studio.json")
+    access.add_user(files, "boss", "super_admin")
+    sales = files.groups.open(groups.create_group(files, "sales").group_id)
+    token = access.add_user(sales, "sam", "creator").token.token
+    run_id = runs.start_run(sales, TEMPLATE, _given(sales, TEMPLATE), dry_run=True)
+    assert _finished(sales, run_id) == "succeeded"
+    with monkeypatch.context() as broken:  # nothing is left of a copy that fails
+        broken.setattr(groups, "_copy_users", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            groups.copy_server(files, location)
+        assert not store_exists(location) and not store_exists(f"{location}_{sales.group}")
+    copied = groups.copy_server(files, location)
+    assert copied.users is not None and copied.users["users"] == 2 and copied.groups
+    back = f"sqlcipher:///{tmp_path / 'back' / 'studio.sqlite'}"
+    there = _machine(tmp_path / "there", location)
+    (tmp_path / "back").mkdir()
+    groups.copy_server(there, back)
+    (tmp_path / "back" / "studio.json").write_text(json.dumps({"assets": "store", "store": back}))
+    again = AppContext.from_settings(settings_path=tmp_path / "back" / "studio.json")
+    for ctx in (files, there, again):
+        person = ctx.access.authenticate(token)
+        project = ctx.groups.open(ctx.groups.find("sales"))
+        assert person.role_in(project.group) == "creator"
+        runs_of[ctx] = runs.get_run(project, run_id).model_dump()
+        ctx.close()
+    assert runs_of[files] == runs_of[there] == runs_of[again]
+
+
 def test_settings_say_what_is_wrong(tmp_path: Path) -> None:
     with pytest.raises(SettingsError, match="password"):
         _machine(tmp_path / "x", "postgresql://u:hunter2@localhost/db")

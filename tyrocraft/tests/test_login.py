@@ -1,6 +1,7 @@
 """Logging in with a browser: sessions, one-time links, other websites, and the login page."""
 
 import json
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access as uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import Unauthorized  # noqa: E402
+from tyrocraft.application.roles import acting_as  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
 from tyrocraft.tests.test_studio_ui import _serving  # noqa: E402
@@ -169,6 +171,65 @@ def test_a_session_cant_confirm_itself(http: TestClient) -> None:
         assert answer.status_code in (200, 201), answer.text
     # A token that the session could make for them isn't one of a super admin now
     assert alex.get("/api/runs").status_code == 401
+
+
+@pytest.mark.parametrize("how", ["token", "session", "link", "code"])
+def test_nothing_slips_through_while_somebody_becomes_super_admin(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Each of them is used in the very moment of the promotion."""
+    ctx = _ctx(http)
+    access = ctx.access
+    alex = access.user("alex")
+    token = uc.create_token(ctx, "t", "alex").token
+    code = uc.login_link(ctx, "alex").path[8:]
+    session_id = access.start_session(access.person(alex["user_id"]))
+    boss = access.person(access.user("boss")["user_id"])
+    promoted, blocked = [], []
+
+    def promote() -> None:
+        uc.set_role(ctx, "alex", "super_admin")
+        promoted.append(1)
+
+    def meanwhile(method: Any) -> Any:
+        def wrapped(*arguments: Any) -> Any:
+            if not promoted and not blocked:
+                promoting = threading.Thread(target=promote)
+                promoting.start()
+                promoting.join(1)
+                if promoting.is_alive():  # it has to wait for the transaction
+                    blocked.append(promoting)
+            return method(*arguments)
+
+        return wrapped
+
+    def use() -> Any:
+        if how == "token":
+            return access.authenticate(token)
+        if how == "session":
+            return access.session(session_id)
+        if how == "code":
+            return uc.log_in(ctx, uc.models.LoginRequest(code=code), None)
+        with acting_as(boss):  # a session alone
+            return uc.login_link(ctx, "alex").path[8:]
+
+    place = {"code": "start_session", "link": "add_link"}.get(how, "person")
+    monkeypatch.setattr(access, place, meanwhile(getattr(access, place)))
+    got = None
+    try:
+        got = use()
+    except (Unauthorized, uc.Forbidden):
+        pass
+    monkeypatch.undo()
+    for thread in blocked:
+        thread.join(10)
+    assert promoted and (got is None or isinstance(got, str))
+    if how == "link" and got is not None:
+        with pytest.raises(Unauthorized):
+            access.use_link(got)
+    if how == "code" and got is not None:
+        with pytest.raises(Unauthorized):
+            access.session(got)
 
 
 def test_logging_out_everywhere(http: TestClient) -> None:

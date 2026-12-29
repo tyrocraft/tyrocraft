@@ -86,7 +86,7 @@ SQLite is the right store for a Studio on one machine, whatever its size. Postgr
    {"assets": "store", "store": "postgresql://tyrocraft@db.example.com/tyrocraft"}
    ```
 
-4. Start the Studio with `--settings studio.json`. It creates its tables. To bring a project along, run `tyrocraft store copy postgresql://tyrocraft@db.example.com/tyrocraft` in it before step 3, with the Studio stopped. It copies one project, without its users and groups. The same command with a `sqlite:///` or `sqlcipher:///` location brings it back.
+4. Start the Studio with `--settings studio.json`. It creates its tables. To bring a project along, run `tyrocraft store copy postgresql://tyrocraft@db.example.com/tyrocraft` in it before step 3, with the Studio stopped. It copies the project alone; with `--with-groups`, [the whole server](#a-whole-server). The same command with a `sqlite:///` or `sqlcipher:///` location brings it back.
 
 **What is where.** The option `schema` (default `tyrocraft`) names the project's schema. Others belong to it: `tyrocraft_access` (users, tokens, groups), `tyrocraft_server` (the server's log) and one per [group](access.md#groups). Several Studios can share a database if each has a `schema` of its own.
 
@@ -255,6 +255,21 @@ tyrocraft store copy ./data/status.json sqlite:///data/status.sqlite
 `--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `tyrocraft store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `tyrocraft store copy sqlite:///data/new.sqlite --settings ./studio.json`.
 
 In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
+
+### A whole server
+
+`--with-groups` also copies the users with their roles and tokens, and the project of every [group](access.md#groups). Stop the Studio and all workers first, then run it in the project:
+
+```bash
+tyrocraft store copy --with-groups --dry-run postgresql://tyrocraft@db.example.com/tyrocraft
+tyrocraft store copy --with-groups postgresql://tyrocraft@db.example.com/tyrocraft
+```
+
+- Groups keep their IDs, and tokens go on working. Browsers have to log in again.
+- **To PostgreSQL:** name the new store in `studio.json` afterwards, and start.
+- **To files**, such as `sqlcipher:///../new/studio.sqlite`: the folder has to exist and be another one than the project's. Users and groups are put beside the new store. Then write `{"assets": "store", "store": "sqlcipher:///studio.sqlite"}` into the new folder's `studio.json`.
+- The targets have to be empty. If something fails, the stores that it made are removed again.
+- The server's own log stays behind.
 
 ## Storing Workflow Definitions with NoSQLEngine
 

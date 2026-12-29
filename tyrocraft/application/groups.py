@@ -10,6 +10,7 @@ of an earlier one.
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -18,22 +19,30 @@ import uuid
 from contextvars import Context
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
+    FORMAT_COLLECTION,
     SQLCIPHER_SCHEME,
     SQLITE_SCHEME,
     StoreFormatError,
+    StoreNotEmpty,
     beside,
+    check_empty,
     drop_store,
     is_database,
     open_store,
+    resolve_store,
+    same_store,
     store_exists,
     store_file,
+    store_problem,
 )
+from ..core.nosql_engine import copy_store as copy_documents
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from . import models
+from .access import location as access_location
 from .access import now
 from .errors import (
     ApplicationError,
@@ -486,6 +495,139 @@ def delete_group(ctx: "AppContext", name: str, confirm: Any) -> models.Deleted:
         raise BadRequest("confirm has to be the group's name: deleting it can't be undone")
     ctx.groups.delete(group_id)
     return models.Deleted(deleted=True)
+
+
+def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models.StoreCopied:
+    """Copy the project to an empty or new store ``target``, and with it the users with their roles
+    and tokens, and the project of every group, to the places that belong to that store. Browsers
+    have to log in anew. Everything is looked at first; if something fails later, what was made is
+    removed again.
+
+    Raises:
+        BadRequest: ``target`` is no store location, or this is the project of a group
+        Conflict: The users are there already, as the new store is beside the old one
+        Invalid: A target can't be opened, is in use or isn't empty
+        Unavailable: The project of a group can't be opened
+    """
+    from .assets import copy_store, count_documents
+
+    if ctx.group != DEFAULT_GROUP:
+        raise BadRequest("Copy the whole server from the project of the group default")
+    if not isinstance(target, str) or not target.strip():
+        raise BadRequest("target must be a store location")
+    place = resolve_store(ctx.root, target.strip())
+    assert place is not None
+    if store_file(place) == ":memory:":
+        raise BadRequest("Users and groups can't be copied to a store in memory")
+    if problem := store_problem(place, creatable=True):
+        raise Invalid(f"Target store: {problem}")
+    users, users_place = ctx.access.store(), access_location(None, place)
+    assert users_place is not None and ctx.access.location is not None
+    if same_store(users_place, ctx.access.location):
+        raise Conflict(
+            "The users and groups stay where they are, as the new store is beside the old one: "
+            "copy the project alone"
+        )
+    names = ctx.groups.names()
+    projects = {g: ctx.groups.open(g) for g in names if g != DEFAULT_GROUP}
+    places = {g: _place_beside(place, g) for g in projects}
+    copy_store(ctx, target, dry_run=True)  # looks at it
+    for other in [users_place, *places.values()]:  # before anything is written
+        _check_free(other)
+    made: List[str] = []
+
+    def copy(source: "AppContext", to: str) -> Dict[str, int]:
+        if not store_exists(to):
+            made.append(to)
+        with logged_for(source):
+            if dry_run:  # the folders of the groups aren't there yet
+                return count_documents(source)
+            return copy_store(source, to).copied
+
+    counts: Dict[str, int] = {}
+    try:
+        copied = copy(ctx, place)
+        groups = {}
+        for group_id, project in projects.items():
+            if not dry_run and not is_database(place):
+                folder = Path(store_file(places[group_id])).parent
+                folder.mkdir(mode=0o700, parents=True)
+                kept = StudioSettings(
+                    store=f"{_store_scheme(places[group_id])}studio.sqlite", assets="store"
+                )
+                save_settings(folder / SETTINGS_FILE, kept)
+            groups[names[group_id]] = copy(project, places[group_id])
+        if users is not None:
+            if dry_run:
+                counts = {c: users.count(c) for c in users.list_collections()}
+            else:
+                made.append(users_place)
+                counts = _copy_users(users, users_place)
+            counts = {c: n for c, n in counts.items() if n and c not in _NOT_MOVED}
+    except BaseException:
+        if not dry_run:
+            for one in made:
+                _remove_copy(one, place)
+        raise
+    return models.StoreCopied(
+        dry_run=bool(dry_run),
+        copied=copied,
+        source=ctx.store,
+        target=place,
+        users=counts,
+        groups=groups,
+    )
+
+
+#: In the store of the users: logins of browsers stay with the old server
+_NOT_MOVED = ("sessions", "links", FORMAT_COLLECTION)
+
+
+def _place_beside(place: str, group_id: str) -> str:
+    """Where the project of a group is that belongs to the store ``place``."""
+    if is_database(place):
+        return beside(place, group_id)
+    folder = Path(store_file(place)).parent / "groups" / group_id
+    return f"{_store_scheme(place)}{folder / 'studio.sqlite'}"
+
+
+def _store_scheme(place: str) -> str:
+    """The scheme of the files that belong to ``place``: encrypted if it is."""
+    return SQLCIPHER_SCHEME if place.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
+
+
+def _check_free(place: str) -> None:
+    if not is_database(place) and Path(store_file(place)).exists():
+        raise Invalid(f"Target store: there is {store_file(place)} already")
+    if is_database(place) and store_exists(place):
+        with open_store(place) as there:
+            try:
+                check_empty(there)
+            except StoreNotEmpty as e:
+                raise Invalid(f"{e} (for the users or a group)") from e
+
+
+def _copy_users(users: Any, place: str) -> Dict[str, int]:
+    if not is_database(place):
+        os.close(os.open(store_file(place), os.O_CREAT | os.O_EXCL, 0o600))
+    with open_store(place, auto_create_dir=False) as there, there.transaction():
+        counts = copy_documents(users, there)
+        for collection in ("sessions", "links"):
+            there.delete(collection, {})
+    return counts
+
+
+def _remove_copy(place: str, project: str) -> None:
+    """Remove a store that was made by a copy which failed."""
+    with contextlib.suppress(Exception):
+        if is_database(place):
+            drop_store(place)
+            return
+        file = Path(store_file(place))
+        for one in (file, *(file.with_name(f"{file.name}{end}") for end in ("-wal", "-shm"))):
+            one.unlink(missing_ok=True)
+        if file.parent != Path(store_file(project)).parent:  # a group's folder
+            shutil.rmtree(file.parent, ignore_errors=True)
 
 
 def copy_workflow(

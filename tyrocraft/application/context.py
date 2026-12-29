@@ -453,6 +453,8 @@ class AppContext:
                     self.terminal_logs,
                     process=self._keeps_process_log,
                 )
+            else:
+                self._logs.attach()
 
     def flush_logs(self) -> None:
         """Wait until what this process logged so far is stored."""

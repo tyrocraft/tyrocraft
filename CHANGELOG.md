@@ -16,6 +16,8 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 - **Pages for users, groups and tokens** in the Studio, with a switch between groups in the header. What a role doesn't allow is greyed out and says which role it takes ([user guide](https://github.com/tyrocraft/tyrocraft/blob/main/tyrocraft/studio/static/guide/roles-and-groups.md)).
 - **PostgreSQL as a store** (experimental), for [workers on several machines](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/deployment.md#workers-on-several-machines). It is optional: SQLite stays the default, also in the container.
 - **Fixed:** a run whose worker couldn't start it, or whose end couldn't be stored, stayed queued or running forever. It fails with the reason now.
+- **Moving a whole server** (experimental): `tyrocraft store copy --with-groups` takes [users, tokens and groups](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md#a-whole-server) along, for example to PostgreSQL.
+- **Fixed:** a program that configured uvicorn after it had opened a project stored no more logs.
 - **Runs of others** (experimental): the setting `runs_of_others` keeps viewers and runners from acting on runs that others started, or from seeing them ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/access.md#runs-of-others)).
 - **Requests of your own runs** can be claimed for you as they come, and creators and admins can take over a claim ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/human-in-the-loop.md)).
 - **Fixed:** a claimed request whose timeout passed kept its run waiting forever, and a worker busy. Its timeout action is taken now.
