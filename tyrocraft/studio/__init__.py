@@ -176,6 +176,7 @@ from starlette.staticfiles import StaticFiles
 from ..application import events as events_uc
 from ..application import schedules as schedules_uc
 from ..application.context import AppContext
+from ..application.logs import project_context
 from ..application.workflows import load_workflows, scan_workflows
 from ..core.agent_component import ChatCompletionsClient
 from ..interfaces.api import create_api
@@ -294,21 +295,27 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        def start(project: AppContext) -> Scheduler:
+            """Start what a project does by itself: its log, schedules and worker."""
+            project.start_logs()
+            scheduler = Scheduler(
+                ScheduleStore(project.run_store()),
+                partial(schedules_uc.launch_scheduled, project),
+                partial(schedules_uc.run_active, project),
+                interval_seconds=schedule_interval_seconds or 0,
+                maintenance=partial(events_uc.prune_events_due, project),
+                context=project_context(project),
+            )
+            if schedule_interval_seconds is not None:
+                schedules_uc.ship_schedules(project)
+                scheduler.start()
+            if run_worker:  # also picks up runs queued while no worker ran
+                project.worker()
+            return scheduler
+
         # Opening the store and stopping threads block: keep them off the event loop
-        await run_in_threadpool(ctx.start_logs)
-        scheduler = Scheduler(
-            ScheduleStore(await run_in_threadpool(ctx.run_store)),
-            partial(schedules_uc.launch_scheduled, ctx),
-            partial(schedules_uc.run_active, ctx),
-            interval_seconds=schedule_interval_seconds or 0,
-            maintenance=partial(events_uc.prune_events_due, ctx),
-        )
-        app.state.scheduler = scheduler
-        if schedule_interval_seconds is not None:
-            await run_in_threadpool(schedules_uc.ship_schedules, ctx)
-            scheduler.start()
-        if run_worker:  # also picks up runs queued while no worker ran
-            await run_in_threadpool(ctx.worker)
+        scheduler = app.state.scheduler = await run_in_threadpool(start, ctx)
+        await run_in_threadpool(ctx.groups.start, lambda project: start(project).stop)
         async with mcp.running():
             yield
         await run_in_threadpool(scheduler.stop)

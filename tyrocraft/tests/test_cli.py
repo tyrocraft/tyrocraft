@@ -229,7 +229,7 @@ def test_remote_smoke(run: Cli, project: Project, monkeypatch: Any) -> None:
     real = client_module.HttpClient
     urls: List[str] = []
 
-    def http_client(url: str) -> Any:
+    def http_client(url: str, group: Any = None) -> Any:
         urls.append(url)
         return real(http=TestClient(app))
 
@@ -250,7 +250,9 @@ def _serve(project: Project, monkeypatch: Any) -> None:
 
     app = create_app(**project.options, schedule_interval_seconds=None)
     real = client_module.HttpClient
-    monkeypatch.setattr(client_module, "HttpClient", lambda url: real(http=TestClient(app)))
+    monkeypatch.setattr(
+        client_module, "HttpClient", lambda url, group=None: real(http=TestClient(app))
+    )
 
 
 @pytest.mark.parametrize("remote", [False, True], ids=["store", "server"])
@@ -404,7 +406,8 @@ WRITES = {
     *(f"lessons {a}" for a in ("propose", "approve", "reject", "propose-change", "accept")),
     *(f"lessons {a}" for a in ("decline", "change", "pin", "unpin", "delete", "delete-old")),
     *(f"users {a}" for a in ("add", "set-role", "disable", "enable", "remove", "link")),
-    *("tokens create", "tokens revoke"),
+    *("tokens create", "tokens revoke", "workflows copy"),
+    *(f"groups {a}" for a in ("create", "rename", "delete")),
 }
 
 

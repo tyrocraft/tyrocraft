@@ -84,10 +84,13 @@ def _unreachable(url: httpx.URL, call: Call[Any], error: httpx.TransportError) -
     return Unavailable(message)
 
 
-def _options(base_url: str, timeout: float, token: Optional[str]) -> Dict[str, Any]:
+def _options(
+    base_url: str, timeout: float, token: Optional[str], group: Optional[str]
+) -> Dict[str, Any]:
     token = token or token_for(base_url)
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    return {"base_url": base_url, "timeout": timeout, "headers": headers}
+    params = {"group": group} if group is not None else None  # sent with every request
+    return {"base_url": base_url, "timeout": timeout, "headers": headers, "params": params}
 
 
 class HttpClient(Client):
@@ -101,6 +104,7 @@ class HttpClient(Client):
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
             :func:`~.tokens.token_for`
+        group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -113,10 +117,11 @@ class HttpClient(Client):
         http: Optional[httpx.Client] = None,
         timeout: float = 30.0,
         token: Optional[str] = None,
+        group: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.Client(**_options(base_url or "", timeout, token))
+        self.http = http or httpx.Client(**_options(base_url or "", timeout, token, group))
 
     def __enter__(self) -> "HttpClient":
         return self
@@ -147,6 +152,7 @@ class AsyncHttpClient(AsyncClient):
         timeout: Seconds to wait for a response, when ``http`` isn't given
         token: The personal token to send, with ``base_url``; default: that of
             :func:`~.tokens.token_for`
+        group: The group whose project to work on, with ``base_url``; default: the server's own
 
     Raises:
         ValueError: Neither or both of ``base_url`` and ``http`` are given
@@ -159,10 +165,11 @@ class AsyncHttpClient(AsyncClient):
         http: Optional[httpx.AsyncClient] = None,
         timeout: float = 30.0,
         token: Optional[str] = None,
+        group: Optional[str] = None,
     ) -> None:
         if (base_url is None) == (http is None):
             raise ValueError("Give either base_url or http")
-        self.http = http or httpx.AsyncClient(**_options(base_url or "", timeout, token))
+        self.http = http or httpx.AsyncClient(**_options(base_url or "", timeout, token, group))
 
     async def __aenter__(self) -> "AsyncHttpClient":
         return self

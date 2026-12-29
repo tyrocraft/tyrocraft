@@ -57,6 +57,7 @@ from tyrocraft.application import assets as assets_uc
 from tyrocraft.application import bpmn as bpmn_uc
 from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import events as events_uc
+from tyrocraft.application import groups as groups_uc
 from tyrocraft.application import improvement as improvement_uc
 from tyrocraft.application import lessons as lessons_uc
 from tyrocraft.application import logs as logs_uc
@@ -1456,6 +1457,67 @@ class Operations:
             models.Deleted,
             "DELETE",
             f"/api/tokens/{_segment(token_id)}",
+        )
+
+    # Groups (application/groups.py)
+
+    @operation
+    @staticmethod
+    def list_groups() -> Call[models.GroupList]:
+        """``GET /api/groups``: the caller's groups, and how many requests wait in each."""
+        return Call(lambda ctx: groups_uc.list_groups(ctx), models.GroupList, "GET", "/api/groups")
+
+    @operation
+    @staticmethod
+    def create_group(name: str) -> Call[models.Group]:
+        """``POST /api/groups``: a group with a project of its own. Raises ``BadRequest``,
+        ``Conflict``, ``Unavailable``."""
+        return Call(
+            lambda ctx: groups_uc.create_group(ctx, name),
+            models.Group,
+            "POST",
+            "/api/groups",
+            body={"name": name},
+        )
+
+    @operation
+    @staticmethod
+    def rename_group(name: str, new_name: str) -> Call[models.Group]:
+        """``PUT /api/groups/{name}``. Raises ``NotFound``, ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: groups_uc.rename_group(ctx, name, new_name),
+            models.Group,
+            "PUT",
+            f"/api/groups/{_segment(name)}",
+            body={"name": new_name},
+        )
+
+    @operation
+    @staticmethod
+    def delete_group(name: str, confirm: str) -> Call[models.Deleted]:
+        """``POST /api/groups/{name}/delete``: stop its runs and delete all its data;
+        ``confirm``: its name once more. Raises ``NotFound``, ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: groups_uc.delete_group(ctx, name, confirm),
+            models.Deleted,
+            "POST",
+            f"/api/groups/{_segment(name)}/delete",
+            body={"confirm": confirm},
+        )
+
+    @operation
+    @staticmethod
+    def copy_workflow(
+        file: str, to_group: str, name: Optional[str] = None
+    ) -> Call[models.SavedWorkflow]:
+        """``POST /api/workflow-copies``: copy a workflow to another group, where the caller is
+        creator. Raises ``NotFound``, ``Forbidden``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: groups_uc.copy_workflow(ctx, file, to_group, name),
+            models.SavedWorkflow,
+            "POST",
+            "/api/workflow-copies",
+            body={"file": file, "to_group": to_group, "name": name},
         )
 
 

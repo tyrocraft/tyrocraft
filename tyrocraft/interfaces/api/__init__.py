@@ -21,6 +21,7 @@ from . import (
     analytics,
     escalations,
     events,
+    groups,
     improvement,
     lessons,
     logs,
@@ -49,6 +50,7 @@ ROUTERS = (
     logs.router,
     access.router,
     access.login,
+    groups.router,
 )
 
 

@@ -189,7 +189,7 @@ def test_every_operation_and_route_has_a_role() -> None:
 
     declared = {n for n, value in vars(Operations).items() if isinstance(value, Operation)}
     routes: List[str] = [r.name for router in ROUTERS for r in router.routes]
-    kinds = {"take_over_claim"}  # of act_on_escalation
+    kinds = {"take_over_claim", "server_log"}  # of act_on_escalation, and of logs
     assert declared | set(routes) - roles.WITHOUT_LOGIN == set(roles.OPERATIONS) - kinds
 
 

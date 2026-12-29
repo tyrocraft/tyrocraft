@@ -95,6 +95,27 @@ By default, everyone in a group sees its runs, and every runner can cancel them 
 - It applies at once, to earlier runs too. A token limited to `runner` is treated as a runner.
 - `hidden` is a filter within one store. What has to be strictly apart belongs in a group of its own.
 
+## Groups
+
+A group is **a project of its own**, with its own encrypted store, settings, MCP servers, schedules, worker and log. Whoever has no role in a group learns nothing of it: every request gets the same 404, whether there is something or not. Groups need a [served project](stores.md#encrypted-stores); what is there already is the group `default`.
+
+```bash
+tyrocraft groups create sales
+tyrocraft users add sam --role admin --group sales
+tyrocraft runs list --group sales
+```
+
+- **Super admins** create, rename and delete groups. The admins of a group manage its members and [their settings](#settings-and-files) of it.
+- **The address names the group**: `?group=sales` with the API and with `/mcp`, `--group` with commands. Without it, it is `default`. Each MCP client is set up for one group.
+- **Workers:** `tyrocraft worker` executes the runs of all groups, also of new ones; with `--group`, those of one. The setting `max_jobs` counts per group; `--max-server-jobs` limits all of them together.
+- **Copying a workflow** to another group (`tyrocraft workflows copy FILE --to-group NAME`) needs the role `creator` there. The copy brings the schemas and prompts it uses.
+- **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it.
+- **If a group's store is damaged**, the others go on. `tyrocraft groups list` tells super admins which one it is, and why.
+- **Backups** are per group: `tyrocraft store backup --group sales TARGET`.
+- **The log of the server** holds what belongs to no group, once there are several. Super admins read it with `tyrocraft logs --source server`.
+
+**MCP servers run with the rights of the server's process.** One that reads files can read those of every group, thus only super admins set them up.
+
 ## Where it is kept
 
 In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only; [encrypted](stores.md#encrypted-stores) if the store is. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.

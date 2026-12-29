@@ -9,15 +9,18 @@ stored log page by page.
 
 import logging
 import threading
-from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from contextlib import contextmanager
+from contextvars import Context, ContextVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.log_handler import DEFAULT_LOG_COLLECTION, QueuedLogHandler, last_log_seq
-from ..core.nosql_engine import NoSQLEngine
+from ..core.nosql_engine import NoSQLEngine, open_store, store_file
 from ..core.status_logger import STATUS_LOGGER_NAME, WorkflowStatusLogger, current_run_id
 from .errors import BadRequest
 from .models import LogEntry, LogPage
 from .project_settings import LOG_LEVELS
+from .roles import caller
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -29,7 +32,7 @@ LOG_RETENTION_DAYS = 30
 LOGS_LIMIT, MAX_LOGS_LIMIT = 100, 200
 SCAN_BLOCK, SCAN_LIMIT = 1000, 20_000
 #: What :func:`logs` can be limited to: records written in runs, or outside them
-SOURCES = ("runs", "process")
+SOURCES = ("runs", "process", "server")
 FRAMEWORK_LOGGER = "tyrocraft"
 TERMINAL_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -83,15 +86,22 @@ class ProjectLogs:
     """Keeps the process's log in a project's store, from construction to :meth:`stop`.
 
     Args:
-        project: The context whose store it is (see :data:`current_project`)
+        project: The context whose store it is (see :data:`current_project`); None: the server's
+        process: Whether it stores what belongs to no project
         store: The store
         level: The lowest level stored (a level name); None stores nothing
         terminal: Show the same level on the terminal (else warnings and errors)
     """
 
     def __init__(
-        self, project: "AppContext", store: NoSQLEngine, level: Optional[str], terminal: bool
+        self,
+        project: Optional["AppContext"],
+        store: NoSQLEngine,
+        level: Optional[str],
+        terminal: bool,
+        process: Callable[[], bool] = lambda: True,
     ):
+        self._process, self._store = process, store
         self.project, self.terminal = project, terminal
         self.level: Optional[int] = None
         self._handler = QueuedLogHandler(store)
@@ -112,7 +122,8 @@ class ProjectLogs:
         if project is None:
             # A run of the application's own engine is its to log: it may write to the
             # same TinyDB file, which takes one writer
-            return current_run_id.get() is None and record.name != STATUS_LOGGER_NAME
+            own = current_run_id.get() is not None or record.name == STATUS_LOGGER_NAME
+            return not own and self._process()
         return project is self.project
 
     def set_level(self, level: Optional[str]) -> None:
@@ -134,6 +145,24 @@ class ProjectLogs:
                 _started.remove(self)
             _configure()
         self._handler.close()
+
+
+@contextmanager
+def logged_for(ctx: "AppContext") -> Iterator[None]:
+    """A block whose records are the project's."""
+    token = current_project.set(ctx)
+    try:
+        yield
+    finally:
+        current_project.reset(token)
+
+
+def project_context(ctx: "AppContext") -> Context:
+    """What a thread of a project runs in: its records are the project's, also outside runs, and
+    it acts for nobody, whoever's request started it."""
+    context = Context()
+    context.run(current_project.set, ctx)
+    return context
 
 
 def prune(store: NoSQLEngine, before: str) -> int:
@@ -159,7 +188,8 @@ def logs(
 
     Args:
         level: Only records from this level up
-        source: Only records written in ``runs``, or outside them (``process``)
+        source: Only records written in ``runs``, or outside them (``process``); ``server``: those
+            that belong to no group, once there are several (super admins only)
         workflow_id: Only records of this workflow's runs
         q: Only records with this text in the message, logger, run ID or exception
 
@@ -173,8 +203,35 @@ def logs(
     if source and source not in SOURCES:
         raise BadRequest(f"source must be one of {', '.join(SOURCES)}")
     limit = max(1, min(limit, MAX_LOGS_LIMIT))
+    if source == "server":
+        caller().check("server_log", ctx.group)
+        ctx.groups.flush_server_log()
+        location = ctx.groups.server_log()
+        if location is None or not Path(store_file(location)).is_file():
+            return LogPage(
+                records=[],
+                next_after=0,
+                next_before=None,
+                stored_level=ctx.settings.stored_log_level(),
+            )
+        with open_store(location) as log:
+            page = _page(ctx, log, before, after, level, "process", None, q, limit)
+        return page
     ctx.flush_logs()
-    store = ctx.run_store()
+    return _page(ctx, ctx.run_store(), before, after, level, source, workflow_id, q, limit)
+
+
+def _page(
+    ctx: "AppContext",
+    store: NoSQLEngine,
+    before: Optional[int],
+    after: Optional[int],
+    level: Optional[str],
+    source: Optional[str],
+    workflow_id: Optional[str],
+    q: Optional[str],
+    limit: int,
+) -> LogPage:
     store.refresh()  # see what other processes wrote
     runs_collection = WorkflowStatusLogger(store=store).runs_collection
     levels = LOG_LEVELS[LOG_LEVELS.index(level.upper()) :] if level else None
