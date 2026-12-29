@@ -3,6 +3,7 @@ made with, and no longer than the server allows."""
 
 import json
 import re
+import shutil
 from contextvars import Context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -17,7 +18,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application import access, context, groups  # noqa: E402
+from tyrocraft.application import access, context, groups, workflows  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
@@ -499,6 +500,81 @@ def test_what_breaks_as_the_group_goes_is_not_found(ctx: AppContext) -> None:
         with groups.acting_in(ctx.groups.open(ctx.groups.find("sales"))):
             groups.delete_group(ctx, "sales", "sales")
             raise KeyError("its data is gone")
+
+
+def _deleted_before(
+    monkeypatch: pytest.MonkeyPatch, ctx: AppContext, where: Any, name: str
+) -> None:
+    """The group sales is deleted right before the first call of ``where.name``."""
+    known = getattr(where, name)
+
+    def later(*args: Any, **options: Any) -> Any:
+        monkeypatch.setattr(where, name, known)
+        Context().run(groups.delete_group, ctx, "sales", "sales")
+        return known(*args, **options)
+
+    monkeypatch.setattr(where, name, later)
+
+
+@pytest.mark.parametrize("assets", ["store", "files"])
+@pytest.mark.parametrize("last", ["_save", "keep_settings"])
+def test_saved_settings_do_not_bring_the_folder_back(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch, assets: str, last: str
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    folder = ctx.groups.folder() / ctx.groups.find("sales")
+    if assets == "files":
+        for name in ("workflows", "schemas", "prompts"):
+            (folder / name).mkdir(exist_ok=True)
+        saved = http.put("/api/settings?group=sales", json={"assets": "files"})
+        assert saved.status_code == 200, saved.text
+    if (assets, last) == ("store", "keep_settings"):
+        # In this process, deleting waits for the transaction; in another one, files can go
+        keep = settings_uc.keep_settings
+
+        def without_folder(*args: Any) -> None:
+            shutil.rmtree(folder)
+            keep(*args)
+
+        monkeypatch.setattr(settings_uc, "keep_settings", without_folder)
+        with pytest.raises(OSError):
+            http.put("/api/settings?group=sales", json={"assets": assets})
+    else:
+        _deleted_before(monkeypatch, ctx, settings_uc, last)
+        answer = http.put("/api/settings?group=sales", json={"assets": assets})
+        assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    if assets == "files":  # loading schemas and prompts makes their folders
+        ctx.groups.sync()
+    assert not folder.exists()
+
+
+def test_a_copy_to_a_group_that_is_deleted_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, workflows, "save_workflow")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+def test_a_deleted_group_gets_no_new_name(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_before(monkeypatch, ctx, ctx.groups, "_check_name")
+    answer = http.put("/api/groups/sales", json={"name": "s2"})
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+    assert not any("renamed" in c.change for c in access.access_changes(ctx).changes)
+
+
+def test_no_session_for_a_token_that_ends_meanwhile(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = access.create_token(ctx, "t", "boss", only_group="sales").token
+    _deleted_before(monkeypatch, ctx, ctx.access, "start_session")
+    http = TestClient(ctx.app, headers=SAME)  # type: ignore[attr-defined]
+    assert http.post("/api/session", json={"token": token}).status_code == 401
+    store = ctx.access.store()
+    assert store is not None and store.find("sessions") == []
 
 
 def test_no_token_for_a_group_that_is_deleted_meanwhile(

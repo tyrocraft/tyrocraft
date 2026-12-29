@@ -21,6 +21,7 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
+from ...application.groups import REFUSED
 from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
 from ...application.uses import refused
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
@@ -107,11 +108,11 @@ def authorize(request: Request) -> None:
 
 
 async def in_group(request: Request) -> AsyncIterator[None]:
-    """Answer 404 instead of 500 if a request fails because its group was deleted while it was
+    """Answer 404 if a request fails because its group was deleted while it was
     carried out: a dependency of every router, the first, as :func:`authorize` reads there too."""
     try:
         yield
-    except ApplicationError:
+    except REFUSED:
         raise
     except Exception as e:
         ctx = context(request)

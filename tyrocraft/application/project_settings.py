@@ -705,19 +705,22 @@ def with_stored(settings: StudioSettings, stored: Dict[str, Any]) -> StudioSetti
     return replace(StudioSettings.from_dict(json.loads(stored["settings"])), **own)
 
 
-def save_server_settings(path: Path, settings: StudioSettings) -> None:
-    """Leave only the server's settings in the file, with a note on where the others are."""
+def save_server_settings(path: Path, settings: StudioSettings, make_folder: bool = True) -> None:
+    """Leave only the server's settings in the file, with a note on where the others are.
+    ``make_folder`` as in :func:`save_settings`."""
     kept = {name: getattr(settings, name) for name in SERVER_SETTINGS}
-    _write(path, {"note": IN_STORE_NOTE, **{k: v for k, v in kept.items() if v}})
+    _write(path, {"note": IN_STORE_NOTE, **{k: v for k, v in kept.items() if v}}, make_folder)
 
 
-def save_settings(path: Path, settings: StudioSettings) -> None:
-    """Write ``settings`` to ``path`` atomically (a reader never sees half a file)."""
-    _write(path, settings.to_dict())
+def save_settings(path: Path, settings: StudioSettings, make_folder: bool = True) -> None:
+    """Write ``settings`` to ``path`` atomically (a reader never sees half a file). Without
+    ``make_folder``, a missing folder is an ``OSError``: a deleted group's doesn't come back."""
+    _write(path, settings.to_dict(), make_folder)
 
 
-def _write(path: Path, document: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _write(path: Path, document: Dict[str, Any], make_folder: bool) -> None:
+    if make_folder:
+        path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)

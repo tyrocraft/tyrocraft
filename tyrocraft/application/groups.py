@@ -19,7 +19,7 @@ import uuid
 from contextvars import Context
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Set
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -48,8 +48,10 @@ from .errors import (
     ApplicationError,
     BadRequest,
     Conflict,
+    Forbidden,
     Invalid,
     NotFound,
+    Unauthorized,
     Unavailable,
 )
 from .logs import ProjectLogs, logged_for
@@ -82,6 +84,9 @@ _UNFINISHED = {"$in": [QUEUED, RUNNING, SUSPENDED]}
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 _ID = re.compile(r"[0-9a-f]{12}")
 
+#: Why a request is refused whose group was deleted while it was under way
+DELETED = "This group was deleted meanwhile"
+
 #: Starts what a project does by itself (its worker, its schedules); returns how to stop it
 Start = Callable[["AppContext"], Callable[[], None]]
 
@@ -103,6 +108,7 @@ class Groups:
         self._stopped = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._several = False
+        self._removed: Set[str] = set()  # by this process: IDs of deleted groups
         self._server_log: Optional[ProjectLogs] = None
 
     # ------------------------------------------------------------------ which there are
@@ -134,7 +140,13 @@ class Groups:
     def check(self, group_id: str) -> None:
         """Raise ``NotFound`` if the group was deleted, by any process, since it was opened."""
         if group_id != DEFAULT_GROUP and group_id not in self.names():
-            raise NotFound("This group was deleted meanwhile")
+            raise NotFound(DELETED)
+
+    def name_of(self, group_id: str) -> str:
+        """The group's name. Raises ``NotFound`` if it was deleted meanwhile."""
+        if (name := self.names().get(group_id)) is None:
+            raise NotFound(DELETED)
+        return name
 
     def folder(self) -> Path:
         """Where the groups are. Raises ``Unavailable`` without a place for them."""
@@ -257,6 +269,8 @@ class Groups:
         for left in store.find("groups") if store else []:  # by a process that ended meanwhile
             if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
                 self._remove(left["group_id"])
+        for group_id in self._removed - names.keys():  # a late request may have made it again
+            shutil.rmtree(self.folder() / group_id, ignore_errors=True)
         for _ in self.every():
             pass
         self._start_server_log()
@@ -367,6 +381,7 @@ class Groups:
         new_name, store = self._check_name(new_name), self.default.access.store()
         assert store is not None
         with store.transaction():
+            name = self.name_of(group_id)  # as it is now
             self._check_name(new_name)
             store.update("groups", {"group_id": group_id}, {"name": new_name})
             self.default.access.note(store, f"renamed the group {name} to {new_name}")
@@ -374,7 +389,7 @@ class Groups:
 
     def delete(self, group_id: str) -> None:
         """Stop a group's runs, take away its roles and tokens, and remove its data."""
-        name, store = self.names()[group_id], self.default.access.store()
+        name, store = self.name_of(group_id), self.default.access.store()
         assert store is not None
         try:
             ctx: Optional[AppContext] = self.open(group_id)
@@ -419,12 +434,18 @@ class Groups:
             logger.error("The files of a deleted group can't be removed: %s", folder)
             return
         store.delete("groups", {"group_id": group_id})
+        self._removed.add(group_id)
+
+
+#: What a request is answered with also if its group is gone
+REFUSED = (Unauthorized, Forbidden, NotFound)
 
 
 @contextlib.contextmanager
 def acting_in(ctx: "AppContext") -> Iterator[None]:
     """A block that acts in the project's group: if it is deleted before or meanwhile, what breaks
-    because its data is gone raises ``NotFound``. Of ``default``, which stays, only the name is
+    because its data is gone raises ``NotFound``, whatever error that led to; that the caller may
+    not do it stays the answer. Of ``default``, which stays, only the name is
     asked: the store-only commands have a context without groups."""
     if ctx.group == DEFAULT_GROUP:
         yield
@@ -432,7 +453,7 @@ def acting_in(ctx: "AppContext") -> Iterator[None]:
     ctx.groups.check(ctx.group)
     try:
         yield
-    except ApplicationError:
+    except REFUSED:
         raise
     except Exception as e:
         try:
@@ -491,7 +512,7 @@ def _manages() -> None:
 
 
 def _group(ctx: "AppContext", group_id: str) -> models.Group:
-    name = ctx.groups.names()[group_id]
+    name = ctx.groups.name_of(group_id)
     role = caller().role_in(group_id) or "none"
     return models.Group(name=name, group_id=group_id, role=role, open_count=0, problem=None)
 
@@ -521,7 +542,7 @@ def delete_group(ctx: "AppContext", name: str, confirm: Any) -> models.Deleted:
     group_id = ctx.groups.find(name)
     if group_id == DEFAULT_GROUP:
         raise Conflict("The group default is the server's own project and stays")
-    if confirm != ctx.groups.names()[group_id]:
+    if confirm != ctx.groups.name_of(group_id):
         raise BadRequest("confirm has to be the group's name: deleting it can't be undone")
     ctx.groups.delete(group_id)
     return models.Deleted(deleted=True)
@@ -694,11 +715,11 @@ def copy_workflow(
     target = ctx.groups.open(target_id)
     if name is None:
         name = file.removeprefix("prebuilt:").rpartition("/")[2]
-    if name in target.workflow_files():  # in a store, saving would make a new revision of it
-        raise Conflict(f"There is a workflow {name} in the group already")
     text = json.dumps(json.loads(exported.content), indent=2)
     try:
-        with acting_as(person), logged_for(target):
+        with acting_as(person), logged_for(target), acting_in(target):
+            if name in target.workflow_files():  # in a store, saving would make a new revision
+                raise Conflict(f"There is a workflow {name} in the group already")
             return save_workflow(target, name, text.encode("utf-8"), None, person.name)
     except Invalid as e:
         raise Invalid(f"It isn't valid there: {e.message}", e.errors) from e

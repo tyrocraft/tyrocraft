@@ -371,6 +371,9 @@ class Access:
         assert store is not None
         moment = now()
         with store.transaction():
+            # Revoked since it was looked up, or its group deleted: the session wouldn't work
+            if caller.token_id and not store.find_one("tokens", {"token_id": caller.token_id}):
+                raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
             if replaces:
                 store.delete("sessions", {"hash": digest(replaces)})
             for old in store.find("sessions"):
@@ -628,7 +631,7 @@ def list_members(ctx: "AppContext") -> models.MemberList:
         for u in ctx.access.users()
         if ctx.group in u["groups"] and not u["super_admin"]
     ]
-    return models.MemberList(group=ctx.groups.names()[ctx.group], members=members)
+    return models.MemberList(group=ctx.groups.name_of(ctx.group), members=members)
 
 
 def _new_user(name: str, role: Optional[str], group: str) -> Dict[str, Any]:
