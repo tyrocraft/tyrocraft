@@ -807,8 +807,15 @@ class WorkflowStatusLogger:
 
 
 def report_status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Call a status logger method; a failure is logged and never breaks the workflow."""
+    """Call a status logger method; a failure is logged and never breaks the workflow. If only the
+    connection to the store was lost, it is called once more: a run would never end otherwise."""
     try:
+        try:
+            return method(*args, **kwargs)
+        except Exception as e:
+            store = getattr(getattr(method, "__self__", None), "store", None)
+            if not (isinstance(store, NoSQLEngine) and store.undone(e)):
+                raise
         return method(*args, **kwargs)
     except Exception:
         _internal_log.warning("Workflow status logging failed", exc_info=True)

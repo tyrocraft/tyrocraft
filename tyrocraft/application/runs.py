@@ -292,12 +292,17 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
     return None
 
 
-def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
-    """Record a run that ended before it started as failed."""
-    status = WorkflowStatusLogger(store=store)
+def _fail_unfinished(store: NoSQLEngine, job: Record, error: str) -> None:
+    """Record the run of a job that ended with an error as failed, if nobody did: it never
+    started, or the store was gone just then. Else it would be unfinished without a worker."""
+    status, run_id = WorkflowStatusLogger(store=store), job["run_id"]
     run = status.get_run(run_id, include_nodes=False)
-    if run is not None and run.status == QUEUED:
-        status.workflow_finished(run_id, False, error=error)
+    if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED) or job.get("handed_over"):
+        return
+    if run.status != QUEUED:
+        _forget_lost_attempt(store, run_id)
+        EscalationStore(store).drop_resumable(run_id)
+    status.workflow_finished(run_id, False, error=error)
 
 
 def _unfinished_children(store: NoSQLEngine, run_id: str) -> List[RunSummary]:
@@ -371,6 +376,9 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     project = current_project.set(ctx)  # the run's log records are this project's
     try:
         await _execute_job(ctx, job)
+    except Exception as e:  # e.g. no model any more
+        await asyncio.to_thread(_fail_unfinished, ctx.run_store(), job, str(e))
+        raise
     finally:
         current_project.reset(project)
 
@@ -395,12 +403,7 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
         run_logger = RunLogger(store, job=job)
         run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger, token)
         await asyncio.to_thread(check_model, run_engine, spec["definition"])
-        await _execute_run(
-            run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
-        )
-    except Exception as e:  # e.g. no model any more
-        await asyncio.to_thread(_fail_if_queued, store, run_id, str(e))
-        raise
+        await _execute_run(run_engine, run_logger, job, spec["definition"], spec["workflow_input"])
     finally:
         try:
             run_tokens.revoke(ctx, token)  # not in a thread: that would be cancelled with the job
@@ -411,16 +414,19 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
 async def _execute_run(
     engine: WorkflowEngine,
     run_logger: "RunLogger",
-    run_id: str,
+    job: Record,
     definition: Record,
     workflow_input: Any,
 ) -> None:
     """Run a workflow; the engine records the outcome."""
     try:
-        await engine.execute_async(definition, workflow_input, run_id=run_id)
+        await engine.execute_async(definition, workflow_input, run_id=job["run_id"])
     except Exception as e:  # recorded as a failed run by the engine's status logger
         logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
-        _fail_if_queued(run_logger.store, run_id, str(e))
+        await asyncio.to_thread(_fail_unfinished, run_logger.store, job, str(e))
+    else:
+        lost = "The end of the run couldn't be recorded: the store was unavailable"
+        await asyncio.to_thread(_fail_unfinished, run_logger.store, job, lost)
 
 
 def list_runs(

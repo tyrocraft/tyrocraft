@@ -310,6 +310,11 @@ class NoSQLEngine(ABC):
         :meth:`transaction` of the instance that writes instead."""
         return None
 
+    def undone(self, error: BaseException) -> bool:
+        """Whether ``error`` is that of a transaction of which surely nothing was stored, as the
+        connection to the store was lost: it can be done again."""
+        return False
+
     def optimize(self) -> None:
         """Let the engine prepare for faster queries, now and then (maintenance)."""
         return None  # nothing to do by default
@@ -1334,6 +1339,8 @@ def beside(location: str, name: str) -> str:
 def _misspelled(location: Union[str, Path]) -> Optional[str]:
     """The scheme that ``location`` starts with but for its slashes or case, also after it was
     made absolute. As a file's name it would create a store that isn't encrypted."""
+    if is_database(location):
+        return None
     text = store_file(location)
     found = re.search(r"(?:^|/)(sqlite|sqlcipher|postgres(?:ql)?):", text, re.IGNORECASE)
     if not found:

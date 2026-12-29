@@ -13,6 +13,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal
@@ -306,7 +307,10 @@ def _number(field: str) -> str:
 def _number_of(value: str, text: str) -> str:
     return (
         f"(CASE json_typeof({value}) WHEN 'number' THEN ({text})::numeric"
-        f" WHEN 'boolean' THEN (CASE {text} WHEN 'true' THEN 1 ELSE 0 END)::numeric END)"
+        f" WHEN 'boolean' THEN (CASE {text} WHEN 'true' THEN 1 ELSE 0 END)::numeric"
+        # JSON has no numbers for these (:func:`_encode`)
+        f" WHEN 'string' THEN (CASE {text} WHEN '{_MARK}Infinity' THEN 'Infinity'"
+        f" WHEN '{_MARK}-Infinity' THEN '-Infinity' END)::numeric END)"
     )
 
 
@@ -414,6 +418,7 @@ class PostgresEngine(NoSQLEngine):
         self._closed = False
         self._indexed: Set[Tuple[str, str]] = set()  # kinds and fields with an index
         self._wanted: Set[Tuple[str, str]] = set()  # what the next write indexes
+        self._undone: Optional[weakref.ref[BaseException]] = None
         self._conn: Any = None
         try:
             self._conn = _connect(self._place)
@@ -516,16 +521,24 @@ class PostgresEngine(NoSQLEngine):
                 return
             self._begin()
             self._depth = 1
+            ends = False
             try:
                 self._create_wanted_indexes()
                 yield
+                ends = True
                 self._conn.execute("COMMIT")
-            except BaseException:
+            except BaseException as e:
+                if not ends and isinstance(e, self.driver.Error) and self._lost():
+                    self._undone = weakref.ref(e)  # after COMMIT was sent, nobody knows
                 self._indexed.clear()  # what was made in it is gone
                 self._rollback()
                 raise
             finally:
                 self._depth = 0
+
+    def undone(self, error: BaseException) -> bool:
+        """Whether the connection was lost in the middle of ``error``'s transaction."""
+        return self._undone is not None and self._undone() is error
 
     @contextmanager
     def snapshot(self) -> Iterator[None]:
