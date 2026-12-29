@@ -8,11 +8,16 @@ The Studio asks everybody to [log in](access.md). Other machines should reach it
 
 ```bash
 docker build -t tyrocraft .
+mkdir -p ~/tyrocraft-key && (umask 077 && openssl rand -hex 32 > ~/tyrocraft-key/store.key)
+sudo chown 10001 ~/tyrocraft-key/store.key   # the user in the image, who has to read it
 docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
+  -v ~/tyrocraft-key/store.key:/run/secrets/tyrocraft_store_key:ro \
   -e OPENAI_API_KEY tyrocraft
 ```
 
-The log (`docker logs`) shows a link that logs you in once, as super admin; `docker exec CONTAINER tyrocraft users link NAME --store sqlite:////data/studio.sqlite` makes another. Then add users with `tyrocraft users add` in the same way.
+**Keep a copy of `store.key`, but not with the data.** The [store is encrypted](stores.md#encrypted-stores) with it, and nobody can read the data without it. The image doesn't start without a key. To keep the data unencrypted, name the store: `docker run ... tyrocraft studio --host 0.0.0.0 --store sqlite:////data/studio.sqlite --assets store`. A volume of an earlier version keeps its unencrypted store and needs no key.
+
+The log (`docker logs`) shows a link that logs you in once, as super admin; `docker exec CONTAINER tyrocraft users link NAME --settings /data/studio.json` makes another. Then add users with `tyrocraft users add` in the same way.
 
 The image runs the Studio as a user without rights, and keeps everything in the volume `/data`: the store `studio.sqlite` with runs, workflows, prompts and settings, and `access.sqlite` with the users. Give the address of the model server in **Settings** > **Project**; from inside a container, a server on the same machine is `http://host.docker.internal:8000/v1`, not `localhost`.
 
@@ -70,12 +75,15 @@ Runs go on while the Studio restarts if workers of their own execute them:
 services:
   studio:
     image: tyrocraft
-    command: [studio, --host, 0.0.0.0, --store, "sqlite:////data/studio.sqlite", --assets, store, --no-worker]
+    command: [studio, --host, 0.0.0.0, --settings, /data/studio.json, --no-worker]
     ports: ["127.0.0.1:8765:8765"]
     volumes: [data:/data]
+    secrets: [tyrocraft_store_key]
   worker:
     image: tyrocraft
-    command: [worker, --store, "sqlite:////data/studio.sqlite", --assets, store]
+    command: [worker, --settings, /data/studio.json]
+    depends_on: {studio: {condition: service_healthy}}  # it creates the project of a new volume
+    secrets: [tyrocraft_store_key]
     environment: [OPENAI_API_KEY]
     healthcheck: {disable: true}
     volumes: [data:/data]
@@ -83,6 +91,8 @@ services:
     deploy: {replicas: 1}
 volumes:
   data:
+secrets:
+  tyrocraft_store_key: {file: ~/tyrocraft-key/store.key}
 ```
 
 - All of them share one store, which has to be SQLite **on a local disk of one machine**: SQLite's locks don't work reliably on network drives.
@@ -97,4 +107,4 @@ volumes:
 - **Back up** the store while it is in use with `tyrocraft store backup backup.sqlite` ([details](stores.md#backup)), and `access.sqlite` the same way if there is one. Keep `studio.json`, if there is one, with them. To restore, stop everything and put them back.
 - **Upgrade:** back up, stop the Studio and all workers, start the new version. It upgrades the store if its [format](stores.md#format-version) changed.
 - **Going back:** an older version refuses a store of a newer format. Restore the backup.
-- Without a container, run the same two commands (`tyrocraft studio --no-worker`, `tyrocraft worker`) as services of your system, with the same `--store`.
+- Without a container, run the same two commands (`tyrocraft studio --no-worker`, `tyrocraft worker`) as services of your system, with the same `--settings`.

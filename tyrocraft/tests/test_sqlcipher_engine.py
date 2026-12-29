@@ -66,6 +66,7 @@ def test_nothing_readable_is_on_the_disk(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("bad", [None, "", "secret", KEY + "0", "file:/nowhere", "x'--"])
 def test_without_a_valid_key_nothing_is_created(tmp_path: Path, monkeypatch: Any, bad: Any) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     if bad is None:
         monkeypatch.delenv(KEY_VARIABLE)
     else:

@@ -7,14 +7,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
+from tyrocraft.core.user_folder import config_folder, write_private
+
 #: The environment variable with a personal token
 TOKEN_VARIABLE = "TYROCRAFT_TOKEN"
-
-
-def config_folder() -> Path:
-    """``$XDG_CONFIG_HOME/tyrocraft``, else ``~/.config/tyrocraft``: not in any project."""
-    base = os.environ.get("XDG_CONFIG_HOME")
-    return (Path(base) if base else Path.home() / ".config") / "tyrocraft"
 
 
 def _file() -> Path:
@@ -44,9 +40,4 @@ def token_for(url: str) -> Optional[str]:
 
 def keep_token(url: str, token: str) -> None:
     """Keep the token of whoever starts the Studio at ``url``. Raises ``OSError``."""
-    file = _file()
-    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    new = file.with_name(f".{file.name}.{os.getpid()}")
-    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-        json.dump({**_kept(), _origin(url): token}, out, indent=2)
-    os.replace(new, file)
+    write_private(_file(), json.dumps({**_kept(), _origin(url): token}, indent=2))

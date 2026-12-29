@@ -6,10 +6,12 @@ password hash wouldn't add anything. What is changed, and by whom, is kept in ``
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import uuid
 from dataclasses import replace
@@ -19,7 +21,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from ..core.escalations import EscalationStore
-from ..core.nosql_engine import SQLITE_SCHEME, NoSQLEngine, open_store, store_file
+from ..core.nosql_engine import (
+    SQLCIPHER_SCHEME,
+    SQLITE_SCHEME,
+    NoSQLEngine,
+    is_open_store,
+    is_sqlite_store,
+    open_store,
+    store_file,
+)
+from ..core.user_folder import only_one_process
 from . import models
 from .errors import (
     ApplicationError,
@@ -51,6 +62,12 @@ TOKEN_PREFIX = "tyro_"
 #: How long a token is valid unless it says otherwise
 TOKEN_DAYS = 90
 NEVER = "never"
+#: How many users a project can get whose workflows and settings are files
+FILE_PROJECT_USERS = 1
+MOVING = (
+    "https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/stores.md"
+    "#from-a-project-with-files-to-a-served-one"
+)
 #: A role to take away the one there is
 NO_ROLE = "none"
 #: ``last_used_at`` is written at most this often per token
@@ -69,11 +86,13 @@ def now() -> datetime:
 
 
 def location(settings_path: Optional[Path], store: str) -> Optional[str]:
-    """Where a project's :class:`Access` is: beside its settings, else beside its store."""
+    """Where a project's :class:`Access` is: beside its settings, else beside its store;
+    encrypted if the store is, with the same key."""
+    scheme = SQLCIPHER_SCHEME if store.startswith(SQLCIPHER_SCHEME) else SQLITE_SCHEME
     if settings_path is not None:
-        return f"{SQLITE_SCHEME}{settings_path.resolve().parent / ACCESS_FILE}"
+        return f"{scheme}{settings_path.resolve().parent / ACCESS_FILE}"
     file = store_file(store)
-    return None if file == ":memory:" else f"{SQLITE_SCHEME}{Path(file).parent / ACCESS_FILE}"
+    return None if file == ":memory:" else f"{scheme}{Path(file).parent / ACCESS_FILE}"
 
 
 def digest(secret: str) -> str:
@@ -95,6 +114,56 @@ def _session_over(session: Dict[str, Any]) -> bool:
         or _is_past(_after(session["created_at"], SESSION_LONGEST))
         or _is_past(session["token_expires"])
     )
+
+
+def _as_it_is(location: str) -> str:
+    """The users of a project that went back to an unencrypted store stay encrypted."""
+    file = Path(store_file(location))
+    if location.startswith(SQLCIPHER_SCHEME) or not file.stat().st_size or is_sqlite_store(file):
+        return location
+    return f"{SQLCIPHER_SCHEME}{file}"
+
+
+def _encrypt(location: str) -> bool:
+    """Encrypt the users of a project that was moved to an encrypted store; whether it did.
+
+    Raises:
+        Unavailable: Another process uses them: what it writes meanwhile would be lost
+    """
+    file = Path(store_file(location))
+    if not location.startswith(SQLCIPHER_SCHEME):
+        return False
+    with only_one_process(file.with_name(f".{file.name}.lock")):  # look, convert and replace
+        if not file.stat().st_size or is_open_store(file) or not is_sqlite_store(file):
+            return False
+        plain = sqlite3.connect(file, isolation_level=None, timeout=5)
+        try:
+            # Only possible without other connections; it folds the -wal into the file, too
+            if plain.execute("PRAGMA journal_mode = DELETE").fetchone()[0] != "delete":
+                raise sqlite3.OperationalError("in use")
+            plain.execute("BEGIN EXCLUSIVE")
+            documents: Dict[str, List[Dict[str, Any]]] = {}
+            for collection, text in plain.execute("SELECT collection, doc FROM documents"):
+                documents.setdefault(collection, []).append(json.loads(text))
+            new = file.with_name(f".{file.name}.encrypted")
+            new.unlink(missing_ok=True)
+            os.close(os.open(new, os.O_CREAT, 0o600))
+            with open_store(f"{SQLCIPHER_SCHEME}{new}") as encrypted, encrypted.transaction():
+                for collection, found in documents.items():
+                    encrypted.drop_collection(collection)  # the new store has its format already
+                    encrypted.insert_many(collection, found, keep_metadata=True)
+            with new.open("rb") as written:
+                os.fsync(written.fileno())
+            os.replace(new, file)
+        except sqlite3.OperationalError as e:
+            raise Unavailable(
+                f"{file} has to be encrypted, as the project's store is, but another process uses "
+                f"it ({e}): stop the Studio and all commands of the project first"
+            ) from e
+        finally:
+            plain.close()
+    logger.info("%s is encrypted now, as the project's store", file)
+    return True
 
 
 class Access:
@@ -140,7 +209,12 @@ class Access:
                     os.close(os.open(path, os.O_CREAT, 0o600))  # nobody else reads who has access
                     found = self._file()
                 if self._opened is None:
-                    self._opened = found, open_store(self.location, auto_create_dir=False)
+                    if _encrypt(self.location):
+                        found = self._file()
+                    self._opened = (
+                        found,
+                        open_store(_as_it_is(self.location), auto_create_dir=False),
+                    )
                 return self._opened[1]
         finally:
             if (
@@ -445,6 +519,11 @@ def add_user(
             "or digit"
         )
     role, expires_at = role if role is None else _role(role), _expiry(expires)
+    if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
+        raise Conflict(
+            "A project with files is for one person. For several, move it to a served one: see "
+            f"{MOVING}"
+        )
     access = ctx.access
     store = access.store(create=True)
     assert store is not None

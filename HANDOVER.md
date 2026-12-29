@@ -23,6 +23,7 @@ with a pull request to `integration/access`, merged when CI passes.
 | #53 | access/53 | `project_settings.py`: `SERVER_SETTINGS`, `ADMIN_SETTINGS` (all others are a super admin's), `stored_settings/store_settings/with_stored`, `with_mcp_document`; `mcp` is a path (files) or JSON text (store). `ctx.refresh_settings()` runs before every route and job. `settings.save_settings(ctx, document, send_key, replaces)`, `sees_all()`, `keep_settings`. `roles.confirm()` and `ConfirmationNeeded` (403 with `confirm: true`; the browser asks and repeats the request with `X-Confirm-Token`); `Caller.confirmed`. `is_local` is only left for `--no-login`. A new group setting (#62): add the field and put it into `ADMIN_SETTINGS` |
 | #54 | access/54 | `guard.py: ProxyLogin` (before `LoginGuard`) puts the name into `scope[PROXY_USER]`; `Access.by_name`; `Caller.by_proxy`, `session.by_proxy`. Tried with a real nginx |
 | #61 | access/61 | Runs keep `_claim` (`core/events.py: CLAIM`: the starter with limits); `EscalationStore(may_claim=...)`, `take_over`, `release_claims`; `access._release_claims` after role changes (one store so far: #56 must do it in each group's). `runs._claiming`. `PUT /api/session` keeps preferences with the user. `heldNote` in `app.js` |
+| #55 | access/55 | `core/user_folder.py` (`config_folder`, `write_private`); `sqlcipher_engine.py`: `key_file`, `key_place`, `ensure_key`; `project_settings.create_served_project(path, store)`; `cli._create_served`. `access.location` follows the store's scheme, `_encrypt` converts the users once. `FILE_PROJECT_USERS` (1; tests: 1000 in `conftest.py`). Image: `--settings /data/studio.json`. One key per account, for #56 too |
 
 ## Lessons
 
@@ -42,4 +43,4 @@ with a pull request to `integration/access`, merged when CI passes.
 - #53 differs from the issue: after a one-time link, a browser needs no second token for 15 minutes; the local super admin has none at hand. Tell the user.
 - #57: the project settings show viewers and runners the error of the MCP servers they may not list; hide what a role can't use.
 - #52: without a login, a proxy on the same machine that hides itself completely can't be noticed (documented).
-- #52: the container was not tried (no Docker here), only its command.
+- #52, #55: the container was not tried (no Docker here), only its commands; `release.yml` starts the image and gives it a key.

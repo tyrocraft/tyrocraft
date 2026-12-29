@@ -1305,6 +1305,12 @@ def _is_same_file(path: Path, other: str) -> bool:
         return False
 
 
+def is_open_store(path: Path) -> bool:
+    """Whether this process has the SQLite file open, encrypted or not."""
+    with _open_sqlite_lock:
+        return any(_is_same_file(path, engine._db_path) for engine in _open_sqlite)
+
+
 def is_sqlite_store(location: Union[str, Path]) -> bool:
     """Whether :func:`open_store` opens ``location`` with :class:`SQLiteEngine`, or its encrypted kind.
 

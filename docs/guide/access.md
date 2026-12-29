@@ -21,7 +21,7 @@ tyrocraft users disable alex                # their tokens stop working at once
 | `admin` | also change settings and the roles of members |
 | `super_admin` | everything, on the whole server: also users and the server's files |
 
-The first four are roles in a group; so far there is one group, `default`. Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. What people do is recorded under the name they log in with; a request that names somebody else is refused. The last super admin can't be removed, disabled or demoted.
+A project with files (`tyrocraft init`) is for one person: a second user needs a [served project](stores.md#from-a-project-with-files-to-a-served-one). The first four are roles in a group; so far there is one group, `default`. Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. What people do is recorded under the name they log in with; a request that names somebody else is refused. The last super admin can't be removed, disabled or demoted.
 
 ## Logging in with the browser
 
@@ -81,4 +81,4 @@ A run shows who started it, and may do no more than they may. When it calls the 
 
 ## Where it is kept
 
-In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.
+In `access.sqlite` beside the project's `studio.json` (without one, beside its store), created with the first user and readable by your account only; [encrypted](stores.md#encrypted-stores) if the store is. It holds only a hash (SHA-256) of each token. `store copy` doesn't copy it. `tyrocraft users changes` lists who changed what.

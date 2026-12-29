@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -27,9 +28,18 @@ from ..core.decision_limits import (
 from ..core.decisions import HOLD_BACK_BELOW, HOLD_BACK_DECISIONS
 from ..core.limits import RunLimits
 from ..core.mcp_tools import MCPConfigError, load_mcp_config
-from ..core.nosql_engine import SETTINGS_COLLECTION, NoSQLEngine, resolve_store, store_problem
+from ..core.nosql_engine import (
+    SETTINGS_COLLECTION,
+    SQLCIPHER_SCHEME,
+    SQLITE_SCHEME,
+    NoSQLEngine,
+    is_sqlite_store,
+    resolve_store,
+    store_problem,
+)
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
+from ..core.sqlcipher_engine import ensure_key, key_place, store_key
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -667,18 +677,46 @@ def save_settings(path: Path, settings: StudioSettings) -> None:
 
 def _write(path: Path, document: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temporary.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
 
 
-def home_settings(create: bool = True) -> Path:
-    """``~/.tyrocraft/studio.json``, created on first use with a SQLite store
-    (``workflow_status.sqlite``) that keeps the assets too (``assets: store``); an
-    existing file is kept as it is. ``create`` off: only its path."""
-    path = Path.home() / HOME_FOLDER / SETTINGS_FILE
-    if create and not path.is_file():
-        save_settings(
-            path, StudioSettings(store="sqlite:///workflow_status.sqlite", assets="store")
-        )
-    return path
+def home_settings() -> Path:
+    """``~/.tyrocraft/studio.json``: the project that is used where no other one is named."""
+    return Path.home() / HOME_FOLDER / SETTINGS_FILE
+
+
+def create_served_project(path: Path, store: str = "studio.sqlite") -> Optional[str]:
+    """Create the project of the settings file ``path``, unless it names a store already: with an
+    encrypted store that keeps the workflows, prompts and settings too. What to tell whoever does
+    it, None if nothing was made. A ``store`` of an earlier version beside it is taken as it is.
+
+    Raises:
+        StoreKeyError: The package for encrypted stores is missing, or the key can't be used
+        SettingsError: The file can't be read
+        OSError: The folder can't be written
+    """
+    settings = load_settings(path)
+    if settings.store is not None:
+        return None
+    file = path.parent / store
+    earlier = file.is_file() and file.stat().st_size > 0 and is_sqlite_store(file)
+    settings.store = f"{SQLITE_SCHEME if earlier else SQLCIPHER_SCHEME}{store}"
+    settings.assets = settings.assets or "store"
+    if earlier:
+        save_settings(path, settings)
+        return None
+    if (
+        file.exists() and file.stat().st_size
+    ):  # encrypted: its key is somewhere, a new one would only hide that
+        store_key()
+        made = False
+    else:
+        made = ensure_key()
+    save_settings(path, settings)
+    return (
+        f"Created an encrypted project in {path.parent.resolve()}. "
+        f"Its key is {'now ' if made else ''}in {key_place()}: without it, nobody can read the "
+        "data any more or restore it. Keep a copy of the key, but not with the project"
+    )

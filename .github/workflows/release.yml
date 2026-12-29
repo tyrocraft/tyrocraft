@@ -112,7 +112,7 @@ jobs:
       - name: Build it and wait until it is healthy
         run: |
           docker build -t "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}" .
-          docker run --detach --name studio --health-interval 2s "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}"
+          docker run --detach --env TYROCRAFT_STORE_KEY="$(openssl rand -hex 32)" --name studio --health-interval 2s "ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}"
           timeout 60 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" studio)" = healthy ]; do sleep 1; done'
       - name: Push it
         if: vars.PUBLISH_IMAGE == 'true'

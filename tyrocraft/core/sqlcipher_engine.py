@@ -5,12 +5,17 @@ The key is 32 random bytes as 64 hexadecimal digits, used as they are: deriving 
 passphrase would take longer than most reads. It is never in a message, a log or a ``repr``.
 """
 
+import logging
 import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Union
 
 from .nosql_engine import SQLCIPHER_SCHEME, SQLITE_SCHEME, SQLiteEngine, StoreKeyError
+from .user_folder import config_folder, write_private
+
+logger = logging.getLogger(__name__)
 
 #: The environment variable with the key, or with ``file:`` and the path of a file that has it
 KEY_VARIABLE = "TYROCRAFT_STORE_KEY"
@@ -19,29 +24,80 @@ _KEY = re.compile(r"[0-9a-fA-F]{64}")
 _PLAIN_HEADER = b"SQLite format 3\x00"
 
 
+def key_file() -> Path:
+    """The key that is made with this account's first encrypted project, for all of them."""
+    return config_folder() / "store.key"
+
+
+def key_place() -> str:
+    """Where the key comes from: what the variable names, or the file."""
+    given = os.environ.get(KEY_VARIABLE, "").strip()
+    if given.startswith("file:"):
+        return f"the file {given.removeprefix('file:')}, which {KEY_VARIABLE} names"
+    return KEY_VARIABLE if given else str(key_file())
+
+
 def store_key() -> str:
-    """The key of encrypted stores.
+    """The key of encrypted stores: from :data:`KEY_VARIABLE`, else from :func:`key_file`.
 
     Raises:
         StoreKeyError: There is none, or it isn't one
     """
     given = os.environ.get(KEY_VARIABLE, "").strip()
     source = KEY_VARIABLE
-    if given.startswith("file:"):
-        path = Path(given.removeprefix("file:"))
-        source = f"The file {path} that {KEY_VARIABLE} names"
+    if not given or given.startswith("file:"):
+        path = Path(given.removeprefix("file:")) if given else key_file()
+        source = f"The file {path} that {KEY_VARIABLE} names" if given else f"The file {path}"
         try:
+            if not given:
+                _keep_private(path)
             given = path.read_text(encoding="ascii").strip()
         except (OSError, ValueError) as e:
             reason = e.strerror if isinstance(e, OSError) else "it isn't text"
-            raise StoreKeyError(f"{source} can't be read: {reason}") from None
-    if not given:
-        raise StoreKeyError(
-            f"An encrypted store needs its key: set {KEY_VARIABLE} to it, or to file:PATH"
-        )
+            raise StoreKeyError(f"{source} can't be read: {reason}. {_HOW}") from None
     if not _KEY.fullmatch(given):
         raise StoreKeyError(f"{source} has no valid key: it has 64 hexadecimal digits (0-9, a-f)")
     return given
+
+
+#: What to do without a key
+_HOW = (
+    f"An encrypted store needs the key it was made with: put it there, or set {KEY_VARIABLE} to it "
+    "or to file:PATH. For a new store, openssl rand -hex 32 makes one. A store without encryption "
+    "is named as sqlite:///PATH"
+)
+
+
+def _keep_private(path: Path) -> None:
+    """Take away the rights of others to the key, and say so."""
+    mode = path.stat().st_mode
+    if mode & 0o077:
+        path.chmod(0o600)
+        logger.warning("Others could read %s, the key of your stores: they can't any more", path)
+
+
+def ensure_key() -> bool:
+    """Make sure that there is a key for a new store; whether one was made just now.
+
+    Raises:
+        StoreKeyError: Without ``sqlcipher3``, or if the key there is can't be used
+    """
+    _driver()
+    made = not os.environ.get(KEY_VARIABLE, "").strip() and write_private(
+        key_file(), secrets.token_hex(32) + "\n", replace=False
+    )
+    store_key()
+    return made
+
+
+def _driver() -> Any:
+    try:
+        from sqlcipher3 import dbapi2  # type: ignore[import-untyped]
+    except ImportError as e:
+        raise StoreKeyError(
+            'Encrypted stores need the studio extra: pip install -e ".[studio]" in a checkout'
+        ) from e
+    return dbapi2
 
 
 class SQLCipherEngine(SQLiteEngine):
@@ -62,16 +118,14 @@ class SQLCipherEngine(SQLiteEngine):
     def __init__(
         self, db_path: str = ":memory:", auto_create_dir: bool = True, key: Union[str, None] = None
     ) -> None:
-        try:
-            from sqlcipher3 import dbapi2  # type: ignore[import-untyped]
-        except ImportError as e:
-            raise StoreKeyError(
-                'Encrypted stores need the studio extra: pip install -e ".[studio]" in a checkout'
-            ) from e
+        driver = _driver()
         if key is not None and not _KEY.fullmatch(key):
             raise StoreKeyError("The store's key has 64 hexadecimal digits (0-9, a-f)")
-        self._key = key or store_key()
-        self.driver = dbapi2
+        try:
+            self._key = key or store_key()
+        except StoreKeyError as e:
+            raise StoreKeyError(f"{db_path} can't be opened. {e}") from None
+        self.driver = driver
         super().__init__(db_path, auto_create_dir)
 
     def _connect(self, db_path: str) -> Any:
@@ -91,6 +145,6 @@ class SQLCipherEngine(SQLiteEngine):
                     "to an encrypted store with tyrocraft store copy"
                 ) from None
             raise StoreKeyError(
-                f"The key ({KEY_VARIABLE}) isn't that of {db_path}, or the file is damaged"
+                f"The key from {key_place()} isn't that of {db_path}, or the file is damaged"
             ) from None
         return connection

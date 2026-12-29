@@ -30,24 +30,46 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 
 ## Encrypted stores
 
-`sqlcipher:///path` keeps the same documents in a file encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) (AES-256), as its `-wal` file. It needs the `studio` extra and a key of 32 random bytes in `TYROCRAFT_STORE_KEY`:
+`sqlcipher:///path` keeps the same documents in a file encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/) (AES-256), as its `-wal` file. It needs the `studio` extra and a key of 32 random bytes.
 
-```bash
-openssl rand -hex 32 > store.key && chmod 600 store.key   # outside the project's folder
-export TYROCRAFT_STORE_KEY=file:$PWD/store.key            # or the key itself
-tyrocraft store copy ./runs.sqlite sqlcipher:///data/runs.sqlite
-tyrocraft studio --store sqlcipher:///data/runs.sqlite
-```
+**Two kinds of project:**
+
+| | With files, for one developer | Served, for one or several people |
+|---|---|---|
+| Created by | `tyrocraft init` | `tyrocraft studio` where there is no project, `tyrocraft init --served` |
+| Workflows, prompts, settings | files, for Git | in the store |
+| Runs | SQLite, not encrypted | encrypted SQLite |
+
+**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. The key of a store can't be changed: copy the store to one with another key.
+
+`access.sqlite`, with the users, is encrypted with the same key. When a project moves to an encrypted store, its users are encrypted with the next start.
 
 - **A lost key means lost data.** Nobody can restore it. Keep a copy of the key, but not with the store or its backups.
-- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, `access.sqlite`, workflows in folders.
+- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, workflows in folders.
 - Without the key, or with a wrong one, the store doesn't open. It is never opened or created unencrypted instead. An unencrypted file isn't converted: use `store copy`, both ways.
 - Writes take about twice as long as without encryption, reads about the same.
 - `sqlcipher3` has the zlib licence, SQLCipher in it a BSD one: whoever passes on an image or bundle with it includes its notice.
 
+### From a project with files to a served one
+
+In the folder of the project, with the Studio stopped:
+
+```bash
+tyrocraft init --served ../served
+tyrocraft store copy sqlcipher:///../served/studio.sqlite   # runs, Inbox, lessons, logs, schedules
+tyrocraft settings export > ../served/settings.json
+cp access.sqlite ../served/                                  # users, if there are any
+cd ../served
+tyrocraft assets import --workflows ../old/workflows --schemas ../old/schemas --prompts ../old/prompts
+tyrocraft settings import settings.json && rm settings.json
+tyrocraft studio
+```
+
+`../old` is the folder you came from. Delete it, and its backups, once everything works: they aren't encrypted. A project of an earlier version whose workflows are in the store already needs only `tyrocraft store copy sqlcipher:///encrypted.sqlite`, and that location as its store in the settings.
+
 ## Backup
 
-`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`.
+`tyrocraft store backup TARGET` copies a SQLite store to a new file while it is in use. The backup of an encrypted store has the same key: keep a copy of the key too, but elsewhere. A copy of the file alone can miss the newest changes, which are in `-wal`. For another store than the project's: `tyrocraft store backup access.sqlite backup/access.sqlite`.
 
 ## The NoSQLEngine interface
 

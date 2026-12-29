@@ -271,7 +271,7 @@ def test_cli_without_store_or_settings_uses_the_home_folder(
     with TestClient(serve.call_args.args[0]) as client:
         body = client.get("/api/settings").json()
         assert body["file"] == str(home / "studio.json")
-        assert body["store"] == f"sqlite:///{home}/workflow_status.sqlite"
+        assert body["store"] == f"sqlcipher:///{home}/workflow_status.sqlite"
         assert body["settings"]["assets"] == "store"
         assert client.get("/api/runs").status_code == 200
         body_bytes = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
