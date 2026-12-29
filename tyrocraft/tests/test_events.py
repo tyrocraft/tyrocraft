@@ -242,7 +242,7 @@ def test_a_missing_run_has_no_stream(client: Any) -> None:
 
 def test_the_ui_follows_the_streams(client: Any) -> None:
     script = client.get("/app.js").text
-    assert "new EventSource(url)" in script and 'events: "api/events"' in script
+    assert "new EventSource(inGroup(url))" in script and 'events: "api/events"' in script
 
 
 def test_the_scheduler_leader_prunes_old_events_of_finished_runs(client: Any) -> None:
