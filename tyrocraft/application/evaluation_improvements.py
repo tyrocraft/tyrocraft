@@ -11,7 +11,7 @@ them without a person, and a looser schema can't pass for an improvement.
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..core import NodeMemory
 from ..core.agent_memory import checked_lesson
@@ -110,11 +110,14 @@ class ImprovementEvaluation(Evaluation):
                 self.copy.insert(copied, {k: v for k, v in found.items() if not k.startswith("_")})
         improved = deepcopy(case_set.definition)
         suggestions: List[Record] = []
-        waiting = set()  # what a person would still have to decide on: one change of each
+        waiting: Set[Optional[Tuple[str, ...]]] = (
+            set()
+        )  # what a person would still have to decide on: one change of each
         for what, suggestion in _suggestions(output):
             why = None
             about = _about(what, suggestion)
-            if about in waiting:
+            merged = [("lesson change", str(each)) for each in suggestion.get("duplicates") or ()]
+            if waiting.intersection([about, *merged]):
                 why = "Another suggestion about the same comes first"
             elif suggestion["priority"] > MAX_SUGGESTIONS:
                 why = f"The improvement workflow only makes the first {MAX_SUGGESTIONS}"

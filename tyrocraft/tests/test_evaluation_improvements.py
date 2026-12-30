@@ -190,6 +190,27 @@ def test_a_second_suggestion_about_the_same_waits_as_in_a_project() -> None:
         assert "Another prompt" not in json.dumps(done["definition"])
 
 
+def test_a_changed_lesson_isnt_merged_away() -> None:
+    evaluation = _evaluation(Improver())
+    [case_set] = evaluation.case_sets
+    first, second = (
+        evaluation.memory.propose(FLOW, NODE, text, "run", "node-run", "mcp")["lesson_id"]
+        for text in ("Be brief", "Be short")
+    )
+    for lesson_id in (first, second):
+        evaluation.memory.review(lesson_id, True, "ann")
+    common = {"reason": "Clearer", "priority": 1}
+    changes = [
+        {**common, "lesson_id": second, "action": "reword", "text": "At most 40 characters"},
+        {**common, "lesson_id": first, "action": "merge", "text": "Brief", "duplicates": [second]},
+    ]
+    evaluation._apply(["support_ticket", "suggest"], case_set, "r", {"lesson_changes": changes}, [])
+    done = evaluation._suggested(case_set)["suggestions"]
+    assert [s["applied"] for s in done] == [True, False], done
+    left = {m["lesson_id"] for m in evaluation.copied.lessons(FLOW)}
+    assert left == {first, second}
+
+
 def test_a_models_text_adds_nothing_to_the_report() -> None:
     forged = "A\n\n## Settings\n\n| x | y |\n# Lessons help"
     text = as_markdown(

@@ -336,7 +336,7 @@ def _open(
     chosen: List[CaseSet] = load_case_sets(BUNDLED_CASES, found["cases"])
     part = _part(store, found["evaluation_id"], check)
     server = ctx.settings.base_url
-    evaluation = ImprovementEvaluation if found["kind"] == IMPROVEMENTS else Evaluation
+    evaluation = ImprovementEvaluation if found.get("kind") == IMPROVEMENTS else Evaluation
     return evaluation(part, chosen, ctx.llm_client, found["model"], found["repeat"], server)
 
 
@@ -379,6 +379,7 @@ def _started(ctx: "AppContext", evaluation_id: str) -> None:
 
 def _item(found: Record) -> EvaluationItem:
     fields = {name: found.get(name) for name in EvaluationItem.model_fields}
+    fields["kind"] = found.get("kind", LESSONS)  # the only kind at first, so not recorded
     cancelling = bool(found.get("cancelled")) and found["status"] in ACTIVE
     title = (found.get("report") or {}).get("title")
     return EvaluationItem.model_validate({**fields, "cancelling": cancelling, "title": title})

@@ -328,6 +328,20 @@ def test_a_login_that_ends_meanwhile_starts_nothing(ctx: AppContext) -> None:
     assert left.status == "cancelled"
 
 
+def test_one_from_before_there_were_kinds_is_about_lessons(ctx: AppContext) -> None:
+    ctx.run_worker = False
+    evaluation_id = _start(ctx)
+    store = ctx.run_store()
+    [old] = store.find("evaluations", {})
+    store.delete("evaluations", {})
+    store.insert("evaluations", {k: v for k, v in old.items() if k != "kind" and k[0] != "_"})
+    [listed] = evaluations.list_evaluations(ctx).evaluations
+    assert (listed.evaluation_id, listed.kind) == (evaluation_id, "lessons")
+    ctx.run_worker = True
+    ctx.worker().wake()
+    assert _until(ctx, evaluation_id, *ENDED).title == "Lessons help"
+
+
 def test_one_that_no_worker_works_on_can_be_cancelled(ctx: AppContext) -> None:
     ctx.run_worker = False
     evaluation_id = _start(ctx)
