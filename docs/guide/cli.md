@@ -81,6 +81,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft recommendations mark-applied` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | Record that you made the recommended change |
 | `tyrocraft recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | Hide a recommendation until its evidence changes |
 | `tyrocraft recommendations apply` | `workflow_id` `recommendation_id` `prompt_file` `--responder RESPONDER` `--nodes JSON` `--overwrite` | all | Use a recommended prompt in the steps you choose |
+| `tyrocraft learning report` | `--names` | all | Show whether lessons and improvements help and people agree, to share: without names, prompts or data |
 | `tyrocraft decisions` | `--workflow-id WORKFLOW_ID` `--limit LIMIT` | all | List what was decided about recommendations and lessons, and what came of it |
 | `tyrocraft show-again` | `workflow_id` `about` `kind` `source` `--responder RESPONDER` | all | Show a source's suggestions again that are held back because they kept being refused |
 | `tyrocraft improvement targets` | `--scope SCOPE` `--limit LIMIT` | all | List the workflows or steps most worth improving |
