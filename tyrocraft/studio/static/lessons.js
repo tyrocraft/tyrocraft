@@ -59,7 +59,7 @@ function lessonChangeBox(lesson, url, send, message) {
   };
   return el("div", { class: "lesson-change" },
     el("p", {}, el("strong", {}, `Lesson change: ${CHANGES[change.action] ?? change.action}`)),
-    input,
+    input && !mayDo("creator") ? el("p", {}, change.text) : input,
     change.duplicates.length
       ? [el("p", {}, "Accepting deletes:"), el("ul", {}, change.duplicates.map((d) => el("li", {}, d.text)))] : null,
     el("p", {}, `Why: ${change.reason}`),
@@ -117,7 +117,7 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
   return el("div", { class: "recommendation lesson" },
     el("div", { class: "recommendation-head" }, state,
       el("strong", {}, workflow ? `${lesson.workflow_id} / ${lesson.node_id}` : lesson.node_id)),
-    proposed ? input : text,
+    proposed && mayDo("creator") ? input : text,
     el("p", { class: "muted" }, lessonFacts(lesson)),
     lesson.proposed_change?.status === "open" ? lessonChangeBox(lesson, url, send, message) : null,
     actions);

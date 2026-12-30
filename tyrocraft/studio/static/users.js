@@ -31,9 +31,25 @@ function mayDo(role) {
 // Why an action isn't offered
 const needsRole = (role) => `This needs the role ${roleName(role)}; yours is ${roleName(session.role) ?? "none"}`;
 
+// Says it for a moment, on top of everything, also of a dialog
+let deniedTimer = null;
+function sayDenied(role) {
+  let hint = document.getElementById("denied-hint");
+  if (!hint) {
+    hint = el("p", { id: "denied-hint", popover: "manual", "aria-hidden": "true" }); // announce says it to screen readers
+    document.body.append(hint);
+  }
+  fill(hint, needsRole(role));
+  hint.hidePopover(); // shown anew, it is above a dialog that opened meanwhile
+  hint.showPopover();
+  clearTimeout(deniedTimer);
+  deniedTimer = setTimeout(() => hint.hidePopover(), 5000);
+  announce(needsRole(role));
+}
+
 // The pages that take a role, by their address
 const PAGE_ROLES = [
-  [/^\/create\/bpmn/, "creator"], [/^\/create/, "runner"], [/^\/schedules\/./, "creator"],
+  [/^\/create/, "creator"], [/^\/schedules\/./, "creator"], [/^\/settings\/project/, "admin"],
   [/^\/logs/, "creator"], [/^\/members/, "admin"], [/^\/users/, "super_admin"],
 ];
 function pageRole(hash) {

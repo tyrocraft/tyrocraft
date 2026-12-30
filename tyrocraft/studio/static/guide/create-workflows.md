@@ -1,6 +1,6 @@
 # Create a Workflow
 
-How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Open **Workflows** and click **New workflow** to begin.
+How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Open **Workflows** and click **New workflow** to begin. In a Studio with [roles](roles-and-groups.md#what-your-role-allows), this takes the role *creator*.
 
 <!-- screenshot: new-workflow | The ways to start a new workflow -->
 ![The ways to start a new workflow](images/new-workflow.webp)

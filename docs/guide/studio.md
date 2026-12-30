@@ -114,7 +114,7 @@ By default a worker takes any number of runs at a time, which can be too many fo
   - While a run is live, the graph keeps its zoom, position and selection and only its colours change.
   - **Copy as Mermaid** copies the graph as a [Mermaid](https://mermaid.js.org) flowchart (`diagram` in the API, see [Workflow Visualization](visualization.md)), e.g. to paste into a README or a GitHub issue.
   - A run's edges are coloured as in [Workflow Visualization](visualization.md): green where data passed, red where the next node rejected its input.
-- **Create** (`#/create`, **New workflow** on the Workflows page): write or edit a workflow definition, checked with the engine's validation as you type ([using it](../../tyrocraft/studio/static/guide/create-workflows.md)).
+- **Create** (`#/create`, **New workflow** on the Workflows page): write or edit a workflow definition, checked with the engine's validation as you type; for [creators](access.md#users-and-roles) ([using it](../../tyrocraft/studio/static/guide/create-workflows.md)).
   - Without a draft (or at `#/create?start`: every **New workflow** link and the editor's **←**)
     it asks [how to start](../../tyrocraft/studio/static/guide/create-workflows.md):
     - **Describe it** is the prebuilt *Clarify and build a workflow*.
