@@ -522,7 +522,8 @@ def _lessons_executions(
         del settings["control_share"]  # compared within each, see _lessons_rule
         return settings, node["memory"].get("fingerprint")
 
-    return [n for n in grouped if compared_by(n) == compared_by(grouped[0])]
+    newest = compared_by(grouped[0]) if grouped else None
+    return [n for n in grouped if compared_by(n) == newest]
 
 
 def _lessons_rule(
