@@ -446,14 +446,25 @@ class Groups:
 
 #: What a request is answered with also if its group is gone
 REFUSED = (Unauthorized, Forbidden, NotFound)
+#: Operations and routes whose changes aren't in the group's own data: they stay done when it is
+#: deleted right after, or are about that
+NOT_IN_GROUP = frozenset(
+    """
+    create_group rename_group delete_group copy_workflow copy_store
+    add_user disable_user enable_user remove_user set_role login_link
+    create_token revoke_token activity_seen end_login log_in log_out set_preferences""".split()
+)
 
 
 @contextlib.contextmanager
-def acting_in(ctx: "AppContext") -> Iterator[None]:
-    """A block that acts in the project's group: if it is deleted before or meanwhile, what breaks
-    because its data is gone raises ``NotFound``, whatever error that led to; that the caller may
-    not do it stays the answer. Of ``default``, which stays, only the name is
-    asked: the store-only commands have a context without groups."""
+def acting_in(ctx: "AppContext", operation: str = "") -> Iterator[None]:
+    """A block that acts in the project's group: if it is deleted before or meanwhile, it raises
+    ``NotFound``, whatever error that led to; that the caller may not do it stays the answer. Also
+    without an error: a file that another process deleted can be written to as long as it is open.
+    Deleting marks the group before it removes anything, so what was stored in a group that is
+    still there afterwards was stored before. An ``operation`` of :data:`NOT_IN_GROUP` stays done.
+    Of ``default``, which stays, only the name is asked: the store-only commands have a context
+    without groups."""
     if ctx.group == DEFAULT_GROUP:
         yield
         return
@@ -468,6 +479,8 @@ def acting_in(ctx: "AppContext") -> Iterator[None]:
         except NotFound as gone:
             raise gone from e
         raise
+    if operation not in NOT_IN_GROUP:
+        ctx.groups.check(ctx.group)
 
 
 def _stop_runs(ctx: "AppContext") -> None:

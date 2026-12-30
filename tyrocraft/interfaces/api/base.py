@@ -21,7 +21,7 @@ from ...application.errors import (
     Unauthorized,
     Unavailable,
 )
-from ...application.groups import REFUSED
+from ...application.groups import NOT_IN_GROUP, REFUSED
 from ...application.roles import WITHOUT_LOGIN, Caller, ConfirmationNeeded, act_as
 from ...application.uses import refused
 from ..guard import CALLER, FIND_CALLER, HOW_TO_LOG_IN, PROJECT
@@ -108,19 +108,23 @@ def authorize(request: Request) -> None:
 
 
 async def in_group(request: Request) -> AsyncIterator[None]:
-    """Answer 404 if a request fails because its group was deleted while it was
-    carried out: a dependency of every router, the first, as :func:`authorize` reads there too."""
+    """Answer 404 if the request's group was deleted while it was carried out, whether it failed or
+    seemed to succeed (as :func:`~tyrocraft.application.groups.acting_in`): a dependency of every
+    router, the first, as :func:`authorize` reads there too. Its scope is the ``function``: it ends
+    before the answer is sent."""
+    ctx = context(request)
     try:
         yield
     except REFUSED:
         raise
     except Exception as e:
-        ctx = context(request)
         try:
             await run_in_threadpool(ctx.groups.check, ctx.group)
         except NotFound as gone:
             raise gone from e
         raise
+    if request.scope["route"].name not in NOT_IN_GROUP:
+        await run_in_threadpool(ctx.groups.check, ctx.group)
 
 
 def sender(request: Request) -> Optional[Caller]:
