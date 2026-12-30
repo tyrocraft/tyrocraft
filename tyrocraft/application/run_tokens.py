@@ -4,19 +4,22 @@ A worker makes one when it starts a run's job (:func:`issue`) and ends it with t
 (:func:`revoke`). Only its hash is kept, in the project's store, which a worker of its own and
 the Studio share. Whose rights it has, is looked up at each call (:func:`run_caller`): the starter
 may have lost their role meanwhile.
+
+The list of MCP servers asks that server for its tools too, without a run: :func:`for_listing`.
 """
 
 import secrets
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import RUN_TOKENS_COLLECTION
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from .access import digest
 from .errors import Unauthorized
-from .roles import CREATOR, Caller
+from .roles import CREATOR, VIEWER, Caller
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -58,14 +61,32 @@ def revoke(ctx: "AppContext", token: str) -> None:
     ctx.run_store().delete(RUN_TOKENS_COLLECTION, {"hash": digest(token)})
 
 
+@contextmanager
+def for_listing(ctx: "AppContext") -> Iterator[Optional[str]]:
+    """A token to ask the Studio's own server for its tools: it may only read, in this group, and
+    ends with the block. Kept in memory, as the Studio asks itself: looking writes nothing to the
+    store. None in a process that serves no Studio with a login, whose token nobody would know."""
+    if not ctx.login:
+        yield None
+        return
+    token = RUN_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    ctx.listing_tokens.add(digest(token))
+    try:
+        yield token
+    finally:
+        ctx.listing_tokens.discard(digest(token))
+
+
 def run_caller(ctx: "AppContext", token: str) -> Caller:
     """Who calls with a run's ``token``: its starter as they are now, with the limits of the
     token they started it with, in the run's group only. Runs without one, such as scheduled
-    ones, act as creator of the group.
+    ones, act as creator of the group; a token :func:`for_listing` as viewer.
 
     Raises:
         Unauthorized: No such token, or the run has ended
     """
+    if digest(token) in ctx.listing_tokens:
+        return Caller("the list of MCP servers", only_group=ctx.group, groups={ctx.group: VIEWER})
     store = ctx.run_store()
     store.refresh()
     found = store.find_one(RUN_TOKENS_COLLECTION, {"hash": digest(token)})

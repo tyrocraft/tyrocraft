@@ -19,7 +19,7 @@ from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, lo
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
 from ..core.nosql_engine import NoSQLEngine, open_store, same_store, store_exists
-from . import project_settings, token_limits
+from . import project_settings, run_tokens, token_limits
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
     Browse,
@@ -37,6 +37,7 @@ from .models import (
 )
 from .project_settings import (
     ADMIN_SETTINGS,
+    OWN_MCP_SERVER,
     SERVER_SETTINGS,
     SERVER_WIDE_SETTINGS,
     SettingsError,
@@ -195,7 +196,15 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
             error=error,
         )
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    bundled = None if OWN_MCP_SERVER in own else configs.get(OWN_MCP_SERVER)
+    asks_own = bundled is not None and not bundled.disabled  # the Studio's /mcp wants a login
+    with (
+        run_tokens.for_listing(ctx) if asks_own else nullcontext() as token,
+        ThreadPoolExecutor(max_workers=8) as pool,
+    ):
+        if token:
+            headers = {"Authorization": f"Bearer {token}"}
+            configs[OWN_MCP_SERVER] = replace(configs[OWN_MCP_SERVER], headers=headers)
         return McpServerList(servers=list(pool.map(listed, configs.values())), error=None)
 
 
