@@ -287,8 +287,6 @@ def _save(
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
         base = None
-        if ctx.settings.assets != "store":  # only if the file says so now (_take_over)
-            ctx.settings_kept_in = None
         try:
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
@@ -299,6 +297,7 @@ def _save(
                 raise Invalid("The settings can't be read as they are kept", e.errors) from e
             # Saving replaces a broken file
             logger.warning("The settings file can't be read: the settings known before count")
+            _forget_store(ctx)
         else:
             latest = {name: getattr(limits, name) for name in SERVER_WIDE_SETTINGS}
             if any(getattr(ctx.settings, name) != limit for name, limit in latest.items()):
@@ -362,6 +361,7 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
     """
     mine, seen = ctx.settings, ctx.settings_seen_in_file
     if not path.is_file():
+        _forget_store(ctx)
         return [], mine, mine
     in_store = mine.assets == "store"  # then they are up to date (AppContext.refresh_settings)
     now, found = kept_settings(path, ctx.store, ctx.run_store)
@@ -400,7 +400,7 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
         ctx.settings_kept_in = ctx.store
     elif now.assets != "store":
         ctx.settings_kept_in = None
-    elif not in_store:  # those in effect are the ones here, whatever store the file names since
+    elif not in_store and ctx.settings_kept_in is None:  # else where they were before it changed
         ctx.settings_kept_in = now.resolve_store(ctx.root, now.store)
     if now.assets != "store" or in_store:
         return changed, now, settings
@@ -413,6 +413,13 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
     if base.api_key_env != now.api_key_env:
         logger.warning("The api_key_env in the store isn't for the server of --base-url: left out")
     return changed, now, base
+
+
+def _forget_store(ctx: "AppContext") -> None:
+    """Without a file that says so, the settings in a store that this process doesn't use may be
+    another project's by now."""
+    if ctx.settings.assets != "store":
+        ctx.settings_kept_in = None
 
 
 def _readable(path: Optional[Path]) -> bool:
@@ -496,31 +503,36 @@ def _confirmed() -> bool:
     return person.confirmed and person.super_admin and not person.limited
 
 
-def _other_store(ctx: "AppContext") -> ContextManager[Optional[NoSQLEngine]]:
-    """The store that the settings file names, if this process uses another one until a restart."""
-    seen = ctx.settings_seen_in_file
-    location = seen.resolve_store(ctx.root, seen.store)
-    if location is None or same_store(location, ctx.store) or not store_exists(location):
+def _store_at(ctx: "AppContext", location: Optional[str]) -> ContextManager[Optional[NoSQLEngine]]:
+    """The store at ``location``, if there is one."""
+    if location is not None and same_store(location, ctx.store):
+        return nullcontext(ctx.run_store())
+    if location is None or not store_exists(location):
         return nullcontext()
     return open_store(location, auto_create_dir=False)
 
 
 def _move_to_file(ctx: "AppContext", settings: StudioSettings, make_folder: bool) -> None:
     """Write the settings to the file, and end those of this project in the store, for its other
-    processes. While it moves to another store, both have them."""
-    assert ctx.settings_path is not None
-    here = ctx.run_store()
-    with here.transaction(), _other_store(ctx) as other:
-        with other.transaction() if other else nullcontext():
+    processes. If it has just moved to another store, both have them."""
+    assert ctx.settings_path is not None and ctx.settings_kept_in is not None
+    seen = ctx.settings_seen_in_file
+    named = seen.resolve_store(ctx.root, seen.store)
+    if named is not None and same_store(named, ctx.settings_kept_in):
+        named = None
+    with _store_at(ctx, ctx.settings_kept_in) as own, _store_at(ctx, named) as new:
+        with (
+            own.transaction() if own else nullcontext(),
+            new.transaction() if new else nullcontext(),
+        ):
             project_settings.save_settings(ctx.settings_path, settings, make_folder)
-            own, copy = (here, other) if ctx.settings_kept_in == ctx.store else (other, here)
             kept = stored_settings(own) if own else None
-            copied = stored_settings(copy) if copy else None
+            copied = stored_settings(new) if new else None
             if own:
                 leave_store(own)
             # Different ones may be another project's: the file may have been changed by hand
-            if copy and kept and copied and copied["settings"] == kept["settings"]:
-                leave_store(copy)
+            if new and kept and copied and copied["settings"] == kept["settings"]:
+                leave_store(new)
     ctx.settings_kept_in = None
 
 
