@@ -14,11 +14,13 @@ pytest.importorskip("fastapi")
 from mcp import Client  # noqa: E402
 
 from tyrocraft.application.context import AppContext  # noqa: E402
+from tyrocraft.application.errors import Unauthorized  # noqa: E402
 from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
     save_settings,
 )
+from tyrocraft.application.roles import Caller, acting_as  # noqa: E402
 from tyrocraft.interfaces.client import AsyncLocalClient  # noqa: E402
 from tyrocraft.mcp_server import (  # noqa: E402
     READ_ONLY,
@@ -105,6 +107,52 @@ def test_a_workflow_is_a_typed_tool_that_returns_its_output(folder: Path) -> Non
         await client.call_tool("cancel_execution", {"run_id": asked["run_id"]})
 
     _with(folder, Offer(workflows=[SUMMARY, APPROVAL, "gone.json"]), scenario)
+
+
+def _call_as(folder: Path, again: Any, started: Any, tool: str, arguments: Any) -> Any:
+    """Call ``tool`` for a sender whom ``again`` looks up; ``started`` gets each new run."""
+
+    async def scenario() -> Any:
+        ctx = AppContext.from_settings(
+            folder / "s.sqlite", folder / "workflows", llm_client=SchemaClient(), default_model="m"
+        )
+        async with AsyncLocalClient(ctx) as client:
+            start = client.start_run
+
+            async def noted(*args: Any) -> Any:
+                run = await start(*args)
+                started(run.run_id)
+                return run
+
+            client.start_run = noted  # type: ignore[method-assign]
+            offer = Offer(workflows=[SUMMARY])
+            server = build_server(client, "http://studio", lambda: offer)
+            with acting_as(Caller("ann", super_admin=True, again=again)):
+                async with Client(server) as c:
+                    return await c.call_tool(tool, arguments)
+
+    return asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool", ["single_task_summary", "no_such_tool"])
+def test_an_ended_token_is_named_not_a_missing_tool(folder: Path, tool: str) -> None:
+    def ended() -> Caller:
+        raise Unauthorized("This token isn't valid: it is misspelled or was revoked")
+
+    result = _call_as(folder, ended, print, tool, {"text": "Some text."})
+    assert result.is_error and "This token isn't valid" in result.content[0].text
+
+
+def test_a_run_that_cant_be_followed_any_more_is_named(folder: Path) -> None:
+    runs: List[str] = []
+
+    def again() -> Caller:
+        return Caller("ann", super_admin=not runs)  # the role ends once the run has started
+
+    result = _call_as(folder, again, runs.append, "single_task_summary", {"text": "Some text."})
+    [run_id] = runs
+    assert result.is_error and run_id in result.content[0].text
+    assert "Not found" in result.content[0].text
 
 
 def test_the_studio_offers_what_its_settings_say_but_all_to_its_own_runs(folder: Path) -> None:
