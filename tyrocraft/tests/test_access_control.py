@@ -14,11 +14,13 @@ import pytest
 pytest.importorskip("starlette")
 
 from fastapi.routing import APIRoute  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access, roles, run_tokens, runs  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
+from tyrocraft.application.errors import Unavailable  # noqa: E402
 from tyrocraft.dry_run import full_instance  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
@@ -301,3 +303,16 @@ def test_mcp_over_http_takes_personal_tokens(app: Any) -> None:
     assert http.get("/", headers={"authorization": "Bearer server"}).status_code == 200
     assert TestClient(TokenGuard(who, None, app.state.ctx)).get("/").status_code == 401
     assert TestClient(TokenGuard(who, None, None, open_to_all=True)).get("/").status_code == 200
+
+
+def test_mcp_over_http_answers_503_when_the_users_cant_be_read(app: Any, monkeypatch: Any) -> None:
+    from tyrocraft.interfaces.guard import TokenGuard
+
+    def unavailable(token: str) -> Any:
+        raise Unavailable("The users can't be read now")
+
+    monkeypatch.setattr(app.state.ctx.access, "authenticate", unavailable)
+    http = TestClient(TokenGuard(PlainTextResponse("ok"), None, app.state.ctx))
+    answer = http.get("/", headers={"authorization": "Bearer tyro_x"})
+    assert answer.status_code == 503
+    assert answer.json() == {"error": "The users can't be read now"}

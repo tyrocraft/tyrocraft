@@ -528,11 +528,17 @@ class _Server(MCPServer):
             text = json.dumps(result, ensure_ascii=False, default=str)
             content: List[Any] = [TextContent(type="text", text=text)]
             return CallToolResult(content=content, structured_content=result)
+        if name not in own and offer.workflows:
+            try:  # an ended login hides every workflow: say that, not that the tool doesn't exist
+                await self._client.list_workflows()
+            except ApplicationError as e:
+                raise tool_error(e) from e
         reason = "isn't offered by this server's settings" if name in own else "doesn't exist"
         raise ToolError(f"The tool {name} {reason}")
 
     async def _run_workflow(self, file: str, given: Dict[str, Any], dry_run: bool) -> Run:
         """Start it, wait a while, and give its output, what it asks, or how to follow it."""
+        started = None
         try:
             started = await self._client.start_run(file, given, dry_run, None, RESPONDER)
             deadline = asyncio.get_running_loop().time() + MAX_WAIT_SECONDS
@@ -543,7 +549,10 @@ class _Server(MCPServer):
                     break
                 await asyncio.sleep(WAIT_POLL_SECONDS / 2)
         except ApplicationError as e:
-            raise tool_error(e) from e
+            if started is None:
+                raise tool_error(e) from e
+            lost = f"The run {started.run_id} was started but can't be followed here"
+            raise ToolError(f"{lost}: {tool_error(e)}") from e
         status = _status(run, None, self._studio)
         if run["status"] in ("failed", "cancelled"):
             raise ToolError(f"The run {run['run_id']} {run['status']}: {status['error']}")

@@ -480,7 +480,7 @@ class TokenGuard:
                 raise Unauthorized(f"A bearer token is needed: {tokens}")
             again = partial(bearer, self.ctx, header, True)
             person = replace(await run_in_threadpool(again), again=again)
-        except (Unauthorized, NotFound) as e:
+        except (Unauthorized, NotFound, Unavailable) as e:
             await _refuse(e)(scope, receive, send)
             return
         with acting_as(person), used_by(self.ctx.access.uses, person):
