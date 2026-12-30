@@ -47,6 +47,7 @@ from .project_settings import (
     load_settings,
     settings_lock,
     store_settings,
+    stored_settings,
     usable_changes,
     with_server,
 )
@@ -262,10 +263,9 @@ def save_settings(
         Invalid: The settings can't be used (``errors`` maps each field to why)
         Forbidden: Only a super admin may change one of them, or has to confirm it
     """
-    before = ctx.settings.max_token_days
-    view = _save(ctx, document, send_key, replaces)
+    view, before, saved = _save(ctx, document, send_key, replaces)
     if ctx.group == DEFAULT_GROUP:
-        token_limits.after_save(ctx, before, everywhere=False)
+        token_limits.after_save(ctx, before, saved, everywhere=False)
     return view
 
 
@@ -275,8 +275,9 @@ def _save(
     send_key: bool = False,
     replaces: Optional[str] = None,
     partial: bool = False,
-) -> SettingsView:
-    """``partial``: what ``document`` leaves out stays as it is. Reading, checking and writing
+) -> Tuple[SettingsView, Optional[int], Optional[int]]:
+    """The settings, with ``max_token_days`` before this save and after it. ``partial``: what
+    ``document`` leaves out stays as it is. Reading, checking and writing
     are one step, also for other processes that share the store or the file."""
     check_editable(ctx)
     assert ctx.settings_path is not None
@@ -316,10 +317,11 @@ def _save(
                         else "load the settings again"
                     )
                 )
+        limit = (ctx.settings if not partial else base or ctx.settings).max_token_days
         if not partial:
             view = _save_settings(ctx, document, send_key, replaces)
             ctx.server_changed = ctx.server_changed and not sees_all()
-            return view
+            return view, limit, ctx.settings.max_token_days
         base, names_server = base or ctx.settings, "base_url" in document
         names_both = names_server and "api_key_env" in document and sees_all()
         if isinstance(last := document.get("switched_off"), dict):
@@ -327,7 +329,7 @@ def _save(
         document = {**base.to_dict(), **document}
         view = _save_settings(ctx, document, send_key, replaces, base, names_server)
         ctx.server_changed = ctx.server_changed and not names_both
-        return view
+        return view, limit, ctx.settings.max_token_days
 
 
 def _check_server(ctx: "AppContext", document: Dict[str, Any], changed: List[str]) -> None:
@@ -502,6 +504,11 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     if location is not None and not same_store(location, ctx.store):
         # In use after a restart. First, as this may fail
         with open_store(location, auto_create_dir=False) as new:
+            try:  # other projects may use it already
+                there = token_limits.limit_of(stored_settings(new))
+                token_limits.refuse_higher(settings.max_token_days, [there])
+            except SettingsError as e:
+                raise Invalid(str(e), e.errors) from e
             store_settings(new, settings, ctx.key_confirmed())
     store_settings(ctx.run_store(), settings, ctx.key_confirmed())
     project_settings.save_server_settings(ctx.settings_path, settings, make_folder)
@@ -561,7 +568,6 @@ def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
         raise Invalid("Send the settings as a JSON object")
     if refused := [name for name in given if name in SERVER_SETTINGS]:
         raise Invalid(f"These belong to the server, not to the project: {', '.join(refused)}")
-    before = ctx.settings.max_token_days
     lifts = given.get("max_token_days", 0) is None and ctx.group == DEFAULT_GROUP and sees_all()
     try:
         everywhere = lifts and token_limits.others_have_one(ctx)
@@ -569,9 +575,9 @@ def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
         raise Invalid("The settings can't be read as they are kept", e.errors) from e
     if everywhere:
         confirm()
-    view = _save(ctx, given, partial=True)
+    view, before, saved = _save(ctx, given, partial=True)
     if ctx.group == DEFAULT_GROUP:
-        token_limits.after_save(ctx, before, everywhere)
+        token_limits.after_save(ctx, before, saved, everywhere)
     return view
 
 

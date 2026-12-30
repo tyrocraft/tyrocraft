@@ -271,7 +271,7 @@ class Groups:
                 self._close(group_id)
         store = self.default.access.store()
         if store:  # what was edited in the file, or a machine with the same path has lifted
-            token_limits.share(self.default, store, logging.DEBUG)
+            token_limits.share(self.default, store, again=True)
         for left in store.find("groups") if store else []:  # by a process that ended meanwhile
             if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
                 self._remove(left["group_id"])

@@ -20,7 +20,7 @@ from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access, assets, groups, runs, workflows  # noqa: E402
 from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import BadRequest, Invalid, NotFound  # noqa: E402
+from tyrocraft.application.errors import BadRequest, Invalid, NotFound, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import SettingsError  # noqa: E402
 from tyrocraft.application.roles import ConfirmationNeeded, acting_as  # noqa: E402
 from tyrocraft.core import postgres_engine  # noqa: E402
@@ -644,6 +644,77 @@ def test_moving_into_the_store_doesnt_lift_the_limit_there(
             _never(project)
     finally:
         other.close()
+
+
+def test_an_unrelated_save_lifts_no_limit_that_another_process_ended(
+    project: AppContext, tmp_path: Path
+) -> None:
+    access.add_user(project, "ann", "admin")
+    ann = project.access.person(project.access.user("ann")["user_id"])
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        with acting_as(ann):  # the project hasn't noticed yet
+            settings_uc.import_settings(project, {"max_jobs": 4})
+        for ctx in (project, other):
+            with pytest.raises(BadRequest, match="at most 5 days"):
+                _never(ctx)
+    finally:
+        other.close()
+
+
+def test_moving_into_the_store_doesnt_lift_a_limit_that_was_there(
+    project: AppContext, tmp_path: Path
+) -> None:
+    others = [_with_file(tmp_path / name, project.store) for name in ("other", "third")]
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        settings_uc.import_settings(others[0], {"max_jobs": 3})
+        document = settings_uc.get_settings(others[1]).settings.to_dict()
+        document = {**document, "assets": "store", "workflows": None, "max_token_days": 90}
+        with pytest.raises(Invalid, match="have 5"):
+            settings_uc.save_settings(others[1], document)
+    finally:
+        for one in others:
+            one.close()
+
+
+def test_another_projects_store_keeps_its_limit(
+    project: AppContext, tmp_path: Path, new: Callable[..., str]
+) -> None:
+    settings_uc.import_settings(project, {"max_token_days": 5})
+    mover = _machine(tmp_path / "mover", new())
+    try:
+        with pytest.raises(Invalid, match="have 5"):
+            settings_uc.save_settings(mover, {**mover.settings.to_dict(), "store": project.store})
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            _never(project)
+    finally:
+        mover.close()
+
+
+def test_settings_of_a_newer_version_in_the_store(project: AppContext, tmp_path: Path) -> None:
+    settings_uc.import_settings(project, {"max_token_days": 5})
+    newer = json.dumps({**project.settings.to_dict(), "of_a_newer_version": 1})
+    project.run_store().update("project_settings", {}, {"settings": newer})
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            _never(other)
+        project.run_store().update("project_settings", {}, {"settings": "{"})
+        with pytest.raises(Unavailable, match="in its store"):
+            _never(other)
+    finally:
+        other.close()
+
+
+def test_a_refusal_knows_the_limit_of_its_own_file(two: Tuple[AppContext, AppContext]) -> None:
+    path = two[0].settings_path
+    assert path is not None
+    path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": 5}))
+    with pytest.raises(BadRequest, match="its setting max_token_days"):
+        _never(two[0])
 
 
 def test_a_limit_left_in_a_file_has_no_effect(project: AppContext, tmp_path: Path) -> None:
