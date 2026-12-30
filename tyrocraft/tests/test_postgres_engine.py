@@ -599,13 +599,49 @@ def test_a_limit_in_the_shared_store_counts_with_a_file_too(
         settings_uc.import_settings(project, {"max_token_days": None})
         assert _never(other)
         settings_uc.import_settings(project, {"max_token_days": 5})
-        settings_uc.import_settings(other, {"max_jobs": 3})  # ends the settings in the store
+        settings_uc.import_settings(other, {"max_jobs": 3})
         with pytest.raises(BadRequest, match="at most 5 days"):
             _never(other)
         settings_uc.import_settings(other, {"max_token_days": None})
         assert _never(other)
     finally:
         other.close()
+
+
+def test_a_file_leaves_the_settings_of_another_project_in_the_store(
+    project: AppContext, tmp_path: Path
+) -> None:
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        settings_uc.import_settings(project, {"max_jobs": 7, "max_token_days": 5})
+        settings_uc.import_settings(other, {"log_level": "DEBUG"})
+        again = AppContext.from_settings(settings_path=project.settings_path)
+        project.refresh_settings(at_once=True)
+        for ctx in (project, again):
+            assert (ctx.settings.max_jobs, ctx.settings.max_token_days) == (7, 5)
+        again.close()
+        settings_uc.import_settings(other, {"max_token_days": None})  # for all: only the limit
+        project.refresh_settings(at_once=True)
+        assert (project.settings.max_jobs, project.settings.max_token_days) == (7, None)
+        assert _never(project) and _never(other)
+    finally:
+        other.close()
+
+
+def test_own_settings_move_from_the_store_to_the_file(project: AppContext, tmp_path: Path) -> None:
+    second = AppContext.from_settings(settings_path=project.settings_path)
+    (folder := tmp_path / "flows").mkdir()
+    try:
+        settings_uc.import_settings(project, {"max_jobs": 7, "max_token_days": 5})
+        document = {**project.settings.to_dict(), "assets": "files", "workflows": str(folder)}
+        settings_uc.save_settings(project, document)
+        second.refresh_settings(at_once=True)
+        assert (second.settings.assets, second.settings.max_jobs) == ("files", 7)
+        document = {**project.settings.to_dict(), "max_token_days": 30}
+        settings_uc.save_settings(project, document)  # nothing is left in the store
+        assert access.list_tokens(project, "boss").max_days == 30
+    finally:
+        second.close()
 
 
 def test_a_limit_in_the_store_can_be_changed_there_after_a_save_elsewhere(
@@ -646,7 +682,7 @@ def test_moving_into_the_store_doesnt_lift_the_limit_there(
         other.close()
 
 
-def test_an_unrelated_save_lifts_no_limit_that_another_process_ended(
+def test_unrelated_saves_with_and_without_a_file_lift_no_limit(
     project: AppContext, tmp_path: Path
 ) -> None:
     access.add_user(project, "ann", "admin")
@@ -655,7 +691,7 @@ def test_an_unrelated_save_lifts_no_limit_that_another_process_ended(
     try:
         settings_uc.import_settings(project, {"max_token_days": 5})
         settings_uc.import_settings(other, {"max_jobs": 3})
-        with acting_as(ann):  # the project hasn't noticed yet
+        with acting_as(ann):
             settings_uc.import_settings(project, {"max_jobs": 4})
         for ctx in (project, other):
             with pytest.raises(BadRequest, match="at most 5 days"):
@@ -688,7 +724,7 @@ def test_a_group_may_use_its_own_store_whatever_the_servers_limit(
     (folder := tmp_path / "flows").mkdir()
     try:
         settings_uc.import_settings(project, {"max_token_days": 5})
-        settings_uc.import_settings(other, {"max_jobs": 3})  # the limit is only a copy now
+        settings_uc.import_settings(other, {"max_jobs": 3})
         document = {**sales.settings.to_dict(), "assets": "files", "workflows": str(folder)}
         settings_uc.save_settings(sales, document)
         document = {**sales.settings.to_dict(), "assets": "store", "workflows": None}

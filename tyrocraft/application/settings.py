@@ -394,6 +394,10 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
     if bad := [name for name in taken if name not in names]:
         logger.warning("Changed settings that can't be used: %s", ", ".join(bad))
     ctx.settings_seen_in_file = now
+    # Still here, too, if another process has just moved the project to another store
+    ctx.settings_kept_here = ctx.keeps_here(now) or (
+        in_store and now.assets == "store" and ctx.settings_kept_here
+    )
     if now.assets != "store" or in_store:
         return changed, now, settings
     kept = {
@@ -493,12 +497,11 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     assert ctx.settings_path is not None
     make_folder = ctx.group == DEFAULT_GROUP
     if settings.assets != "store":
-        try:
-            token_limits.before_leaving_store(ctx)
-        except SettingsError as e:
-            raise Invalid("The settings can't be read as they are kept", e.errors) from e
-        project_settings.save_settings(ctx.settings_path, settings, make_folder)
-        leave_store(ctx.run_store())
+        with ctx.run_store().transaction() if ctx.settings_kept_here else nullcontext():
+            project_settings.save_settings(ctx.settings_path, settings, make_folder)
+            if ctx.settings_kept_here:  # else those there are another project's
+                leave_store(ctx.run_store())
+        ctx.settings_kept_here = False
         return
     location = settings.resolve_store(ctx.root, settings.store)
     if location is not None and not same_store(location, ctx.store):
@@ -513,6 +516,7 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
             store_settings(new, settings, ctx.key_confirmed())
     store_settings(ctx.run_store(), settings, ctx.key_confirmed())
     project_settings.save_server_settings(ctx.settings_path, settings, make_folder)
+    ctx.settings_kept_here = True
 
 
 def sees_all() -> bool:
@@ -577,6 +581,8 @@ def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
     if everywhere:
         confirm()
     view, before, saved = _save(ctx, given, partial=True)
+    if everywhere:
+        token_limits.lift_in_store(ctx)
     if ctx.group == DEFAULT_GROUP:
         token_limits.after_save(ctx, before, saved, everywhere)
     return view

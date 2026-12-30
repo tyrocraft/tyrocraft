@@ -213,6 +213,8 @@ class AppContext:
         self.settings = StudioSettings()
         #: What the settings file had when this process last read or wrote it, without the flags
         self.settings_seen_in_file = settings
+        #: Whether the store in use has the settings of this file, and not only another project's
+        self.settings_kept_here = False
         #: The servers the API key may go to: what was set on this machine
         self.key_servers: Set[Tuple[str, str]] = set()
         #: The base URL, key variable and whether the key is sent, of ``llm_client``
@@ -329,6 +331,7 @@ class AppContext:
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
         ctx = cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
         ctx.settings_seen_in_file = file
+        ctx.settings_kept_here = ctx.keeps_here(file)
         ctx.flags = {k: v for k, v in overrides.items() if v not in (None, []) and k != "store"}
         if (
             settings_path
@@ -348,6 +351,10 @@ class AppContext:
         store = cast(str, StudioSettings().resolve_store(root, str(location)))
         _check_store(store)
         return cls(root, StudioSettings(store=store), store)
+
+    def keeps_here(self, file: StudioSettings) -> bool:
+        """Whether the settings ``file`` says that its settings are in the store in use."""
+        return file.assets == "store" and _names(file, self.root, self.store)
 
     def key_withheld(self) -> bool:
         """Whether the server of the base URL doesn't get the API key, because it was
@@ -461,6 +468,7 @@ class AppContext:
             self._settings_seen = found
             if found.get("in_file"):
                 self.settings_seen_in_file = kept
+                self.settings_kept_here = kept.assets == "store"
 
     def _moved_to_file(self, file: StudioSettings) -> Tuple[StudioSettings, StudioSettings]:
         """What the ``file`` has that another process moved the settings to, and the settings to
