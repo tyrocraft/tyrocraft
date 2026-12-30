@@ -1,5 +1,6 @@
 """Groups, each with a project of its own: whoever has no role in one learns and changes nothing."""
 
+import asyncio
 import json
 import re
 import signal
@@ -18,6 +19,7 @@ pytest.importorskip("sqlcipher3")
 pytest.importorskip("starlette")
 
 from fastapi.routing import APIRoute  # noqa: E402
+from mcp.shared.exceptions import MCPError  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
@@ -46,7 +48,7 @@ from tyrocraft.interfaces import guard  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
 from tyrocraft.interfaces.client import AsyncLocalClient, HttpClient  # noqa: E402
-from tyrocraft.mcp_server import build_server  # noqa: E402
+from tyrocraft.mcp_server import Offer, build_server  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.test_claims import _human  # noqa: E402
 from tyrocraft.tests.test_mcp_tools import _workflow  # noqa: E402
@@ -734,6 +736,20 @@ def test_deleting_a_group(ctx: AppContext) -> None:
     assert "sales_only" not in str(again.workflow_files())
     assert access.list_members(again).members == []
     assert _http(ctx, "sam").get("/api/runs?group=sales").status_code == 404
+
+
+def test_the_list_of_mcp_tools_names_a_deleted_group(ctx: AppContext) -> None:
+    client = AsyncLocalClient(_in(ctx, "sales"))
+    server = build_server(client, None, lambda: Offer(workflows=["any.json"]))
+
+    async def names() -> List[str]:
+        return [tool.name for tool in await server.list_tools()]
+
+    with _as(ctx, "boss"):
+        assert "get_workflows" in asyncio.run(names())  # only the file is missing
+        groups.delete_group(ctx, "sales", "sales")
+        with pytest.raises(MCPError, match=groups.DELETED):
+            asyncio.run(names())
 
 
 def test_deleting_stops_the_runs_first(ctx: AppContext, monkeypatch: Any) -> None:

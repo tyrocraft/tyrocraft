@@ -92,6 +92,7 @@ from pydantic import BaseModel, Field
 
 from tyrocraft import __version__
 from tyrocraft.application.errors import ApplicationError, Forbidden, NotFound, Unauthorized
+from tyrocraft.application.groups import DELETED
 from tyrocraft.application.models import dump
 from tyrocraft.application.runs import DRY_RUN_TAG, given_task
 from tyrocraft.interfaces.client.protocol import AsyncClient
@@ -414,7 +415,10 @@ def tool_error(error: ApplicationError) -> ToolError:
 
 
 #: Doesn't tell which: whoever has no role in a group doesn't learn whether it exists
-NO_ROLE = "You have no role in this group (any more), or there is no such group"
+NO_ROLE = (
+    "You have no role in this group (any more), your token is limited to another group, "
+    "or there is no such group"
+)
 
 
 async def _explained(client: AsyncClient, error: ApplicationError) -> ApplicationError:
@@ -427,8 +431,11 @@ async def _explained(client: AsyncClient, error: ApplicationError) -> Applicatio
     try:
         await client.list_workflows()
     except NotFound as e:
-        if e.message == "Not found":  # else e.g. the answer of a server that isn't a Studio
+        if e.message == "Not found":
             return NotFound(NO_ROLE)
+        if e.message == DELETED:
+            return e
+        # else e.g. the answer of a server that isn't a Studio
     except (Forbidden, Unauthorized) as e:
         return e
     except Exception as e:  # says nothing about the role

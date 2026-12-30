@@ -200,6 +200,12 @@ def test_a_list_of_tools_names_a_lost_role(folder: Path) -> None:
     assert isinstance(lost, MCPError) and "has no role in the group (any more)" in lost.message
 
 
+def test_a_list_of_tools_names_a_limited_token(folder: Path) -> None:
+    limited = Caller("ann", groups={"default": "admin"}, only_group="0123456789ab")
+    refused = _call_as(folder, lambda: limited, print, None, {})
+    assert isinstance(refused, MCPError) and "limited to another group" in refused.message
+
+
 @pytest.mark.parametrize("studio", [True, False])
 def test_a_lost_role_is_named_over_the_api(studio: bool) -> None:
     """``tyrocraft mcp --server URL --workflow-tool FILE``; a wrong address isn't about roles."""
