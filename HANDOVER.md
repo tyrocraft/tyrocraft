@@ -8,9 +8,9 @@ CLAUDE.md asks for it, merge, update this file. Steps are strictly sequential.
 | Step | Issue | State |
 |---|---|---|
 | 1 Evaluation core, script, cases | #133 | merged (PR 147); real run open |
-| 2 A project's own evidence | #134 | in progress, `task/134-learning-report` |
-| 3 Studio page | #145 | open |
-| 4 Improvement workflow's suggestions | #146 | open |
+| 2 A project's own evidence | #134 | merged (PR 148) |
+| 3 Studio page | #145 | in progress, `task/145-studio-page` |
+| 4 Improvement workflow's suggestions | #146 | drafted, `task/146-evaluate-improvements` (goes on after step 3) |
 
 ## What the next step needs to know
 
@@ -28,7 +28,22 @@ CLAUDE.md asks for it, merge, update this file. Steps are strictly sequential.
 - Public now: `analytics.run_first_pass`, `lessons_effect.verdict`, `paired_interval`, `t_score`.
 - A failed request is no answer: not stored, tried again; 3 in a row stop the evaluation.
 
+### From step 2 (#134)
+
+- `application/learning.py` gives the report of a project (operation `learning_report`, route
+  `GET /api/analytics/learning`, CLI `tyrocraft learning report`): what admins see on the page.
+- It is about real runs only: whatever an evaluation stores must stay out of it.
+- A new operation needs: model, use case, protocol, route, role, contract test, MODULES/HELPERS in
+  `test_client_local.py`, route count in `test_api.py`, a call in `test_api_models.py`,
+  `generate_docs`.
+
 ### Lessons learned
+
+- Read `.ci_local.md`, not only the exit code of a wrapper, before calling a run green.
+- Tests with `-n` need `--dist loadgroup` where they count routes; don't load the machine while CI runs.
+- Responses with a time of their own have to be left out where `test_runs_of_others.py` compares.
+- Old records lack new fields: use `.get`, and test one without them.
+- In `test_studio_users.py` new pages go last in `_pages`.
 
 - `ci_local.sh` takes about 10 minutes, pytest 8 of them: run it in the background, don't touch
   the working tree meanwhile (it tests what is there), and prepare the next step by reading.

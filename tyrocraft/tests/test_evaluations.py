@@ -383,6 +383,8 @@ def test_the_studio_page_confirms_starts_and_shows_the_report(ctx: AppContext) -
             await start.waitFor();
             const parts = await page.locator("main h2").allTextContents();
             await shot("learning");
+            const lines = await page.locator("section:first-of-type table:visible").evaluateAll((tables) =>
+              tables.map((table) => [...table.querySelectorAll("th")].map((th) => Math.round(th.getBoundingClientRect().left))));
             const all = await page.locator("form p strong").textContent();
             for (const box of await page.locator("form input[type=checkbox]:not([name=support_ticket])").all()) await box.uncheck();
             await page.locator("input[name=repeat]").fill("1");
@@ -399,11 +401,14 @@ def test_the_studio_page_confirms_starts_and_shows_the_report(ctx: AppContext) -
             const name = file.suggestedFilename();
             await open("#/learning");
             await page.locator("section table a").first().waitFor();
+            await shot("learning-list");
             const row = await page.locator("section:last-of-type tbody tr").first().textContent();
-            return { parts, all, some, refused, title, name, row, dialogs };
+            return { parts, lines, all, some, refused, title, name, row, dialogs };
             """,
         )
     assert found["parts"] == ["Your real workflows", "Evaluation"]
+    decisions, criteria = found["lines"]
+    assert decisions == criteria and len(decisions) == 3  # the columns line up
     assert (found["all"], found["some"]) == ("Up to 240 runs", f"Up to {RUNS} runs")
     assert found["refused"] == 0 and len(found["dialogs"]) == 2
     assert f"up to {RUNS} runs" in found["dialogs"][0]

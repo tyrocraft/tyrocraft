@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from ..core import NodeMemory
 from ..core.agent_memory import checked_lesson
 from ..core.prompt_loader import PromptLoader
+from ..core.recommendations import MAX_PROMPT_LENGTH
 from ..core.schema_loader import SchemaLoader
 from ..core.subworkflows import PREBUILT_WORKFLOWS_DIR
 from .errors import ApplicationError
@@ -41,6 +42,10 @@ SUGGEST = "suggest"
 MAX_SUGGESTIONS = 3
 PROPOSED_BY = "improvement"
 COPY = "improved/"
+
+
+class _ForAPerson(ValueError):
+    """In a project it would wait for a person, but it can't be applied here."""
 
 
 @dataclass
@@ -95,30 +100,43 @@ class ImprovementEvaluation(Evaluation):
         """Take the original's lessons over and apply the suggestions, in one transaction."""
         workflow_id = case_set.definition["workflow_id"]
         self.copied.clear(workflow_id)
-        for lesson in self.store.find(self.memory.collection, {"workflow_id": workflow_id}):
-            self.copy.insert(
-                self.copied.collection, {k: v for k, v in lesson.items() if not k.startswith("_")}
-            )
+        # With the state of the nodes: it decides which lessons are retired and how they rank
+        for mine, copied in (
+            (self.memory.collection, self.copied.collection),
+            (self.memory.nodes_collection, self.copied.nodes_collection),
+        ):
+            self.copy.delete(copied, {"workflow_id": workflow_id})
+            for found in self.store.find(mine, {"workflow_id": workflow_id}):
+                self.copy.insert(copied, {k: v for k, v in found.items() if not k.startswith("_")})
         improved = deepcopy(case_set.definition)
-        suggestions = []
+        suggestions: List[Record] = []
+        waiting = set()  # what a person would still have to decide on: one change of each
         for what, suggestion in _suggestions(output):
             why = None
-            if suggestion["priority"] > MAX_SUGGESTIONS:
+            about = _about(what, suggestion)
+            if about in waiting:
+                why = "Another suggestion about the same comes first"
+            elif suggestion["priority"] > MAX_SUGGESTIONS:
                 why = f"The improvement workflow only makes the first {MAX_SUGGESTIONS}"
             else:
                 try:
                     changed = self._changed(what, suggestion, case_set, improved)
+                except _ForAPerson as error:
+                    why = str(error)
+                    waiting.add(about)
                 except (ApplicationError, KeyError, ValueError) as error:
                     why = str(error) or type(error).__name__
                 else:
                     improved = changed
+                    if about:
+                        waiting.add(about)
             suggestions.append(
                 {
                     "what": what,
-                    "text": _in_words(what, suggestion),
+                    "text": _one_line(_in_words(what, suggestion)),
                     "reason": suggestion["reason"] if "reason" in suggestion else None,
                     "applied": why is None,
-                    "why_not": why,
+                    "why_not": why and _one_line(why),
                 }
             )
         self._keep(
@@ -177,17 +195,22 @@ class ImprovementEvaluation(Evaluation):
         if suggestion["workflow_id"] != workflow_id:
             raise ValueError(f"It is about another workflow: {suggestion['workflow_id']}")
         if suggestion["kind"] != "prompt":
-            raise ValueError("A change of an output schema is in words: a person has to make it")
-        if not suggestion.get("system_prompt"):
-            raise ValueError("It has no new prompt")
+            raise _ForAPerson("A change of an output schema is in words: a person has to make it")
+        prompt = suggestion.get("system_prompt")
+        if prompt is None:
+            raise _ForAPerson("It has no new prompt")
+        if not prompt.strip():
+            raise ValueError("Its new prompt is empty")
+        if len(prompt) > MAX_PROMPT_LENGTH:
+            raise ValueError(f"A system_prompt has 1 to {MAX_PROMPT_LENGTH} characters")
         changed = deepcopy(now)
         for node in changed["nodes"]:
             if node["node_id"] == node_id:
-                prompt = {"source_type": "inline", "inline": suggestion["system_prompt"]}
-                node["agent_component"]["system_prompt"] = prompt
+                inline = {"source_type": "inline", "inline": prompt}
+                node["agent_component"]["system_prompt"] = inline
         copy = CaseSet(case_set.name, changed, case_set.training, case_set.test)
         if found := problems(copy, self._engine(self.copied)):
-            raise ValueError("; ".join(found))
+            raise _ForAPerson("; ".join(found))
         return changed
 
     def _suggested(self, case_set: CaseSet) -> Record:
@@ -202,6 +225,9 @@ class ImprovementEvaluation(Evaluation):
             BASELINE: (always_with_lessons(case_set.definition), FrozenMemory(self.store)),
             VARIANT: (always_with_lessons(found["definition"]), FrozenMemory(self.copy)),
         }
+
+    def _nothing_to_compare(self, case_set: CaseSet) -> bool:
+        return bool(self._suggested(case_set)) and self._variants(case_set) is None
 
     def _changes(self, case_set: CaseSet) -> List[str]:
         found = self._suggested(case_set)
@@ -255,6 +281,20 @@ def _suggestions(output: Any) -> Iterator[Tuple[str, Record]]:
     for name, what in kinds.items():
         for suggestion in (output or {}).get(name) or []:
             yield what, suggestion
+
+
+def _about(what: str, suggestion: Record) -> Optional[Tuple[str, ...]]:
+    """What only one suggestion at a time may be about in a project; None for a new lesson."""
+    if what == "lesson change":
+        return what, str(suggestion["lesson_id"])
+    if what == "recommendation":
+        return what, suggestion["kind"], suggestion["workflow_id"], suggestion["node_id"]
+    return None
+
+
+def _one_line(text: str) -> str:
+    """A model's text without line breaks: it can't add headings or tables to the report."""
+    return " ".join(text.split())
 
 
 def _in_words(what: str, suggestion: Record) -> str:

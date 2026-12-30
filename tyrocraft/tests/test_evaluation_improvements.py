@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from tyrocraft.application.errors import ApplicationError
-from tyrocraft.application.evaluation import as_markdown
+from tyrocraft.application.evaluation import BUNDLED_CASES, as_markdown, load_case_sets
 from tyrocraft.application.evaluation_improvements import ImprovementEvaluation
 from tyrocraft.core.nosql_engine import open_store
 from tyrocraft.scripts import check_lessons
@@ -64,8 +64,6 @@ def _evaluation(model: Any, store: Any = None) -> ImprovementEvaluation:
 
 
 def _all_training() -> Any:
-    from tyrocraft.application.evaluation import BUNDLED_CASES, load_case_sets
-
     [found] = load_case_sets(BUNDLED_CASES, ["support_ticket"])
     return _tickets(training=found.training)
 
@@ -87,7 +85,7 @@ def test_a_better_prompt_is_applied_to_a_copy_and_helps() -> None:
     assert evaluation.total == 8 + 1 + RUNS
     text = as_markdown(report, report)
     assert "recommendation, applied: prompt: Change the prompt" in text
-    assert "applied suggestions. Both sides have lessons, and the same output schemas." in text
+    assert "applied suggestions. Both sides have the same output schemas, and the lessons" in text
     # The evidence is that of a scheduled review, and the original stays as it was
     assert "evaluation_sort_ticket" in json.dumps(model.reviews[0]["messages"])
     assert PROMPT not in json.dumps(evaluation.case_sets[0].definition)
@@ -146,7 +144,9 @@ def test_lessons_are_changed_in_the_copy_only() -> None:
     [
         ({"workflow_id": "other"}, "another workflow"),
         ({"node_id": "other"}, "no task node 'other'"),
-        ({"system_prompt": ""}, "no new prompt"),
+        ({"system_prompt": None}, "no new prompt"),
+        ({"system_prompt": "  "}, "is empty"),
+        ({"system_prompt": "x" * 50_001}, "1 to 50000 characters"),
     ],
 )
 def test_what_cant_be_applied_says_why(wrong: Dict[str, Any], why: str) -> None:
@@ -156,6 +156,46 @@ def test_what_cant_be_applied_says_why(wrong: Dict[str, Any], why: str) -> None:
     evaluation._apply(["support_ticket", "suggest"], case_set, "run", output, [])
     [done] = evaluation._suggested(case_set)["suggestions"]
     assert not done["applied"] and why in done["why_not"]
+
+
+def test_the_copy_starts_with_the_same_lessons() -> None:
+    new = {"node_id": NODE, "lesson": "Irrelevant", "priority": 1}
+
+    class Teacher(Improver):
+        def _filled(self, prompt: str) -> Dict[str, Any]:
+            run = evaluation.store.find_latest("workflow_runs", {}, "started_at", 1)[0]
+            return {"new_lessons": [{**new, "run_id": run["run_id"]}]}
+
+    evaluation = _evaluation(Teacher())
+    _finished(evaluation)
+
+    def states(memory: Any) -> List[Dict[str, Any]]:
+        found = memory.store.find(memory.nodes_collection, {"workflow_id": FLOW})
+        return [{k: v for k, v in s.items() if not k.startswith("_")} for s in found]
+
+    assert states(evaluation.memory) and states(evaluation.memory) == states(evaluation.copied)
+
+
+def test_a_second_suggestion_about_the_same_waits_as_in_a_project() -> None:
+    evaluation = _evaluation(Improver())
+    [case_set] = evaluation.case_sets
+    second = _recommend(system_prompt="Another prompt", priority=2)
+    for first, applied in ((_recommend(), True), (_recommend(system_prompt=None), False)):
+        output = {"recommendations": [first, second]}
+        evaluation.store.delete("evaluation_results", {})
+        evaluation._apply(["support_ticket", "suggest"], case_set, "run", output, [])
+        done = evaluation._suggested(case_set)
+        assert [s["applied"] for s in done["suggestions"]] == [applied, False]
+        assert "about the same" in done["suggestions"][1]["why_not"]
+        assert "Another prompt" not in json.dumps(done["definition"])
+
+
+def test_a_models_text_adds_nothing_to_the_report() -> None:
+    forged = "A\n\n## Settings\n\n| x | y |\n# Lessons help"
+    text = as_markdown(
+        _finished(_evaluation(Improver(recommendations=[_recommend(change=forged)])))
+    )
+    assert text.count("\n## Settings") == 1 and "\n# Lessons help" not in text
 
 
 def test_without_errors_there_is_nothing_to_review() -> None:
@@ -169,6 +209,9 @@ def test_it_goes_on_after_the_review_got_no_answer() -> None:
     model.silent = True
     with pytest.raises(ApplicationError, match="improvement step got no answer"):
         _finished(_evaluation(model, store))
+    early = _evaluation(model, store).report()
+    assert early["runs"] == {"done": 8, "expected": 9 + RUNS}
+    assert "No suggestion was applied" not in as_markdown(early)
     model.silent = False
     report = _finished(_evaluation(model, store))
     assert report["title"] == "Suggestions help" and len(model.reviews) == 1

@@ -97,7 +97,13 @@ def decisions(store: NoSQLEngine, workflow_id: Optional[str] = None) -> List[Dec
                 Decision.model_validate({k: v for k, v in d.items() if not k.startswith("_")})
             )
         except ValidationError as error:  # one broken record doesn't hide the others
-            logger.warning("Decision %s is left out: %s", d.get("decision_id"), error)
+            # Not the error's text: it quotes the record, such as lessons and names
+            fields = {str(e["loc"][0]) if e["loc"] else "?" for e in error.errors()}
+            logger.warning(
+                "Decision %s is left out, invalid: %s",
+                d.get("decision_id"),
+                ", ".join(sorted(fields)),
+            )
     return sorted(found, key=lambda d: d.at, reverse=True)
 
 

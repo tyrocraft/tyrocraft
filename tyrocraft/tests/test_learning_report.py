@@ -165,16 +165,23 @@ def test_executions_without_an_answer_dont_make_a_rate_surer(rec: Recorder, tmp_
     assert _report(rec, tmp_path)["improvements"]["too_early"] == 1
 
 
-def test_broken_records_dont_hide_the_others(rec: Recorder, tmp_path: Path) -> None:
-    _runs(rec, 2, "lessons")
+def test_broken_records_dont_hide_the_others(
+    rec: Recorder, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _runs(rec, 3, "lessons")
     store, status = rec.status.store, rec.status
     store.insert(status.runs_collection, {"run_id": "broken", "status": "succeeded"})
+    run = {"workflow_id": "secret-flow", "status": "succeeded"}
+    store.insert(status.runs_collection, {**run, "run_id": "no-start"})
+    store.insert(status.runs_collection, {**run, "started_at": START.isoformat()})
     store.update_one(status.nodes_collection, {"run_id": "run0"}, {"started_at": "yesterday"})
-    store.insert("workflow_decisions", {"decision_id": "broken"})
-    _decide(rec, 1, True, "rules")
+    store.update_one(status.nodes_collection, {"run_id": "run1"}, {"node_id": None})
+    store.insert("workflow_decisions", {"decision_id": "broken", "lesson": ["Secret lesson"]})
+    _decide(rec, 1, True, "rules", about="recommendation", kind="prompt")
     report = _report(rec, tmp_path)
     assert (report["usage"]["executions"], report["usage"]["weeks"]) == (2, 1)
-    assert report["decisions"][0]["decisions"] == 1
+    assert report["decisions"][0]["decisions"] == report["improvements"]["applied"] == 1
+    assert "Decision broken is left out" in caplog.text and "Secret" not in caplog.text
 
 
 def test_it_is_the_whole_projects_whoever_asks(rec: Recorder, tmp_path: Path) -> None:

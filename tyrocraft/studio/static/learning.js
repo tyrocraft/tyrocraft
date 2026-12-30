@@ -47,8 +47,9 @@ function renderLearning(data) {
     evaluationPart(data));
 }
 
-function learningTable(head, rows) {
-  return el("div", { class: "table-scroll" }, el("table", {},
+// `columns`: on the page's grid, so that the tables under each other line up
+function learningTable(head, columns, rows) {
+  return el("div", { class: "table-scroll" }, el("table", {}, columns,
     el("thead", {}, el("tr", {}, head.map((title) => el("th", {}, title)))),
     el("tbody", {}, rows.map((row) => el("tr", {}, row.map((cell, i) => el("td", { "data-label": head[i] }, cell)))))));
 }
@@ -78,13 +79,13 @@ function realLearning(report) {
       : el("p", {}, "No improvement was applied yet."),
     el("h3", {}, "Do people accept suggestions?"),
     report.decisions.length
-      ? learningTable(["Suggested by", "Decisions", "Accepted"], report.decisions.map((d) => [d.title, String(d.decisions), d.rate === null ? "–" : `${d.accepted} (${percent(d.rate)})`]))
+      ? learningTable(["Suggested by", "Decisions", "Accepted"], gridColumns([2, 1], 1), report.decisions.map((d) => [d.title, String(d.decisions), d.rate === null ? "–" : `${d.accepted} (${percent(d.rate)})`]))
       : el("p", {}, "Nobody has decided on a suggestion yet."),
     el("h3", {}, "Is it proven?"),
-    learningTable(["Criterion", "Now", "Met"], report.criteria.map((c) => [c.text, c.value, c.met === null ? "Can't tell from one project" : c.met ? "Yes" : "Not yet"])),
+    learningTable(["Criterion", "Now", "Met"], gridColumns([2, 1], 1), report.criteria.map((c) => [c.text, c.value, c.met === null ? "Can't tell from one project" : c.met ? "Yes" : "Not yet"])),
     report.workflows?.length
       ? el("details", {}, el("summary", {}, `Workflow by workflow (${report.workflows.length})`),
-        learningTable(["Workflow", "Weeks", "Do lessons help?", "Decisions"], report.workflows.map((w) => [
+        learningTable(["Workflow", "Weeks", "Do lessons help?", "Decisions"], gridColumns([1.5, 0.5, 1], 1), report.workflows.map((w) => [
           el("a", { href: `#/analytics/${encodeURIComponent(w.workflow_id)}` }, w.workflow_id), String(w.weeks), w.lessons.title, String(w.decisions)])))
       : null,
     el("p", {}, el("button", { type: "button", onclick: download }, icon("download"), "Download to share"), " ",
@@ -104,8 +105,8 @@ function evaluationPart(data) {
     running ? el("p", {}, "Another one can start once ", el("a", { href: evaluationHref(running) }, "the one in progress"), " has ended.") : startForm(data, message),
     message,
     data.evaluations.length
-      ? learningTable(["Started", "Question", "Answer", "Model", "Cases", "Runs", "State"], data.evaluations.map((e) => [
-        el("a", { href: evaluationHref(e) }, time(e.created_at)), EVALUATION_KINDS[e.kind], e.title ?? "–", e.model, e.cases.join(", "), `${e.done} of ${e.total}`, evaluationBadge(e)]))
+      ? [el("h3", {}, "Evaluations so far"), learningTable(["Started", "Question", "Answer", "Model", "Cases", "Runs", "State"], gridColumns([0.5, 1, 0.5, 0.5, 0.5], 2), data.evaluations.map((e) => [
+        el("a", { href: evaluationHref(e) }, time(e.created_at)), EVALUATION_KINDS[e.kind], e.title ?? "–", e.model, e.cases.join(", "), `${e.done} of ${e.total}`, evaluationBadge(e)]))]
       : el("p", { class: "muted" }, "No evaluation yet."));
 }
 

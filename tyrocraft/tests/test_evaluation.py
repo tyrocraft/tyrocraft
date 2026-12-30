@@ -288,3 +288,15 @@ def test_an_answer_that_stays_invalid_counts_as_one() -> None:
     assert report["runs"]["done"] == 26
     assert report["numbers"]["valid"]["variant"] == report["numbers"]["correct"]["variant"] == 0
     assert len(report["never_correct"]) == 12
+
+
+def test_a_report_from_before_can_still_be_compared_with() -> None:
+    report = _finished(Model())
+    before = {k: v for k, v in report.items() if k not in ("left_out", "nothing_to_compare")}
+    before["nothing_learned"] = []
+    before["sets"] = {
+        name: {**{k: v for k, v in found.items() if k != "changes"}, "lessons": found["changes"]}
+        for name, found in report["sets"].items()
+    }
+    assert as_markdown(before, before)
+    assert as_markdown(report, before)

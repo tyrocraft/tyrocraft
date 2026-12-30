@@ -79,7 +79,10 @@ def _report(status: WorkflowStatusLogger, options: Record, names: bool) -> Recor
     for workflow_id in sorted(ids):
         runs = analytics.last_runs(status, workflow_id, None)
         nodes = analytics.node_executions(status, runs)
-        if with_memory := [n for n in nodes if isinstance(n.get("memory"), dict)]:
+        if broken := sum(not n.get("node_id") for n in nodes):
+            logger.warning("%d executions of %s have no node ID: left out", broken, workflow_id)
+        with_memory = [n for n in nodes if isinstance(n.get("memory"), dict) and n.get("node_id")]
+        if with_memory:
             # Steps of different workflows may have the same ID
             used[workflow_id] = [
                 {**n, "node_id": f"{workflow_id}/{n['node_id']}"} for n in with_memory

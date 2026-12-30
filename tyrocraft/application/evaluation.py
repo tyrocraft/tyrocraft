@@ -79,7 +79,8 @@ _WORDS: Dict[str, Dict[str, Any]] = {
         },
         "nothing": "No suggestion was applied",
         "sides": "*Without* and *With*: without and with the applied suggestions. Both sides have "
-        "lessons, and the same output schemas.",
+        "the same output schemas, and the lessons that hold for their prompt: a new prompt starts "
+        "without those learned from errors.",
         "changes": "Suggestions",
     },
 }
@@ -473,6 +474,10 @@ class Evaluation:
                         self._run(key, case, definition, memory)
                         yield self._progress(f"{case_set.name}: comparing")
 
+    def _nothing_to_compare(self, case_set: CaseSet) -> bool:
+        """Whether a set gives no comparison, as far as is known."""
+        return self._variants(case_set) is None
+
     def _variants(self, case_set: CaseSet) -> Optional[Dict[str, Tuple[Record, NodeMemory]]]:
         """The definition and memory of the baseline and the variant; None: nothing differs."""
         if not self._lessons(case_set):
@@ -569,7 +574,7 @@ class Evaluation:
         for each in self.case_sets:
             compared = self._judged([row for row in cases if row["set"] == each.name])
             sets[each.name] = {**compared, "changes": self._changes(each)}
-        skipped = [each.name for each in self.case_sets if self._variants(each) is None]
+        skipped = [each.name for each in self.case_sets if self._nothing_to_compare(each)]
         expected = self.total - sum(
             2 * self.repeat * len(s.test) * (s.name in skipped) + self._spared(s)
             for s in self.case_sets
@@ -698,8 +703,9 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
     lines = [f"# {report['title']}", ""]
     if runs["done"] < runs["expected"]:
         lines += [f"**Incomplete:** {runs['done']} of {runs['expected']} runs are done.", ""]
-    if report["nothing_to_compare"]:
-        names = ", ".join(report["nothing_to_compare"])
+    # Reports of before call it nothing_learned
+    if nothing := report.get("nothing_to_compare") or report.get("nothing_learned"):
+        names = ", ".join(nothing)
         lines += [f"**{words['nothing']}**, so there is nothing to compare: {names}.", ""]
     if report.get("left_out"):
         names = ", ".join(report["left_out"])
@@ -725,19 +731,27 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
         first = found["numbers"]["first_try"]
         rates = [_number("first_try", first[side]) for side in (BASELINE, VARIANT)]
         lines.append(
-            f"| {name} | {found['title']} | {' | '.join(rates)} | {len(found['changes'])} |"
+            f"| {name} | {found['title']} | {' | '.join(rates)} | {len(_changes_of(found))} |"
         )
     if report["never_correct"]:
         lines += ["", "## Check these cases", "", "Never correct, on both sides: too "]
         lines[-1] += "hard, or the expected values are wrong."
         lines += ["", *(f"- {case}" for case in report["never_correct"])]
     lines += ["", f"## {words['changes']}", ""]
-    lines += [f"- {name}, {t}" for name, found in report["sets"].items() for t in found["changes"]]
+    lines += [
+        f"- {name}, {t}" for name, found in report["sets"].items() for t in _changes_of(found)
+    ]
     lines += ["", "## Settings", "", *(f"- {line}" for line in _settings_lines(settings))]
     lines += [f"- started: {report['started_at']}", f"- reported: {report['reported_at']}"]
     if earlier is not None:
         lines += ["", *_differences(report, earlier)]
     return "\n".join(lines) + "\n"
+
+
+def _changes_of(found: Record) -> List[str]:
+    """What was learned or applied in a set; reports of before call it lessons."""
+    changes: List[str] = found["changes"] if "changes" in found else found["lessons"]
+    return changes
 
 
 def _settings_lines(settings: Record) -> List[str]:
