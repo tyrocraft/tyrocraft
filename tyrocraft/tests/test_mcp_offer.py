@@ -12,9 +12,10 @@ pytest.importorskip("mcp")
 pytest.importorskip("fastapi")
 
 from mcp import Client  # noqa: E402
+from mcp.shared.exceptions import MCPError  # noqa: E402
 
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import Unauthorized  # noqa: E402
+from tyrocraft.application.errors import Unauthorized, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
@@ -109,8 +110,9 @@ def test_a_workflow_is_a_typed_tool_that_returns_its_output(folder: Path) -> Non
     _with(folder, Offer(workflows=[SUMMARY, APPROVAL, "gone.json"]), scenario)
 
 
-def _call_as(folder: Path, again: Any, started: Any, tool: str, arguments: Any) -> Any:
-    """Call ``tool`` for a sender whom ``again`` looks up; ``started`` gets each new run."""
+def _call_as(folder: Path, again: Any, started: Any, tool: Any, arguments: Any) -> Any:
+    """Call ``tool`` (None: list the tools) for a sender whom ``again`` looks up; ``started``
+    gets each new run."""
 
     async def scenario() -> Any:
         ctx = AppContext.from_settings(
@@ -129,6 +131,11 @@ def _call_as(folder: Path, again: Any, started: Any, tool: str, arguments: Any) 
             server = build_server(client, "http://studio", lambda: offer)
             with acting_as(Caller("ann", super_admin=True, again=again)):
                 async with Client(server) as c:
+                    if tool is None:
+                        try:
+                            return await _names(c)
+                        except MCPError as e:
+                            return e
                     return await c.call_tool(tool, arguments)
 
     return asyncio.run(scenario())
@@ -141,6 +148,18 @@ def test_an_ended_token_is_named_not_a_missing_tool(folder: Path, tool: str) -> 
 
     result = _call_as(folder, ended, print, tool, {"text": "Some text."})
     assert result.is_error and "This token isn't valid" in result.content[0].text
+
+
+def test_a_list_of_tools_names_an_ended_token_but_survives_other_failures(folder: Path) -> None:
+    def fails(error: Exception) -> Any:
+        def again() -> Caller:
+            raise error
+
+        return _call_as(folder, again, print, None, {})
+
+    ended = fails(Unauthorized("This token isn't valid"))
+    assert isinstance(ended, MCPError) and ended.message == "This token isn't valid"
+    assert "get_workflows" in fails(Unavailable("The Studio didn't answer"))
 
 
 def test_a_run_that_cant_be_followed_any_more_is_named(folder: Path) -> None:

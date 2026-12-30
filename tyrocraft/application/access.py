@@ -178,8 +178,9 @@ def _encrypt(location: str) -> bool:
                 os.fsync(written.fileno())
             os.replace(new, file)
         except sqlite3.OperationalError as e:
+            # Not where it is: this also answers requests whose token isn't checked yet
             raise Unavailable(
-                f"{file} has to be encrypted, as the project's store is, but another process uses "
+                f"{file.name} has to be encrypted, as the project's store is, but another process uses "
                 f"it ({e}): stop the Studio and all commands of the project first"
             ) from e
         finally:

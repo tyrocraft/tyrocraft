@@ -261,8 +261,10 @@ def test_users_in_use_are_not_encrypted(home: Path) -> None:
     assert other.stdout is not None
     assert other.stdout.readline() == "open\n"
     users = access.Access(f"sqlcipher:///{file}")
-    with pytest.raises(Unavailable, match="another process uses"):
+    with pytest.raises(Unavailable, match="another process uses") as refused:
         users.store()
+    # Whoever sends a wrong token reads it, too: which file, but not where
+    assert file.name in refused.value.message and str(file.parent) not in refused.value.message
     other.communicate("", timeout=30)
     store = users.store()
     assert store is not None and store.count("users") == 2
