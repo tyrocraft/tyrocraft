@@ -143,7 +143,11 @@ Lessons from validation errors are used without asking anyone, so harm by them s
 
 Simulated with a look after every execution and the default thresholds, noticed within 500 / 2,000 executions. *Before* had 10% in the control group and tested each look on its own, over the last 200 runs:
 
-@@TABLE@@
+| | False alarm at 80% | False alarm at 90% | Drop from 80% to 70% | Drop from 90% to 80% | Drop from 90% to 70% |
+|---|---|---|---|---|---|
+| Before | 16% / 57% | 2% / 12% | 65% / 99% | 59% / 99% | 96% / 100% |
+| Now | 5% / 6% | 5% / 6% | 80% / 92% | 92% / 98% | 100% / 100% |
+| Now, `control_share: 0.1` | 0% / 5% | 0% / 4% | 3% / 88% | 3% / 96% | 38% / 100% |
 
 With a fixed `control_share` of 10%, 500 executions tell too little, and the rule waits for more. The simulation is `python -m tyrocraft.scripts.simulate_lessons`.
 
