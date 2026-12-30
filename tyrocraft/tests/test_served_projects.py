@@ -14,6 +14,10 @@ import pytest
 pytest.importorskip("sqlcipher3")
 pytest.importorskip("starlette")
 
+import keyring  # noqa: E402
+from keyring.backend import KeyringBackend  # noqa: E402
+from keyring.backends import fail  # noqa: E402
+from keyring.errors import KeyringLocked  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
@@ -21,6 +25,7 @@ from tyrocraft.application import access  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import load_settings  # noqa: E402
+from tyrocraft.core import sqlcipher_engine  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
 from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, key_file  # noqa: E402
 from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
@@ -112,6 +117,145 @@ def test_a_super_admin_is_told_to_back_up_the_key_until_they_did(
     monkeypatch.setenv(KEY_VARIABLE, key_file().read_text().strip())
     assert told(other) is None  # who sets it knows it
     ctx.close()
+
+
+class _Keychain(KeyringBackend):
+    """A keychain in memory; ``broken`` names what fails."""
+
+    priority = 5  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kept: Dict[Any, str] = {}
+        self.broken = ""
+        self.asked = 0
+
+    def _check(self, action: str) -> None:
+        if self.broken == action:
+            raise KeyringLocked("locked")
+
+    def get_password(self, service: str, username: str) -> Optional[str]:
+        self._check("get")
+        self.asked += 1
+        return self.kept.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self._check("set")
+        self.kept[service, username] = password if self.broken != "forgets" else "x"
+
+    def delete_password(self, service: str, username: str) -> None:
+        self._check("delete")
+        del self.kept[service, username]
+
+
+@pytest.fixture
+def keychain(monkeypatch: Any) -> Iterator[_Keychain]:
+    backend, before = _Keychain(), keyring.get_keyring()
+    monkeypatch.setattr(sqlcipher_engine, "_read", {})
+    keyring.set_keyring(backend)
+    yield backend
+    keyring.set_keyring(before)
+
+
+def test_the_key_moves_to_the_keychain_and_back(
+    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key = key_file().read_text().strip()
+    capsys.readouterr()
+    cli.main(["store", "key", "--to-keychain"])
+    assert "keychain" in capsys.readouterr().out
+    assert key not in key_file().read_text() and list(keychain.kept.values()) == [key]
+    assert key_file().stat().st_mode & 0o077 == 0
+    asked = keychain.asked
+    cli.main(["store", "key", "--to-keychain"])  # again: nothing changes
+    cli.main(["runs", "list"])
+    _ctx(_studio(monkeypatch)).close()
+    assert keychain.asked <= asked + 1 and len(keychain.kept) == 1
+    cli.main(["init", "--served", "second"])  # makes no other key
+    assert list(keychain.kept.values()) == [key] and "keychain:" in key_file().read_text()
+    capsys.readouterr()
+    cli.main(["store", "key", "--show"])
+    assert capsys.readouterr().out.strip() == key
+    cli.main(["store", "key", "--to-file"])
+    assert key_file().read_text().strip() == key and not keychain.kept
+    assert str(key_file()) in capsys.readouterr().out
+    cli.main(["store", "key", "--to-file"])
+    cli.main(["runs", "list"])
+
+
+@pytest.mark.parametrize("broken", ["set", "get", "forgets", "none", "plain", "not installed"])
+def test_a_keychain_that_fails_leaves_the_key_in_its_file(
+    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain, broken: str
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key = key_file().read_text()
+    keychain.broken = broken
+    if broken == "none":
+        keyring.set_keyring(fail.Keyring())
+    elif broken == "plain":  # as keyrings.alt, which writes a file
+        monkeypatch.setattr(_Keychain, "priority", 0.5)
+    elif broken == "not installed":
+        monkeypatch.setitem(sys.modules, "keyring", None)
+    with pytest.raises(SystemExit):
+        cli.main(["store", "key", "--to-keychain"])
+    said = capsys.readouterr().err
+    assert "keychain" in said and key.strip() not in said
+    assert key_file().read_text() == key
+    cli.main(["runs", "list"])
+
+
+@pytest.mark.parametrize("lost", ["entry", "locked", "not installed"])
+def test_a_key_that_the_keychain_doesnt_give_is_never_replaced(
+    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain, lost: str
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key = key_file().read_text()
+    cli.main(["store", "key", "--to-keychain"])
+    marker = key_file().read_text()
+    sqlcipher_engine._read.clear()  # another process
+    if lost == "entry":
+        keychain.kept.clear()
+    elif lost == "locked":
+        keychain.broken = "get"
+    else:
+        monkeypatch.setitem(sys.modules, "keyring", None)
+    for command in (
+        ["studio"],
+        ["runs", "list"],
+        ["init", "--served", "new"],
+        ["store", "key", "--to-file"],
+    ):
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            cli.main(command)
+        assert "keychain" in capsys.readouterr().err, command
+        assert key_file().read_text() == marker, command
+    key_file().write_text(key)  # the copy that somebody kept
+    cli.main(["runs", "list"])
+
+
+def test_the_variable_isnt_moved(
+    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    monkeypatch.setenv(KEY_VARIABLE, "cd" * 32)
+    for flag in ("--to-keychain", "--to-file"):
+        with pytest.raises(SystemExit):
+            cli.main(["store", "key", flag])
+        assert KEY_VARIABLE in capsys.readouterr().err
+    assert not keychain.kept
+
+
+def test_an_entry_that_cant_be_deleted_is_named(
+    home: Path, monkeypatch: Any, caplog: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key = key_file().read_text()
+    cli.main(["store", "key", "--to-keychain"])
+    keychain.broken = "delete"
+    cli.main(["store", "key", "--to-file"])
+    assert key_file().read_text() == key and "stays in the system's keychain" in caplog.text
 
 
 def test_a_store_without_encryption_has_no_key_to_back_up(home: Path, monkeypatch: Any) -> None:

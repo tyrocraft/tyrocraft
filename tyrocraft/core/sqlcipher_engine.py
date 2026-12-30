@@ -3,14 +3,18 @@
 Imported only for such a location: the package ``sqlcipher3`` comes with the ``studio`` extra.
 The key is 32 random bytes as 64 hexadecimal digits, used as they are: deriving one from a
 passphrase would take longer than most reads. It is never in a message, a log or a ``repr``.
+
+The key can be in the keychain of the operating system instead (:func:`move_to_keychain`). The
+key's file then stays and names the entry: so nobody takes the key for missing, and makes another.
 """
 
+import importlib
 import logging
 import os
 import re
 import secrets
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Dict, Optional, Union
 
 from .nosql_engine import SQLCIPHER_SCHEME, SQLITE_SCHEME, SQLiteEngine, StoreKeyError
 from .user_folder import config_folder, write_private
@@ -21,6 +25,12 @@ logger = logging.getLogger(__name__)
 KEY_VARIABLE = "TYROCRAFT_STORE_KEY"
 
 _KEY = re.compile(r"[0-9a-fA-F]{64}")
+#: What the key's file has instead of the key while that is in the keychain: the entry's name
+_IN_KEYCHAIN = re.compile(r"keychain:([0-9a-f]{16})")
+#: The service that the entries belong to
+KEYCHAIN_SERVICE = "tyrocraft"
+#: Keys that this process read from the keychain, by entry: asking takes long, or asks the user
+_read: Dict[str, str] = {}
 _PLAIN_HEADER = b"SQLite format 3\x00"
 
 
@@ -34,7 +44,10 @@ def key_place() -> str:
     given = os.environ.get(KEY_VARIABLE, "").strip()
     if given.startswith("file:"):
         return f"the file {given.removeprefix('file:')}, which {KEY_VARIABLE} names"
-    return KEY_VARIABLE if given else str(key_file())
+    if given:
+        return KEY_VARIABLE
+    entry = _entry()
+    return f"the system's keychain, as {KEYCHAIN_SERVICE} {entry}" if entry else str(key_file())
 
 
 def kept_for_user() -> bool:
@@ -44,7 +57,8 @@ def kept_for_user() -> bool:
 
 
 def store_key() -> str:
-    """The key of encrypted stores: from :data:`KEY_VARIABLE`, else from :func:`key_file`.
+    """The key of encrypted stores: from :data:`KEY_VARIABLE`, else from :func:`key_file` or the
+    keychain entry that it names.
 
     Raises:
         StoreKeyError: There is none, or it isn't one
@@ -61,9 +75,112 @@ def store_key() -> str:
         except (OSError, ValueError) as e:
             reason = e.strerror if isinstance(e, OSError) else "it isn't text"
             raise StoreKeyError(f"{source} can't be read: {reason}. {_HOW}") from None
+        if path == key_file() and (named := _IN_KEYCHAIN.fullmatch(given)):
+            return _from_keychain(named[1])
     if not _KEY.fullmatch(given):
         raise StoreKeyError(f"{source} has no valid key: it has 64 hexadecimal digits (0-9, a-f)")
     return given
+
+
+def _entry() -> Optional[str]:
+    """The keychain entry that the key's file names, if it does."""
+    try:
+        named = _IN_KEYCHAIN.fullmatch(key_file().read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    return named[1] if named else None
+
+
+def _keychain() -> Any:
+    """The module ``keyring`` with a keychain of the system. Raises ``StoreKeyError`` without."""
+    try:
+        keyring = importlib.import_module("keyring")
+    except ImportError as e:
+        raise StoreKeyError(
+            "The system's keychain needs the keychain extra: uv sync --extra studio --extra "
+            'keychain, or pip install -e ".[studio,keychain]", in a checkout'
+        ) from e
+    try:
+        usable = keyring.get_keyring().priority >= 1  # below: none, or one that doesn't encrypt
+    except Exception as e:  # each backend has its own
+        raise StoreKeyError(f"The system's keychain can't be used: {type(e).__name__}") from None
+    if not usable:
+        raise StoreKeyError(
+            "There is no keychain of the system here, as on a server without a desktop"
+        )
+    return keyring
+
+
+def _from_keychain(entry: str) -> str:
+    if entry not in _read:
+        name = f"{KEYCHAIN_SERVICE} {entry}"
+        try:
+            key = _keychain().get_password(KEYCHAIN_SERVICE, entry)
+        except StoreKeyError as e:
+            raise StoreKeyError(f"The key is in the system's keychain, as {name}. {e}") from None
+        except Exception as e:  # locked, refused; each backend has its own
+            raise StoreKeyError(
+                f"The system's keychain didn't give the key, {name}: {type(e).__name__}"
+            ) from None
+        if not key or not _KEY.fullmatch(key):
+            raise StoreKeyError(
+                f"The system's keychain has no key as {name}, which {key_file()} names. If you "
+                f"have a copy of the key, put it into this file, or set {KEY_VARIABLE} to it"
+            )
+        _read[entry] = key
+    return _read[entry]
+
+
+def _movable_key() -> str:
+    if not kept_for_user():
+        raise StoreKeyError(f"The key comes from {KEY_VARIABLE}: unset it to move the account's")
+    return store_key()
+
+
+def move_to_keychain() -> bool:
+    """Keep the account's key in the system's keychain instead of its file; False if it is there.
+    The file changes last, once the keychain gives the key back.
+
+    Raises:
+        StoreKeyError: There is no key or no keychain, or it can't keep the key
+    """
+    key = _movable_key()
+    if _entry():
+        return False
+    keyring, entry = _keychain(), secrets.token_hex(8)
+    try:
+        keyring.set_password(KEYCHAIN_SERVICE, entry, key)
+        kept = keyring.get_password(KEYCHAIN_SERVICE, entry)
+    except Exception as e:  # locked, refused; each backend has its own
+        raise StoreKeyError(
+            f"The system's keychain didn't take the key ({type(e).__name__}): it stays in its file"
+        ) from None
+    if kept != key:
+        raise StoreKeyError("The system's keychain didn't keep the key: it stays in its file")
+    write_private(key_file(), f"keychain:{entry}\n")
+    return True
+
+
+def move_to_file() -> bool:
+    """Keep the account's key in its file again; False if it is there.
+
+    Raises:
+        StoreKeyError: The key can't be read
+    """
+    key, entry = _movable_key(), _entry()
+    if not entry:
+        return False
+    write_private(key_file(), f"{key}\n")
+    try:
+        _keychain().delete_password(KEYCHAIN_SERVICE, entry)
+    except Exception as e:  # the key is in the file all the same
+        logger.warning(
+            "The entry %s %s stays in the system's keychain: %s",
+            KEYCHAIN_SERVICE,
+            entry,
+            type(e).__name__,
+        )
+    return True
 
 
 #: What to do without a key
