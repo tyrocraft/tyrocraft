@@ -447,7 +447,7 @@ class Groups:
 #: What a request is answered with also if its group is gone
 REFUSED = (Unauthorized, Forbidden, NotFound)
 #: Operations and routes whose changes aren't in the group's own data: they stay done when it is
-#: deleted right after, or are about that
+#: deleted right after, or are about that. Not ``copy_assets``, as it also imports into the group
 NOT_IN_GROUP = frozenset(
     """
     create_group rename_group delete_group copy_workflow copy_store
