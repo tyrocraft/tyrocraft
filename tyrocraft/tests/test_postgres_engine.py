@@ -608,6 +608,76 @@ def test_a_limit_in_the_shared_store_counts_with_a_file_too(
         other.close()
 
 
+def test_a_limit_in_the_store_can_be_changed_there_after_a_save_elsewhere(
+    project: AppContext, tmp_path: Path
+) -> None:
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        assert access.list_tokens(project, "boss").max_days == 5
+        document = settings_uc.get_settings(project).settings.to_dict()
+        assert document["assets"] == "store"
+        settings_uc.save_settings(project, {**document, "max_token_days": 30})
+        for ctx in (project, other):
+            assert access.create_token(ctx, "x", "boss", expires=30)
+            with pytest.raises(BadRequest, match="at most 30 days"):
+                _never(ctx)
+    finally:
+        other.close()
+
+
+def test_moving_into_the_store_doesnt_lift_the_limit_there(
+    project: AppContext, tmp_path: Path
+) -> None:
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        document = {**settings_uc.get_settings(other).settings.to_dict(), "assets": "store"}
+        document["workflows"] = None
+        for days in (None, 6):
+            with pytest.raises(Invalid) as refused:
+                settings_uc.save_settings(other, {**document, "max_token_days": days})
+            assert "have 5" in refused.value.errors["max_token_days"]
+        settings_uc.save_settings(other, {**document, "max_token_days": 5})
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            _never(project)
+    finally:
+        other.close()
+
+
+def test_a_limit_left_in_a_file_has_no_effect(project: AppContext, tmp_path: Path) -> None:
+    settings_uc.import_settings(project, {"max_jobs": 3})  # the store has settings
+    other = _with_file(tmp_path / "other", project.store, assets="store", max_token_days=5)
+    try:
+        assert _never(other) and _never(project)
+    finally:
+        other.close()
+
+
+def test_a_limit_counts_for_users_who_come_later(new: Callable[..., str], tmp_path: Path) -> None:
+    one = _machine(tmp_path / "one", place := new())
+    other = _with_file(tmp_path / "other", place)
+    try:
+        settings_uc.import_settings(one, {"max_token_days": 5})
+        settings_uc.import_settings(other, {"max_jobs": 3})
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.add_user(other, "boss", "super_admin", "never")
+    finally:
+        one.close()
+        other.close()
+
+
+def test_a_running_server_shares_what_its_file_says(two: Tuple[AppContext, AppContext]) -> None:
+    one, other = two
+    path = one.settings_path
+    assert path is not None
+    path.write_text(json.dumps({**json.loads(path.read_text()), "max_token_days": 5}))
+    one.groups.sync()
+    with pytest.raises(BadRequest, match="another settings file.*settings import"):
+        _never(other)
+
+
 def test_a_copied_server_has_no_limits_of_the_old_files(
     two: Tuple[AppContext, AppContext], tmp_path: Path, new: Callable[..., str]
 ) -> None:

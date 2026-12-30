@@ -126,9 +126,9 @@ tyrocraft settings import '{"max_token_days": 90}'
 #### Several settings files
 
 - **Files in one folder** share the users, whatever their names (`tyrocraft studio --settings prod.json`). The limit of each counts, once a process with it has used the users, and that of `studio.json` always. A file that was deleted doesn't count; one that can't be read stops new tokens until it is put right or deleted.
-- **Files with the same store in PostgreSQL** share the users too, also on several machines. A limit in a file (`assets: files`) is copied beside the users when it is saved in the Studio or with `tyrocraft settings`. If you edit the file, that happens when a process with it starts to use the users or makes a token. With `assets: store`, the limit is in the shared store.
+- **Files with the same store in PostgreSQL** share the users too, also on several machines. A limit in a file (`assets: files`) is copied beside the users when it is saved in the Studio or with `tyrocraft settings`. If you edit the file, a running server copies it within a few seconds, any other process when it uses the users. With `assets: store`, the limit is in the shared store.
 
-Lift a limit where you set it. If that machine or file is gone, or its settings moved, lift it in PostgreSQL for all files from any of them. A file that still has a limit brings it back when it is used again:
+Lift a limit where you set it. In PostgreSQL, the copy of a machine or file that is gone stays, also that of a replaced container whose file was edited meanwhile, as containers change their names. The refusal says then that the limit is that of another settings file. Lift it for all files from any of them; one that still has a limit brings it back when it is used again:
 
 ```bash
 tyrocraft settings import '{"max_token_days": null}'

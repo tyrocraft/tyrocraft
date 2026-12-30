@@ -457,6 +457,8 @@ def _save_settings(
             settings = settings.with_mcp_document(ctx.root)
         if problems := settings.problems(ctx.root):
             raise SettingsError(problems)
+        if settings.assets == "store" != before.assets:
+            token_limits.before_joining_store(ctx, settings.max_token_days)
     except SettingsError as e:
         raise Invalid(str(e), e.errors) from e
     if settings.runs_of_others not in (None, before.runs_of_others):

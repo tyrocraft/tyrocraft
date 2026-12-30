@@ -41,7 +41,7 @@ from ..core.nosql_engine import (
 )
 from ..core.nosql_engine import copy_store as copy_documents
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
-from . import models
+from . import models, token_limits
 from .access import _bury, now
 from .access import location as access_location
 from .errors import (
@@ -270,6 +270,8 @@ class Groups:
             for group_id in [g for g in self._open if g not in names]:
                 self._close(group_id)
         store = self.default.access.store()
+        if store:  # what was edited in the file, or a machine with the same path has lifted
+            token_limits.share(self.default, store, logging.DEBUG)
         for left in store.find("groups") if store else []:  # by a process that ended meanwhile
             if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
                 self._remove(left["group_id"])

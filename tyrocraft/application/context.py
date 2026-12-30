@@ -244,7 +244,7 @@ class AppContext:
         #: The users, their roles and tokens
         self.access = Access(
             access_location(settings_path, store),
-            lambda users: token_limits.on_opening(self, users),
+            lambda users: token_limits.share(self, users),
         )
         #: Whether the terminal shows the log from the level stored up (else warnings)
         self.terminal_logs = False

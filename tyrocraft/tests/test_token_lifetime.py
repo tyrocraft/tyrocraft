@@ -1144,6 +1144,17 @@ def test_a_file_whose_store_isnt_there_yet_blocks_no_tokens(prod: AppContext) ->
             access.create_token(prod, "x", "alex", expires="never")
 
 
+def test_a_file_that_has_other_users_now_doesnt_count(prod: AppContext) -> None:
+    assert prod.settings_path is not None
+    file = prod.settings_path.with_name("third.json")
+    file.write_text(json.dumps({"store": "prod.sqlite", "max_token_days": 5}))
+    with _opened(file) as other:
+        assert access.list_tokens(other, "alex").max_days == 5
+    moved = {"store": "postgresql://u@127.0.0.1:1/none?schema=s", "assets": "store"}
+    file.write_text(json.dumps(moved))
+    assert access.create_token(prod, "x", "alex", expires="never")
+
+
 def test_a_deleted_settings_file_blocks_no_tokens(prod: AppContext) -> None:
     assert prod.settings_path is not None
     file = prod.settings_path.with_name("third.json")

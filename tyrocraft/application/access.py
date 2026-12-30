@@ -71,7 +71,7 @@ from .roles import (
     confirm,
     confirm_login,
 )
-from .token_limits import max_days
+from .token_limits import max_days, why
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -686,7 +686,7 @@ def add_user(
             "A user's name has up to 100 letters, digits and . _ @ + - and starts with a letter "
             "or digit"
         )
-    role, expires_at = role if role is None else _role(role), _expiry(expires, max_days(ctx))
+    role, expires_at = role if role is None else _role(role), _expiry(ctx, expires)
     if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
         raise Conflict(
             "A project with files is for one person. For several, move it to a served one: see "
@@ -1005,12 +1005,13 @@ def whoami(ctx: "AppContext") -> models.Session:
 # ---------------------------------------------------------------------- use cases: tokens
 
 
-def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:
+def _expiry(ctx: "AppContext", expires: Union[str, int, None]) -> Optional[datetime]:
     """When a token of ``expires`` days ends (None: the default); None for ``never``.
 
     Raises:
-        BadRequest: That is no number of days, or more than ``most``
+        BadRequest: That is no number of days, or more than the server allows (:func:`.max_days`)
     """
+    most = max_days(ctx)
     if expires is None:
         expires = min(TOKEN_DAYS, most or TOKEN_DAYS)
     try:
@@ -1022,7 +1023,7 @@ def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[dat
         raise BadRequest(f"expires: a number of days from 1, or {NEVER}, not {expires!r}") from None
     if most is not None and (days is None or days > most):
         raise BadRequest(
-            f"expires: at most {most} days on this server (its setting max_token_days), not {expires}"
+            f"expires: at most {most} days on this server ({why(ctx, most)}), not {expires}"
         )
     return ends
 
@@ -1175,7 +1176,7 @@ def create_token(
         name.strip() and len(name) <= 100 and name.strip().isprintable()
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
-    expires_at = _expiry(expires, max_days(ctx))
+    expires_at = _expiry(ctx, expires)
     only_from = addresses.networks(only_from)
     group_id = None
     if only_group is not None:

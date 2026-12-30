@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 #: The collection in the store of the users: ``{"file": name}`` for a file beside it; for users in a
 #: database ``{"file": path, "host": machine, "days": limit}``, only of files that have a limit
 SETTINGS_FILES = "settings_files"
+#: Of the copy of a limit that was in the store, whose file isn't known
+_NOBODY = {"file": "", "host": ""}
 
 
 def max_days(ctx: "AppContext") -> Optional[int]:
@@ -54,7 +56,9 @@ def max_days(ctx: "AppContext") -> Optional[int]:
             noted = users.find(SETTINGS_FILES) if users else []
             names = {str(f["file"]) for f in noted if "host" not in f}  # with it: a copied store
             for read in (folder / name for name in sorted({SETTINGS_FILE, *names})):
-                if path is None or read != path.resolve():
+                if path is not None and read == path.resolve():
+                    continue
+                if read.name == SETTINGS_FILE or not _moved_to_database(read):
                     limits.append(latest_limits(StudioSettings(), read, *here).max_token_days)
         return min(filter(None, limits), default=None)
     except SettingsError as e:
@@ -63,6 +67,23 @@ def max_days(ctx: "AppContext") -> Optional[int]:
             f"The server's settings can't be read: is {read.name if read else 'its file'} valid, "
             "and is the store that it names there?"
         ) from e
+
+
+def why(ctx: "AppContext", most: int) -> str:
+    """Where the limit of ``most`` days is set, for whoever is refused."""
+    project = ctx.groups.default
+    if project.settings.max_token_days == most:
+        return "its setting max_token_days"
+    where = "max_token_days of another settings file with the same users"
+    if not is_database(project.store):
+        return where
+    lift = """tyrocraft settings import '{"max_token_days": null}'"""
+    return f"{where}, perhaps of a machine or container that is gone: {lift} lifts it"
+
+
+def _moved_to_database(path: Path) -> bool:
+    """Whether the settings file has a store in a database now, and so other users."""
+    return path.is_file() and is_database(load_settings(path).store or "")
 
 
 def note_file(ctx: "AppContext", users: NoSQLEngine) -> None:
@@ -82,24 +103,31 @@ def note_file(ctx: "AppContext", users: NoSQLEngine) -> None:
                 if not users.find_one(SETTINGS_FILES, name):
                     users.insert(SETTINGS_FILES, name)
         return
-    own = _own(path)
+    file, own = load_settings(path), _own(path)
+    # One left in a file whose settings are in the store has no effect. Not looked up in the
+    # transaction: a save has the lock of that store first, and then takes the one of the users
+    in_store = file.assets == "store" and file.max_token_days is not None
+    in_store = in_store and stored_settings(ctx.run_store()) is not None
     noted = users.find_one(SETTINGS_FILES, own)
-    if (noted or {}).get("days") == _limit_to_copy(ctx, path):
+    if (noted or {}).get("days") == _limit_to_copy(ctx, path, in_store):
         return
     with users.transaction():
         # Read in here: else what a save has changed meanwhile would be replaced by what was before
-        days = _limit_to_copy(ctx, path)
+        days = _limit_to_copy(ctx, path, in_store)
         users.delete(SETTINGS_FILES, own)
         if days is not None:
             users.insert(SETTINGS_FILES, {**own, "days": days})
 
 
-def on_opening(ctx: "AppContext", users: NoSQLEngine) -> None:
-    """:func:`note_file` as the store of the users is opened, which it doesn't keep from working."""
+def share(ctx: "AppContext", users: NoSQLEngine, level: int = logging.WARNING) -> None:
+    """:func:`note_file` as the store of the users is opened, and regularly in a server. A failure
+    is only logged, at ``level``."""
     try:
         note_file(ctx, users)
     except Exception as e:  # each kind of store has errors of its own
-        logger.warning("The limit for new tokens isn't noted with the users: %s", type(e).__name__)
+        logger.log(
+            level, "The limit for new tokens isn't noted with the users: %s", type(e).__name__
+        )
 
 
 def after_save(ctx: "AppContext", before: Optional[int], everywhere: bool) -> None:
@@ -114,9 +142,11 @@ def after_save(ctx: "AppContext", before: Optional[int], everywhere: bool) -> No
         if is_database(ctx.store) and ctx.settings_path is not None:
             if everywhere:
                 users.delete(SETTINGS_FILES, {})
-            elif before is not None and ctx.settings.max_token_days != before:
+            elif ctx.settings.max_token_days != before:
                 file = _own(ctx.settings_path)["file"]
                 users.delete(SETTINGS_FILES, {"file": file, "days": before})
+                if ctx.settings.assets == "store":  # the one that was in the store
+                    users.delete(SETTINGS_FILES, _NOBODY)
         note_file(ctx, users)
     except Exception as e:  # the settings are saved: this is done again with the next token
         logger.warning("The limit for new tokens isn't noted with the users: %s", type(e).__name__)
@@ -127,13 +157,25 @@ def before_leaving_store(ctx: "AppContext") -> None:
     this process's file but of another one's. Raises ``SettingsError`` if they are damaged."""
     if not is_database(ctx.store) or ctx.settings_seen_in_file.assets == "store":
         return
-    days, users = _limit_in_store(ctx), ctx.access.store()
-    if days is None or users is None:
+    days = _limit_in_store(ctx)
+    if days is None:
         return
-    nobody = {"file": "", "host": ""}  # which file it is isn't known: only lifted everywhere
+    users = ctx.access.store(create=True)  # also for those who are added later
+    assert users is not None
     with users.transaction():
-        users.delete(SETTINGS_FILES, nobody)
-        users.insert(SETTINGS_FILES, {**nobody, "days": days})
+        users.delete(SETTINGS_FILES, _NOBODY)
+        users.insert(SETTINGS_FILES, {**_NOBODY, "days": days})
+
+
+def before_joining_store(ctx: "AppContext", days: Optional[int]) -> None:
+    """Refuse to replace a limit in the store that this process, with its settings in a file,
+    didn't show, by a higher one or none. Raises ``SettingsError``."""
+    if ctx.settings_seen_in_file.assets == "store":
+        return
+    kept = _limit_in_store(ctx)
+    if kept is not None and (days is None or days > kept):
+        why = f"the settings in the store have {kept}: save that, or less, and change it afterwards"
+        raise SettingsError({"max_token_days": why})
 
 
 def others_have_one(ctx: "AppContext") -> bool:
@@ -157,12 +199,12 @@ def _own(path: Path) -> Dict[str, Any]:
     return {"file": str(path.resolve()), "host": socket.gethostname()}
 
 
-def _limit_to_copy(ctx: "AppContext", path: Path) -> Optional[int]:
+def _limit_to_copy(ctx: "AppContext", path: Path, in_store: bool) -> Optional[int]:
     """The limit in the settings file, or in the store that it names. None for one in the store of
-    this process: everybody who shares the users finds it there."""
+    this process (``in_store``: it has settings): everybody who shares the users finds it there."""
     file = load_settings(path)
     if file.assets == "store" and file.store is not None:
         named = file.resolve_store(path.resolve().parent, file.store)
         if named is not None and not same_store(named, ctx.store):
             return latest_limits(file, path, ctx.store, ctx.run_store).max_token_days
-    return file.max_token_days
+    return None if in_store else file.max_token_days
