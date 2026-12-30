@@ -318,6 +318,8 @@ def _save(
             return view
         base, names_server = base or ctx.settings, "base_url" in document
         names_both = names_server and "api_key_env" in document and sees_all()
+        if isinstance(last := document.get("switched_off"), dict):
+            document = {**document, "switched_off": {**base.switched_off, **last}}
         document = {**base.to_dict(), **document}
         view = _save_settings(ctx, document, send_key, replaces, base, names_server)
         ctx.server_changed = ctx.server_changed and not names_both

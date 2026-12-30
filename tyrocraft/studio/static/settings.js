@@ -267,6 +267,10 @@ function projectSection(data) {
   const boxes = {};  // the switches of the numbers that can be off
   const message = el("div", {});
   const groups = {};
+  const wholeNumber = (field) => {
+    const number = Number(inputs[field.name].value);
+    return Number.isSafeInteger(number) && number >= 1 && number <= (field.most ?? Infinity) ? number : null;
+  };
   const inStoreAlready = data.settings.assets === "store";
   for (const listed of PROJECT_FIELDS) {
     // The store keeps the MCP configuration itself, not where it is
@@ -293,8 +297,10 @@ function projectSection(data) {
     let switched = null;
     if (field.off) {
       const placeholder = () => { control.placeholder = boxes[field.name].checked ? "" : field.off; };
-      switched = switchedNumber(field.label, control, Boolean(value), () => {
+      switched = switchedNumber(field.label, control, Boolean(value), (on) => {
         placeholder();
+        // What can't be a value isn't shown as the last one
+        if (!on && !wholeNumber(field)) control.value = data.settings[field.name] || data.settings.switched_off[field.name] || "";
         control.dispatchEvent(new Event("input", { bubbles: true })); // for the estimate
       });
       boxes[field.name] = switched.box;
@@ -429,10 +435,6 @@ function projectSection(data) {
     inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
   }
   explain();
-  const wholeNumber = (field) => {
-    const number = Number(inputs[field.name].value);
-    return Number.isSafeInteger(number) && number >= 1 && number <= (field.most ?? Infinity) ? number : null;
-  };
   const collect = () => {
     const body = { switched_off: {} };
     for (const field of PROJECT_FIELDS) {

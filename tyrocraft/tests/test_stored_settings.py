@@ -175,7 +175,10 @@ def test_the_last_value_of_a_limit_for_all_is_a_super_admins(project: Path) -> N
     ctx = _open(project)
     last = {"max_jobs": 4, "max_token_days": 30}
     uc.save_settings(ctx, {**ctx.settings.to_dict(), "max_jobs": None, "switched_off": last})
-    assert "max_token_days" not in uc.export_settings(ctx).settings["switched_off"]
+    exported = uc.export_settings(ctx).model_dump()
+    assert exported["settings"]["switched_off"] == {"max_jobs": 4}
+    uc.import_settings(ctx, exported)  # what it lacks stays
+    assert ctx.settings.switched_off == last
     add_user(ctx, "ann", "admin")
     ann = ctx.access.person(ctx.access.user("ann")["user_id"])
     with acting_as(ann):

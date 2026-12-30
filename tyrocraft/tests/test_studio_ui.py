@@ -2570,6 +2570,7 @@ const [url, shots] = process.argv.slice(1);
   out.saved = [await settings()];
   // Off: the field still shows the value, also after a reload, and on takes it again
   await page.reload();
+  await share.fill("101");  // no value: the saved one is the last
   await on.uncheck();
   await says();
   await save.click();
