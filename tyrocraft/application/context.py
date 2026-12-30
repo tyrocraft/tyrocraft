@@ -741,6 +741,11 @@ class AppContext:
                 options[option] = percent / 100
         return options
 
+    def lessons_options(self) -> Dict[str, Any]:
+        """The thresholds that recommendations compare with, as options of whether lessons help."""
+        options = self.recommendation_options()
+        return {k: options[k] for k in ("delta", "min_executions", "certainty") if k in options}
+
     def hold_back_options(self) -> Dict[str, Any]:
         """When suggestions are held back, as options of held_back (unset: its defaults)."""
         options: Dict[str, Any] = {}

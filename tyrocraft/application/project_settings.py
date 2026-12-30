@@ -296,7 +296,7 @@ class StudioSettings:
     recommendation_certainty: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations that compare models, versions, prompts, tool definitions or token budgets: how certain, in percent (1 to 99), it must be that a difference isn't chance. Higher: fewer false alarms, but it takes more runs to notice a real difference",
+            "help": "Recommendations that compare models, versions, prompts, tool definitions, token budgets or executions with and without lessons, and whether lessons help: how certain, in percent (1 to 99), it must be that a difference isn't chance. Higher: fewer false alarms, but it takes more runs to notice a real difference",
             "default_text": f"{DEFAULT_CERTAINTY * 100:.0f}",
         },
     )

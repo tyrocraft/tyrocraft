@@ -102,6 +102,15 @@ class TestRules:
             {"node_id": "a", "path": "agent_component.memory", "value": False}
         ]
 
+    def test_lessons_rule_follows_the_certainty(self, rec: Recorder) -> None:
+        _runs(rec, 10, memory={"used": 0, "learned": 0, "group": "control"})
+        _runs(rec, 5, memory={"used": 1, "learned": 0, "group": "lessons"})
+        _runs(rec, 5, memory={"used": 1, "learned": 0, "group": "lessons"}, **BAD)
+        [found] = recommendations(rec.status, "flow")  # 50% against 100%: z = 2.58
+        assert found["id"] == "lessons:a"
+        assert "95% certain" in found["evidence"]["needs"]
+        assert _kinds(rec, certainty=0.995) == []
+
     def test_lessons_rule_ignores_chance_and_executions_before_the_first_lesson(
         self, rec: Recorder
     ) -> None:

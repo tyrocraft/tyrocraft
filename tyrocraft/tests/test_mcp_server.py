@@ -9,7 +9,7 @@ import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -19,6 +19,7 @@ pytest.importorskip("mcp")
 import httpx  # noqa: E402
 from mcp import Client  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import (
     __version__,  # noqa: E402
@@ -286,6 +287,43 @@ def test_runs_analytics_and_recommendations_are_evidence(session: Session, tmp_p
         }
 
     session(scenario)
+
+
+def test_whether_lessons_help_is_the_same_in_every_interface(
+    session: Session, tmp_path: Path, workflows: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The answer of a workflow and of a node, by the project's thresholds."""
+    store_path = tmp_path / "runs.json"
+    with open_store(str(store_path)) as store:
+        recorder = Recorder(store)
+        for group, valid, invalid in (("lessons", 36, 4), ("control", 13, 7)):
+            for attempts in [1] * valid + [2] * invalid:
+                recorder.run([_task(memory={"used": 1, "group": group}, llm_attempts=attempts)])
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"recommendation_certainty": 99}))
+    answers: List[Dict[str, Any]] = []
+
+    async def scenario(client: Client) -> None:
+        for node in ({}, {"node_id": "a"}):
+            found = await _call(client, "get_workflow_analytics", workflow_id="flow", **node)
+            answers.append(found["lessons"])
+
+    session(scenario, settings_path=settings)
+    with TestClient(create_app(store_path, workflows, settings_path=settings)) as http:
+        for path in ("history", "nodes/a"):
+            found = http.get(f"/api/analytics/workflows/flow/{path}").json()
+            answers.append(found["lessons"])
+    for node in ([], ["--node", "a"]):
+        with pytest.raises(SystemExit):
+            project = ["--store", str(store_path), "--settings", str(settings)]
+            cli.main(["analytics", "flow", *node, *project])
+        found = json.loads(capsys.readouterr().out)
+        answers.append((found if node else found["history"])["lessons"])
+
+    first = answers[0]
+    assert (first["answer"], first["certainty"]) == ("not_enough", 0.99)  # at 95%: help
+    assert first["more_executions"] and first["text"]
+    assert len(answers) == 6 and all(answer == first for answer in answers)
 
 
 def test_lessons_are_listed_and_proposed_but_not_used(session: Session) -> None:

@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, List
 
 import pytest
 
+from tyrocraft.application import analytics as analytics_uc
 from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import events as events_uc
 from tyrocraft.application import runs as uc
@@ -468,6 +469,11 @@ def test_a_run_resumes_from_an_earlier_node(ctx: AppContext, model: Model) -> No
     _answer(ctx, new_run_id)
     run = _status(ctx, new_run_id, "succeeded")
     assert [node.node_id for node in run.nodes] == ["ask", "last"]
+    # What was restored counts once, also for whether lessons help
+    assert [
+        analytics_uc.node_analysis(ctx, "tasks", node_id, None).executions
+        for node_id in ("first", "last")
+    ] == [1, 2]
 
     with pytest.raises(Invalid, match="can't be resumed from 'last': choose one of first, ask"):
         uc.resume_run(ctx, run_id, from_node="last")

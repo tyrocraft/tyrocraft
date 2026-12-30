@@ -21,7 +21,8 @@ Over a longer history (:func:`workflow_history`), the same KPIs as points over a
 rolling window of runs; for one node (:func:`node_analysis`), its executions
 compared by model, system prompt, capped ``max_tokens`` and lessons used, with
 the other recorded settings held equal, and its most frequent errors; and an
-overview of all workflows (:func:`analytics_overview`).
+overview of all workflows (:func:`analytics_overview`). History and node analysis
+also say whether lessons help (:mod:`~tyrocraft.core.lessons_effect`).
 
 Counted are succeeded and failed runs; dry runs (``dry_run``),
 cancelled, suspended and running ones are not, and abandoned runs are counted
@@ -43,6 +44,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from .agent_component import CUT_OFF_ERROR
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
 from .dependency_graph import top_level_containers
+from .lessons_effect import HARM, HELP, Stratum, lessons_effect, no_answer
 from .status_logger import (
     ABANDONED,
     FAILED,
@@ -57,6 +59,8 @@ DEFAULT_MIN_SAMPLE = 5
 DEFAULT_RECENT_RUNS = 10
 DEFAULT_DELTA = 0.10
 DEFAULT_MIN_EXECUTIONS = 10
+#: How sure it must be that a difference between two groups isn't chance
+DEFAULT_CERTAINTY = 0.95
 
 Record = Dict[str, Any]
 # Rates whose rise is an improvement; the others (failure_rate) get worse as they rise
@@ -528,6 +532,9 @@ def workflow_history(
     last: Optional[int] = 200,
     window: int = DEFAULT_RECENT_RUNS,
     min_sample: int = DEFAULT_MIN_SAMPLE,
+    delta: float = DEFAULT_DELTA,
+    min_executions: int = DEFAULT_MIN_EXECUTIONS,
+    certainty: float = DEFAULT_CERTAINTY,
 ) -> Dict[str, Any]:
     """KPIs over a rolling window of ``window`` consecutive runs, oldest first.
 
@@ -539,6 +546,8 @@ def workflow_history(
     node ``failure_rate``, ``first_pass_rate``, ``mean_llm_attempts`` and
     ``mean_lessons_used``. A value needs ``min_sample`` executions, else it is
     None. ``versions`` marks where each version starts (``index`` into the runs).
+    ``lessons`` says whether lessons help, from all nodes' executions in these runs (see
+    :func:`node_analysis`).
     """
     counted = last_runs(status, workflow_id, last)
     runs = counted[::-1]
@@ -603,6 +612,13 @@ def workflow_history(
             {"node_id": n, "node_type": kind, "points": node_points[n]}
             for n, kind in node_types.items()
         ],
+        "lessons": _lessons_answer(
+            [n for nodes in by_run.values() for n in nodes],
+            delta,
+            min_executions,
+            certainty,
+            limited=len(runs) == last,
+        ),
     }
 
 
@@ -668,6 +684,49 @@ def lessons_group(node: Record) -> Optional[str]:
     return memory.get("group") if isinstance(memory, dict) else None
 
 
+def _lessons_answer(
+    executions: List[Record], delta: float, min_executions: int, certainty: float, limited: bool
+) -> Dict[str, Any]:
+    """Whether lessons help in these executions, compared within the same node and settings.
+    Of several nodes, those with a clear effect of their own are named: they may differ from
+    the whole."""
+    tasks = [
+        n
+        for n in executions
+        if isinstance(n.get("llm_parameters"), dict) and n.get("llm_attempts") is not None
+    ]
+    if not tasks:
+        asked = any(n.get("llm_attempts") is not None for n in executions)
+        return no_answer("not_recorded" if asked else "no_model")
+    grouped = [n for n in tasks if lessons_group(n) in LESSON_GROUPS]
+    if not grouped:
+        remembered = any(isinstance(n.get("memory"), dict) for n in tasks)
+        return no_answer("no_lessons" if remembered else "memory_off")
+    counts: Dict[str, List[int]] = defaultdict(lambda: [0, 0, 0, 0])  # as a Stratum
+    for node in grouped:
+        count = counts[json.dumps([node["node_id"], _settings(node)], sort_keys=True, default=str)]
+        first = 0 if lessons_group(node) == LESSONS_GROUP else 2
+        count[first] += _first_pass(node)
+        count[first + 1] += 1
+    if not any(taught for _, taught, _, _ in counts.values()):
+        return no_answer("only_control_group")
+    if not any(control for _, _, _, control in counts.values()):
+        return no_answer("no_control_group")
+    strata: List[Stratum] = [(a, n, b, m) for a, n, b, m in counts.values() if n and m]
+    if not strata:
+        return no_answer("no_equal_settings")
+    left_out = len(grouped) - sum(n + m for _, n, _, m in strata)
+    thresholds = (delta, min_executions, certainty, limited)
+    by_node: Dict[str, List[Record]] = defaultdict(list)
+    for node in grouped:
+        by_node[node["node_id"]].append(node)
+    steps: Optional[Dict[str, List[str]]] = None
+    if len(by_node) > 1:
+        alone = {n: _lessons_answer(own, *thresholds)["answer"] for n, own in by_node.items()}
+        steps = {kind: [n for n, a in alone.items() if a == kind] for kind in (HELP, HARM)}
+    return lessons_effect(strata, *thresholds, left_out, steps)
+
+
 def _segments(
     tasks: List[Record],
     dimension: str,
@@ -726,6 +785,9 @@ def node_analysis(
     last: Optional[int] = 200,
     min_sample: int = DEFAULT_MIN_SAMPLE,
     top: int = 10,
+    delta: float = DEFAULT_DELTA,
+    min_executions: int = DEFAULT_MIN_EXECUTIONS,
+    certainty: float = DEFAULT_CERTAINTY,
 ) -> Dict[str, Any]:
     """A node's executions over the last ``last`` counted runs (None: all), compared
     by segment, and its most frequent errors.
@@ -745,6 +807,11 @@ def node_analysis(
     :func:`error_group`), most executions first: ``executions``, ``count``,
     ``share`` of the node's executions, ``with_lessons`` (executions that got it
     with lessons in their prompt), ``last_seen`` and the latest ``example``.
+
+    ``lessons`` says whether lessons help (:func:`~tyrocraft.core.lessons_effect.lessons_effect`):
+    the ``answer``, or None with the ``reason``, and a ``text``. ``delta`` is the smallest
+    difference of the first-pass rates that matters, ``min_executions`` what each group needs,
+    ``certainty`` (from 0 to below 1) that of the confidence interval.
     """
     counted = last_runs(status, workflow_id, last)
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -755,6 +822,9 @@ def node_analysis(
         "last": last,
         "runs": len(counted),
         **analyze_node(executions, versions, min_sample, top),
+        "lessons": _lessons_answer(
+            executions, delta, min_executions, certainty, limited=len(counted) == last
+        ),
     }
 
 

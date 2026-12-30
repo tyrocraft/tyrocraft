@@ -39,6 +39,28 @@ node["errors"][0]                              # {"source": "response", "field":
 
 The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`, and in its **Analytics** section.
 
+## Do lessons help?
+
+`workflow_history` and `node_analysis` answer this in `lessons`, for the workflow and for one node, over the same runs as their other numbers. They compare the first-pass rate of the executions with [lessons](running-workflows.md#agent-memory) in their prompt with that of the control group, which ran without (but for pinned lessons, which all executions get):
+
+| `answer` | `title` | When |
+|---|---|---|
+| `help` | Lessons help | The confidence interval of the difference is above 0 |
+| `harm` | Lessons do harm | It is below 0 |
+| `no_difference` | No clear difference | It includes 0, but no difference of more than `delta` (10 points) either way |
+| `not_enough` | Not enough runs yet | It is wider than that, or a group has fewer than `min_executions` (10) |
+| `None` | No answer | There is nothing to compare; `reason` says why: `no_model`, `not_recorded` (by an earlier version), `memory_off`, `no_lessons`, `no_control_group`, `only_control_group` or `no_equal_settings` |
+
+- **Numbers.** `difference` (with lessons minus without; 0.1 is 10 percentage points), its `interval` and `certainty` (95%), the `executions` and `first_pass_rate` of `with_lessons` and `control`, and for `not_enough` roughly how many `more_executions` it takes if the rates stay as they are. `text` says all this in a few sentences.
+- **How many runs it takes.** With a control group of 10% and a first-pass rate around 80%, a difference of 10 points takes about 700 executions, one of 20 points about 200. The default range of 200 runs is often too short: choose a longer one (`last`), or a larger `control_share`.
+- **Equal settings.** Executions are only compared with others of the same node, model, system prompt, parameters and tools. Of several such `comparisons`, the differences are combined, weighted by size (Mantel-Haenszel); the rates are weighted in the same way. `not_comparable` counts the executions left out because the other group had none with their settings.
+- **An average.** Lessons can help one node and harm another, and the workflow's answer may then be *No clear difference*. So for several nodes, `steps` lists those with a clear answer of their own, under `help` and `harm`, and `text` names up to five of each. Each step has its own chance of a false alarm: without any effect, at least one of 20 steps is named in more than half of the cases.
+- **Interval.** Newcombe's for the difference of two proportions, from Wilson's intervals. It also works for small groups and rates near 0% or 100%. For several comparisons it uses the weighted rates, and as size of each group the number of executions that would be as precise in a single one.
+- **Thresholds.** `delta`, `min_executions` and `certainty` are those of the [recommendations](#thresholds), with the same project settings. *Lessons do harm* can still come without the recommendation to switch memory off: that needs a difference of at least `delta`, and tests each comparison on its own. It also looks at the failure rate, so it can come without *Lessons do harm* too.
+- **Valid, not good.** The rates say how often an answer was valid, [not whether it was good](#valid-and-good). Looking after every run gives [chance many tries](#chance).
+
+The Studio shows the answer on a workflow's analytics page, above its lessons, and in each step's details. It is also in `tyrocraft analytics WORKFLOW_ID` (`history.lessons`) and with `--node NODE` (`lessons`), in `GET /api/analytics/workflows/{workflow_id}/history` and `…/nodes/{node_id}`, and in the MCP tool `get_workflow_analytics`.
+
 ## Recommendations
 
 > **Experimental.** Recommendations may change in any version ([levels](public-api.md#stable-and-experimental)).
@@ -57,7 +79,7 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `error` | The same validation error (field and rule) in `error_share` of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
 | `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use, by more than chance, and people don't correct its answers more often, see [below](#valid-and-good) | Switch | `selected_model` set |
 | `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others, by more than chance | Raise the budget | `token_budget` × 1.5 |
-| `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
+| `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance, see also [Do lessons help?](#do-lessons-help) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before, by more than chance | Review or revert the change | – |
 | `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 | `limit` | People nearly always approve the cases that a condition's limit sends them, or don't approve random checks of the others, see [below](#decision-limits) | Raise (or lower) the limit, or set it back | the condition's `condition` and `control` set |
@@ -87,7 +109,7 @@ Every recommendation says in `evidence["needs"]` which thresholds it met, and th
 |---|---|---|---|---|---|
 | Comparisons | `model`, `capping`, `lessons`, `change`, `speed` | `delta` | `degradation_delta` | 10 points | Difference in first-pass or failure rate, or the share of the run time to gain; also of a [trend](#workflow-analytics) |
 | | the same, `error` and `tool` | `min_executions` | `degradation_min_executions` | 10 | Executions on each side, or with the error; also of a trend |
-| | `model`, `capping`, `change` | `certainty` | `recommendation_certainty` | 95% | How certain it must be that the difference isn't chance (two-proportion z-test), see [below](#chance); `lessons` always needs 99% |
+| | `model`, `capping`, `lessons`, `change` | `certainty` | `recommendation_certainty` | 95% | How certain it must be that the difference isn't chance (two-proportion z-test), see [below](#chance); also of the [interval for lessons](#do-lessons-help) |
 | Errors | `error`, `tool` | `error_share` | `recommendation_error_share` | 20% | Share of a node's executions that got the same error, from the validation of a model's answer or from a tool |
 | People's decisions | `limit`, `category` | `limit_cases` | `recommendation_limit_cases` | 10 | Decisions between the old and the new limit, or on the category |
 | | `limit`, `category`, `reason` | `limit_share` | `recommendation_limit_share` | 90% | Share of them that must be approvals; to name an [empty field](#reasons-for-rejection), share of the cases with it that were rejected for the reason |

@@ -1091,7 +1091,8 @@ def build_server(  # noqa: C901
         With rates of success, failure and first passes (valid at the first attempt) and
         ``trend``, what got better or worse. With ``node_id``, that node by model, system
         prompt and lessons (``segments``: with its lessons, or without them at random as
-        the control group) and its most frequent ``errors``.
+        the control group) and its most frequent ``errors``. ``lessons`` says whether
+        lessons help, of the workflow or the node.
         """
         await check_workflow(workflow_id)
         if node_id is not None:
@@ -1100,7 +1101,8 @@ def build_server(  # noqa: C901
         nodes = _limited("nodes", found["nodes"], None)
         # Of a workflow with very many nodes: their names, to ask for one by one
         names = {"node_ids": list(found["nodes"])} if nodes["nodes_truncated"] else {}
-        return {**found, **nodes, **names}
+        history = await call(client.workflow_history, workflow_id, last)
+        return {**found, **nodes, **names, "lessons": history.get("lessons")}
 
     @tool("List recommendations", READS)
     async def get_recommendations(

@@ -28,6 +28,7 @@ from tyrocraft.dry_run import full_instance  # noqa: E402
 from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.api import events as events_api  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
+from tyrocraft.tests.test_analytics import Recorder, _task  # noqa: E402
 from tyrocraft.tests.test_claims import _human  # noqa: E402
 from tyrocraft.tests.test_mcp_tools import _workflow  # noqa: E402
 from tyrocraft.tests.test_studio_mcp import HEADERS, serving  # noqa: E402
@@ -176,6 +177,23 @@ def test_lists_and_counts(ctx: AppContext) -> None:
     assert seen("cleo") == seen("boss") == (6, 3, 1, both)
     total = {n: _http(ctx, n).get("/api/analytics/workflows").json() for n in ("vera", "cleo")}
     assert total["vera"] == total["cleo"]  # numbers, not runs
+
+
+def test_whether_lessons_help_counts_all_runs(ctx: AppContext) -> None:
+    """The answer for a step agrees with the workflow's, which has only totals."""
+    rec = Recorder(ctx.run_store())
+    for group in ("lessons", "control"):
+        for _ in range(10):
+            memory = {"used": 1, "group": group}
+            run_id = rec.run([_task(memory=memory)])
+            rec.status.store.update("workflow_runs", {"run_id": run_id}, {"_starter": "alex"})
+    _set(ctx, "hidden")
+    for name in ("vera", "cleo"):
+        http, path = _http(ctx, name), "/api/analytics/workflows/flow"
+        node = http.get(f"{path}/nodes/a").json()
+        assert node["executions"] == (0 if name == "vera" else 20)
+        assert node["lessons"] == http.get(f"{path}/history").json()["lessons"]
+        assert node["lessons"]["control"]["executions"] == 10
 
 
 def test_viewing_without_acting(ctx: AppContext) -> None:

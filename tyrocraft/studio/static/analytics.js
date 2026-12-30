@@ -190,6 +190,11 @@ function heldText(held) {
   return parts.join(" · ");
 }
 
+// Whether lessons help, of a step or a workflow (none: from an earlier server)
+function lessonsAnswer(heading, effect) {
+  return effect ? [el(heading, {}, "Do lessons help?"), el("p", { class: "lessons-answer" }, el("strong", {}, `${effect.title}. `), effect.text)] : null;
+}
+
 function segmentSection(name, segments) {
   const label = SEGMENT_LABELS[name];
   const unmatched = segments.not_comparable
@@ -249,6 +254,7 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
     fill(panel,
       el("h4", {}, `Top errors (${analysis.executions} executions)`),
       errorTable(analysis),
+      lessonsAnswer("h4", analysis.lessons),
       el("h4", {}, "Segments"),
       compared.length ? el("p", { class: "muted" },
         "Each comparison holds the other recorded settings equal (model, system prompt, LLM parameters but max_tokens, " +
@@ -363,6 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       lineChart(history.workflow, "tokens", { title: "Tokens per run (mean)", format: asNumber(0), versions })),
     el("h3", {}, "Steps"),
     history.nodes.length ? nodes : el("p", { class: "empty" }, "No step runs yet."),
+    lessonsAnswer("h3", history.lessons),
     lessonsSection(workflowId),
     decisionsSection(workflowId));
 }

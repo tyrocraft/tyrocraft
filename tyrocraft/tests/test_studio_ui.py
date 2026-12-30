@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from tyrocraft.application.project_settings import OWN_MCP_SERVER  # noqa: E402
 from tyrocraft.core.agent_memory import NodeMemory  # noqa: E402
 from tyrocraft.core.dependency_graph import execution_plan  # noqa: E402
+from tyrocraft.core.lessons_effect import NO_ANSWER
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
 from tyrocraft.core.schema_validator import SchemaValidator  # noqa: E402
 from tyrocraft.core.status_logger import WorkflowStatusLogger  # noqa: E402
@@ -1818,6 +1819,7 @@ const [url] = process.argv.slice(1);
   out.focused = await name.evaluate((e) => e === document.activeElement);
   out.charts = await page.locator(".node-details .tile-label").allTextContents();
   out.example = await page.locator(".node-analysis td.example").first().textContent();
+  out.lessons = await page.locator(".lessons-answer").allTextContents(); // the step's, the workflow's
   await row.locator("td.metric").first().click();
   out.closedAgain = await page.locator(".node-details").count();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1859,6 +1861,8 @@ def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> N
     assert out["focused"]
     assert out["charts"][:2] == ["Failure rate", "First-pass rate"]
     assert out["example"] == "the model is overloaded"
+    # Nothing was learned, as no answer was invalid: both say so
+    assert out["lessons"] == [f"No answer. {NO_ANSWER['no_lessons']}"] * 2
     assert out["overflow"] <= 0
 
 

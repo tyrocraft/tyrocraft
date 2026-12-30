@@ -88,6 +88,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
   - `events.py`: The event log: one document per run, node and escalation state change.
   - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
+  - `lessons_effect.py`: Do lessons help? One answer from the executions with lessons and the control group without.
   - `limits.py`: RunLimits: the time and token limits of a `WorkflowEngine`'s runs.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.

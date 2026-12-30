@@ -88,7 +88,7 @@ def workflow_history(ctx: AppContext, workflow_id: str, last: Optional[int]) -> 
     """The workflow's KPIs over a rolling window of its last ``last`` runs (None: all)."""
     with ctx.status(everything=True) as logger:
         history = WorkflowHistory.model_validate(
-            core.workflow_history(logger, workflow_id, last=last)
+            core.workflow_history(logger, workflow_id, last=last, **ctx.lessons_options())
         )
     if rule(ctx) == HIDDEN:  # the numbers, not whose run they end with
         for point in [*history.workflow, *(p for node in history.nodes for p in node.points)]:
@@ -99,9 +99,16 @@ def workflow_history(ctx: AppContext, workflow_id: str, last: Optional[int]) -> 
 def node_analysis(
     ctx: AppContext, workflow_id: str, node_id: str, last: Optional[int]
 ) -> NodeAnalysis:
-    """A node's executions compared by segment, and its top errors, over ``last`` runs."""
+    """A node's executions compared by segment, and its top errors, and whether its lessons
+    help, over ``last`` runs."""
+    options = ctx.lessons_options()
     with ctx.status() as logger:
-        return NodeAnalysis.model_validate(core.node_analysis(logger, workflow_id, node_id, last))
+        analysis = core.node_analysis(logger, workflow_id, node_id, last, **options)
+    if rule(ctx) == HIDDEN:  # like the workflow's: totals of all runs, which name none
+        with ctx.status(everything=True) as logger:
+            every = core.node_analysis(logger, workflow_id, node_id, last, **options)
+        analysis["lessons"] = every["lessons"]
+    return NodeAnalysis.model_validate(analysis)
 
 
 def _definition(
