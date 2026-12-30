@@ -11,7 +11,14 @@ import pytest
 
 pytest.importorskip("starlette")
 
-from tyrocraft.application import access, escalations, run_tokens, runs, schedules  # noqa: E402
+from tyrocraft.application import (  # noqa: E402
+    access,
+    escalations,
+    run_tokens,
+    runs,
+    schedules,
+    settings,
+)
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import Forbidden, Unauthorized  # noqa: E402
 from tyrocraft.application.project_settings import OWN_MCP_SERVER  # noqa: E402
@@ -235,3 +242,52 @@ def test_a_job_of_an_earlier_version_runs(ctx: AppContext) -> None:
     ctx.run_worker = True
     ctx.worker()
     assert _until(ctx, run_id, "succeeded", "failed").status == "succeeded"
+
+
+def _own_server(ctx: AppContext) -> Any:
+    servers = {s.server: s for s in settings.list_mcp_servers(ctx).servers}
+    assert servers["basic-tools"].tools
+    return servers[OWN_MCP_SERVER]
+
+
+def test_the_settings_page_lists_the_tools_of_a_studio_with_a_login(
+    ctx: AppContext, monkeypatch: Any
+) -> None:
+    with serving(ctx.app, monkeypatch) as url:  # type: ignore[attr-defined]
+        token = access.create_token(ctx, "t", "boss").token
+        headers = {"Authorization": f"Bearer {token}"}
+        answer = httpx.get(f"{url}/api/mcp-servers", headers=headers, timeout=60).json()
+        [listed] = [s for s in answer["servers"] if s["server"] == OWN_MCP_SERVER]
+        assert listed["error"] is None and "save_workflow" in {t["tool"] for t in listed["tools"]}
+        assert ctx.run_store().count(RUN_TOKENS_COLLECTION) == 0
+
+
+def test_a_token_for_the_list_only_reads_and_ends(ctx: AppContext, monkeypatch: Any) -> None:
+    ctx.run_store().list_collections()  # makes the file
+    with run_tokens.for_listing(ctx) as token:
+        assert token
+        person = run_tokens.run_caller(ctx, token)
+        person.check("list_workflows", ctx.group)
+        for operation in ("start_run", "save_workflow", "save_settings"):
+            with pytest.raises(Forbidden):
+                person.check(operation, ctx.group)
+        assert person.role_in("another") is None
+        later = access.now() + run_tokens.LISTING_TIME
+        with monkeypatch.context() as patch, pytest.raises(Unauthorized):
+            patch.setattr(run_tokens, "now", lambda: later)
+            run_tokens.run_caller(ctx, token)
+    with pytest.raises(Unauthorized):
+        run_tokens.run_caller(ctx, token)
+
+
+def test_the_list_needs_no_store(tmp_path: Path, monkeypatch: Any) -> None:
+    project = AppContext.from_settings(tmp_path / "new.sqlite")
+    assert _own_server(project).error  # no Studio serves it
+    assert not (tmp_path / "new.sqlite").exists()  # looking makes none
+
+    def broken() -> Any:
+        raise OSError("disk full")
+
+    (tmp_path / "new.sqlite").touch()
+    monkeypatch.setattr(project, "run_store", broken)
+    assert _own_server(project).error

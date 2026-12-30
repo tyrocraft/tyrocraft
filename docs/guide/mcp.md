@@ -110,7 +110,7 @@ The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as 
 claude mcp add --transport http tyrocraft http://127.0.0.1:8765/mcp
 ```
 
-- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Clients need a [token](access.md#commands-programs-and-mcp-clients), and may do what its user may; workflows get one by themselves. Requests from web pages of other hosts are refused.
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `tyrocraft` in the list of [MCP servers](#mcp-tools). Clients need a [token](access.md#commands-programs-and-mcp-clients), and may do what its user may; workflows, and the list of servers in the settings, get one by themselves. Requests from web pages of other hosts are refused.
 - **For workflows too.** Every project has the bundled [`mcp.json`](../../tyrocraft/mcp.json), which names this server `tyrocraft`, so a workflow's nodes can list its tools (`{"server": "tyrocraft", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
 - **Its address** in runs is `TYROCRAFT_MCP_URL`. `tyrocraft studio` sets it from `--host` and `--port` for its own runs; set it for an `tyrocraft worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 

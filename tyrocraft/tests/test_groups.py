@@ -31,6 +31,7 @@ from tyrocraft.application import (  # noqa: E402
     run_tokens,
     runs,
     schedules,
+    settings,
 )
 from tyrocraft.application.context import MCP_URL_VARIABLE, AppContext  # noqa: E402
 from tyrocraft.application.errors import (  # noqa: E402
@@ -278,6 +279,15 @@ def test_the_mcp_server_of_each_group(ctx: AppContext, monkeypatch: Any) -> None
         assert "sales_only" in ask(run, "group=sales", "tools/call", listed).text
         for group in ("group=support", "", "group=nosuch"):
             assert ask(run, group).status_code in (401, 404), group
+
+        # so does the list of the MCP servers
+        servers = {s.server: s for s in settings.list_mcp_servers(sales).servers}
+        assert servers[OWN_MCP_SERVER].error is None and servers[OWN_MCP_SERVER].tools
+        with run_tokens.for_listing(sales) as token:
+            run = {"authorization": f"Bearer {token}"}
+            assert "sales_only" in ask(run, "group=sales", "tools/call", listed).text
+            for group in ("group=support", "", "group=nosuch"):
+                assert ask(run, group).status_code in (401, 404), group
 
 
 def test_a_stopping_studio_fails_no_run_that_calls_it(ctx: AppContext, monkeypatch: Any) -> None:
