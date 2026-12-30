@@ -94,8 +94,8 @@ class TestRules:
         ]
 
     def test_lessons_hurt(self, rec: Recorder) -> None:
-        _runs(rec, 10, memory={"used": 0, "learned": 0, "group": "control"})
-        _runs(rec, 10, memory={"used": 4, "learned": 0, "group": "lessons"}, **BAD)
+        _runs(rec, 25, memory={"used": 0, "learned": 0, "group": "control"})
+        _runs(rec, 25, memory={"used": 4, "learned": 0, "group": "lessons"}, **BAD)
         [found] = recommendations(rec.status, "flow")
         assert found["id"] == "lessons:a"
         assert found["action"]["changes"] == [
@@ -103,13 +103,68 @@ class TestRules:
         ]
 
     def test_lessons_rule_follows_the_certainty(self, rec: Recorder) -> None:
-        _runs(rec, 10, memory={"used": 0, "learned": 0, "group": "control"})
-        _runs(rec, 5, memory={"used": 1, "learned": 0, "group": "lessons"})
-        _runs(rec, 5, memory={"used": 1, "learned": 0, "group": "lessons"}, **BAD)
-        [found] = recommendations(rec.status, "flow")  # 50% against 100%: z = 2.58
+        self._lessons(rec, 0.5, control=(200, 50), lessons=(180, 70))
+        [found] = recommendations(rec.status, "flow")  # 72% against 80%: z = 2.1
         assert found["id"] == "lessons:a"
-        assert "95% certain" in found["evidence"]["needs"]
-        assert _kinds(rec, certainty=0.995) == []
+        assert found["value"] == pytest.approx(0.08)  # half of delta is enough
+        needs = found["evidence"]["needs"]
+        assert "95% certain" in needs and "of 5 percentage points" in needs
+        assert _kinds(rec, certainty=0.99) == []
+        assert _kinds(rec, delta=0.2) == []
+        assert _kinds(rec, min_executions=251) == []
+        assert _kinds(rec, certainty=0) == ["lessons:a"]
+
+    def _lessons(self, rec: Recorder, share: Any, control: Any, lessons: Any, **node: Any) -> None:
+        """Runs of both groups: how many were valid at the first attempt, and not."""
+        for group, (valid, invalid) in (("control", control), ("lessons", lessons)):
+            memory = {"used": 0, "learned": 0, "group": group, "fingerprint": "f1"}
+            memory.update({} if share is None else {"share": share}, **node.get("memory", {}))
+            _runs(rec, valid, **{**node, "memory": memory})
+            _runs(rec, invalid, **{**node, "memory": memory}, **BAD)
+
+    def test_lessons_rule_is_careful_with_few_executions(self, rec: Recorder) -> None:
+        self._lessons(rec, 0.5, control=(10, 0), lessons=(5, 5))  # z = 2.58, but an early look
+        assert _kinds(rec) == []
+
+    def test_lessons_rule_compares_within_periods_of_the_same_share(self, rec: Recorder) -> None:
+        # The node got worse for other reasons when the share was lowered: 90%, then 50%
+        self._lessons(rec, 0.5, control=(180, 20), lessons=(180, 20))
+        self._lessons(rec, 0.1, control=(20, 20), lessons=(180, 180))
+        assert _kinds(rec) == []  # together 83% against 64%
+        self._lessons(rec, None, control=(0, 0), lessons=(0, 50))  # nothing to compare with
+        assert _kinds(rec) == []
+
+    def test_lessons_rule_looks_beyond_the_range_at_the_newest_settings(
+        self, rec: Recorder
+    ) -> None:
+        harm: Dict[str, Any] = {"control": (100, 0), "lessons": (50, 50)}
+        self._lessons(rec, 0.5, **harm)
+        assert _kinds(rec, last=20) == ["lessons:a"]
+        started = rec.status.store.find(rec.status.runs_collection, {})[-20]["started_at"]
+        assert _kinds(rec, since=started) == []
+        fine: Dict[str, Any] = {"control": (5, 0), "lessons": (5, 0)}
+        self._lessons(rec, 0.5, **fine, memory={"fingerprint": "f2"})  # another output schema
+        assert _kinds(rec) == []
+        self._lessons(rec, 0.5, **fine)
+        assert _kinds(rec) == ["lessons:a"]
+        self._lessons(rec, 0.5, **fine, system_prompt_hash="p2" * 32)
+        assert _kinds(rec) == []
+
+    def test_lessons_rule_counts_no_dry_runs(self, rec: Recorder) -> None:
+        self._lessons(rec, 0.5, control=(100, 0), lessons=(50, 50))
+        rec.status.store.update(rec.status.runs_collection, {}, {"dry_run": True})
+        self._lessons(rec, 0.5, control=(5, 0), lessons=(5, 0))
+        assert _kinds(rec) == []
+
+    def test_lessons_that_make_the_node_fail(self, rec: Recorder) -> None:
+        memory = {"used": 0, "learned": 0, "share": 0.5}
+        for group, failed in (("control", 0), ("lessons", 40)):
+            own = {"memory": {**memory, "group": group}, **BAD}
+            _runs(rec, 100 - failed, **own)
+            _runs(rec, failed, **own, status="failed")
+        [found] = [r for r in recommendations(rec.status, "flow") if r["kind"] == "lessons"]
+        assert found["evidence"]["metric"] == "failure_rate"
+        assert "failure rate was 40% against 0%" in found["detail"]
 
     def test_lessons_rule_ignores_chance_and_executions_before_the_first_lesson(
         self, rec: Recorder

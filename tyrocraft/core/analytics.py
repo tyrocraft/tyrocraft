@@ -668,6 +668,7 @@ def error_group(message: str) -> Tuple[str, str]:
 def _settings(node: Record) -> Dict[str, Any]:
     """The recorded settings of a task node execution's last LLM request."""
     parameters = node["llm_parameters"]
+    memory = node.get("memory")
     return {
         "model": parameters.get("model") or node.get("model"),
         "system_prompt": node.get("system_prompt_hash"),
@@ -675,6 +676,8 @@ def _settings(node: Record) -> Dict[str, Any]:
         "tools": sorted(
             f"{t['server']}.{t['tool']}#{t['hash'][:8]}" for t in node.get("tools") or []
         ),
+        # Of the control group. It changes over time, as other things may
+        "control_share": memory.get("share") if isinstance(memory, dict) else None,
     }
 
 
@@ -796,7 +799,8 @@ def node_analysis(
     other settings (model, system prompt, LLM parameters but ``max_tokens``, tool
     definitions) are equal, and by ``capped`` (``max_tokens`` lowered by the
     token budget) and ``lessons`` (``lessons`` in the prompt, or left out at
-    random: ``control``) among those whose settings are all equal. Each comparison lists the settings
+    random: ``control``) among those whose settings are all equal, for ``lessons`` also the
+    share of the control group (``control_share``). Each comparison lists the settings
     it ``held`` and its segments' KPIs; ``not_comparable`` counts the executions
     that had no other value to be compared with. Only executions with the last
     LLM request fields count.
@@ -877,7 +881,7 @@ def analyze_node(
             [n for n in tasks if lessons_group(n) in LESSON_GROUPS],
             "lessons",
             lessons_group,
-            settings,
+            (*settings, "control_share"),
             LESSON_GROUPS,
             list(LESSON_GROUPS).index,
             min_sample,

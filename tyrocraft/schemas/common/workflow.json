@@ -785,8 +785,7 @@
               "type": "number",
               "minimum": 0,
               "maximum": 0.5,
-              "default": 0.1,
-              "description": "Share of the node executions with lessons that run without them, picked at random, to measure whether lessons help (needs a status logger; 0: none). Pinned lessons are always used."
+              "description": "Share of the node executions with lessons that run without them, picked at random, to measure whether lessons help (needs a status logger; 0: none). Without it: 0.5 for a node's first 500 executions with a system prompt and output schema, or until lessons clearly help, then 0.1. Pinned lessons are always used."
             },
             "learn_from_people": {
               "type": "boolean",

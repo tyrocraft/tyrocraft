@@ -68,6 +68,6 @@ Once a week, the Studio reviews the workflows that have new errors or new lesson
 
 ## Why some executions run without lessons
 
-A few executions run without their lessons on purpose, so that the Studio can tell whether lessons help. Their page says *control group*.
+Some executions run without their lessons on purpose, so that the Studio can tell whether lessons help: about half of a step's first 500, later one in ten. Their page says *control group*. If lessons do harm, the Inbox recommends switching memory off for the step. To choose another share for a workflow, open a copy on the **Create** page and change it in the **Memory** card.
 
 The workflow's analytics page gives the answer under **Do lessons help?**, and so do the details of each step: *Lessons help*, *Lessons do harm*, *No clear difference* or *Not enough runs yet*. It often takes several hundred executions to tell, so choose a longer range of runs if there are more. The answer is about how often the model's answers were valid at the first attempt, not about how good they were.

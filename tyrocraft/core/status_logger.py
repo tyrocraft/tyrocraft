@@ -600,6 +600,8 @@ class WorkflowStatusLogger:
         used: Optional[List[Dict[str, Any]]] = None,
         learned: Optional[List[str]] = None,
         group: Optional[str] = None,
+        share: Optional[float] = None,
+        fingerprint: Optional[str] = None,
     ) -> None:
         """Record the agent memory of a node execution, attempt by attempt.
 
@@ -610,8 +612,10 @@ class WorkflowStatusLogger:
         yet; a used lesson keeps the ``attempt`` that first got it and its
         ``count`` then. ``group``: whether the execution got its lessons
         (``lessons``) or was picked to run without (``control``); that of the first
-        attempt counts, as a retry may get the lesson of its own failure. The
-        node's record gets the counts and the group (``memory``).
+        attempt counts, as a retry may get the lesson of its own failure. So do its
+        ``share`` (how probable ``control`` was) and ``fingerprint`` (of the node's prompt
+        and output schema). The node's record gets the counts and, with a group, these three
+        (``memory``).
         """
         with self.store.transaction():  # once or not at all, as it counts the attempts
             key = {"run_id": run_id, "node_run_id": node_run_id}
@@ -631,8 +635,9 @@ class WorkflowStatusLogger:
                 attempt = document["attempts"] + 1
                 seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
                 changes["attempts"] = attempt
-                if attempt == 1 and group is not None:
-                    changes["group"] = group
+                if attempt == 1:
+                    first = {"group": group, "share": share, "fingerprint": fingerprint}
+                    changes.update({k: v for k, v in first.items() if v is not None})
                 changes["used"] = document["used"] + [
                     {
                         "lesson": lesson_text(m),
@@ -649,7 +654,8 @@ class WorkflowStatusLogger:
             self.store.update(self.memory_collection, key, changes)
             counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
             if "group" in document:
-                counts["group"] = document["group"]
+                drawn = ("group", "share", "fingerprint")
+                counts.update({k: document[k] for k in drawn if k in document})
             self.store.update(
                 self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts}
             )

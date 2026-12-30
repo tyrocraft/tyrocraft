@@ -166,6 +166,39 @@ def test_control_group_is_random_with_the_given_share_and_stable():
     assert not any(in_control_group(i, 0) for i in ids)
 
 
+def test_first_executions_have_a_larger_control_group() -> None:
+    memory, node = NodeMemory(), ("flow", "a", "f1")
+
+    def count(group: str, first_pass: bool, times: int) -> float:
+        for _ in range(times):
+            memory.count_trial(*node, group, first_pass)
+        return memory.control_share(*node)
+
+    assert count("lessons", True, 1) == 0.5
+    assert all("trial" not in n for n in memory.nodes())  # never recorded: nothing to count for
+    memory.record(*node, [], run_id="r1")
+    assert count("lessons", False, 249) == 0.5  # harm: the control group is better off
+    assert count("control", True, 250) == 0.5
+    assert count("control", True, 1) == 0.1
+    [state] = memory.nodes()
+    assert count("control", True, 5) == 0.1
+    assert memory.nodes() == [state]  # late ones don't count
+    assert memory.control_share("flow", "a", "f2") == 0.5  # another prompt or schema
+    assert memory.control_share("flow", "b", "f1") == 0.5
+
+
+def test_first_executions_end_early_if_lessons_clearly_help() -> None:
+    memory, node = NodeMemory(), ("flow", "a", "f1")
+    memory.record(*node, [], run_id="r1")
+    shares = []
+    for _ in range(60):
+        memory.count_trial(*node, "lessons", True)
+        memory.count_trial(*node, "control", False)
+        shares.append(memory.control_share(*node))
+    assert shares[9] == 0.5 and shares[-1] == 0.1
+    assert shares == sorted(shares, reverse=True)
+
+
 def _runs(memory, times, lessons):
     """As many further runs of node a that made these mistakes."""
     for _ in range(times):

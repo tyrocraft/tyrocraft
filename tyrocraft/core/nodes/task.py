@@ -27,6 +27,7 @@ from ..agent_memory import (
 from ..assets import content_hash
 from ..data_router import DataRouter
 from ..effects import in_thread
+from ..lessons_effect import TRIAL_SHARE
 from ..llm_client import SyncLLMClient
 from ..mcp_tools import NodeToolbox
 from ..model_discovery import client_endpoint, reported_max_tokens
@@ -141,14 +142,49 @@ class TaskNodes(NodeBase):
         group = None
         node_run_id = current_node_run_id.get()
         if self._status_logger is not None and node_run_id:  # else nobody could compare
+            share = self._control_share(node_id, settings, node_fingerprint, node_run_id)
             if any(not m["pinned"] for m in lessons):
-                share = settings.get("control_share", DEFAULT_CONTROL_SHARE)
                 group = CONTROL_GROUP if in_control_group(node_run_id, share) else LESSONS_GROUP
             if group == CONTROL_GROUP:
                 lessons = [m for m in lessons if m["pinned"]]
-        self._log_memory(node_id, used=lessons, group=group)  # exactly what the prompt gets
+            # Exactly what the prompt gets
+            self._log_memory(
+                node_id, used=lessons, group=group, share=share, fingerprint=node_fingerprint
+            )
         self._data_router.recalled[node_id] = (node_fingerprint, lessons)
         return lessons
+
+    def _control_share(
+        self, node_id: str, settings: Dict[str, Any], node_fingerprint: str, node_run_id: str
+    ) -> float:
+        """The share of the control group: the workflow's, or that of the node's trial. A retry
+        keeps that of the first attempt, as another one could move it to the other group."""
+        if "control_share" in settings:
+            return float(settings["control_share"])
+        assert self._memory is not None and self._status_logger is not None
+        first = report_status(self._status_logger.get_node_memory, self._run_id, node_run_id)
+        if first is not None and first.attempts:
+            # An earlier version, which always took the default, didn't record it
+            return DEFAULT_CONTROL_SHARE if first.share is None else float(first.share)
+        try:
+            return self._memory.control_share(
+                self._workflow_id or "unknown", node_id, node_fingerprint
+            )
+        except Exception:
+            logger.warning(f"Node {node_id}: reading agent memory failed", exc_info=True)
+            return DEFAULT_CONTROL_SHARE
+
+    def _count_trial(self, node_id: str, node_fingerprint: str, first_pass: bool) -> None:
+        """Count the execution for the node's trial, by its first attempt."""
+        node_run_id = current_node_run_id.get()
+        if self._memory is None or self._status_logger is None or not node_run_id:
+            return
+        drawn = report_status(self._status_logger.get_node_memory, self._run_id, node_run_id)
+        if drawn is None or not drawn.group or drawn.attempts != 1 or drawn.share != TRIAL_SHARE:
+            return
+        self._memory.count_trial(
+            self._workflow_id or "unknown", node_id, node_fingerprint, drawn.group, first_pass
+        )
 
     def _log_memory(self, node_id: str, **memory: Any) -> None:
         """Record on the node execution the lessons it used or learned (with a status logger)."""
@@ -234,6 +270,8 @@ class TaskNodes(NodeBase):
                 node_run_id=current_node_run_id.get(),
                 used=used,
             )
+            first_pass = metadata.output_valid and metadata.attempts == 1
+            self._count_trial(node_id, node_fingerprint, first_pass)
         except Exception:
             logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
             return

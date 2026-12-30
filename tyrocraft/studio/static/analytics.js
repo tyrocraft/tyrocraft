@@ -187,6 +187,7 @@ function heldText(held) {
     parts.push(entries.length ? entries.map(([k, v]) => `${k} ${JSON.stringify(v)}`).join(", ") : "no other parameters");
   }
   if ("tools" in held) parts.push(held.tools.length ? `tools ${held.tools.join(", ")}` : "no tools");
+  if (held.control_share != null) parts.push(`${percent(held.control_share)} without lessons`);
   return parts.join(" · ");
 }
 

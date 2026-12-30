@@ -2381,10 +2381,15 @@ function memoryForm(definition, commit, state) {
     commit();
   };
   // A whole number from 1 to max with its switch, stored divided by scale (a percentage as a
-  // share), or as 0 while it is off
+  // share), or as 0 while it is off. Where the default is null, an empty field takes it
   const number = (label, key, max, scale = 1) => {
-    const input = el("input", { type: "number", min: "1", max: String(max), step: "1", onchange: () => {
+    const automatic = WorkflowEdit.memoryOf({})[key] === null;
+    const input = el("input", { type: "number", ...(automatic ? { placeholder: "automatic" } : {}), min: "1", max: String(max), step: "1", onchange: () => {
       const value = Number(input.value);
+      if (automatic && input.value === "" && !input.validity.badInput) {
+        WorkflowEdit.switchMemory(definition, key, true, true);
+        return set({});
+      }
       if (!Number.isInteger(value) || value < 1 || value > max) return draw();
       set({ [key]: value / scale });
     } });
@@ -2393,7 +2398,7 @@ function memoryForm(definition, commit, state) {
       const shown = value || last?.[key];
       input.value = shown ? Number((shown * scale).toFixed(2)) : "";
     };
-    const { box, row } = switchedNumber(label, input, Boolean(memory[key]), (on) => {
+    const { box, row } = switchedNumber(label, input, memory[key] !== 0, (on) => {
       WorkflowEdit.switchMemory(definition, key, on);
       set({});
       draw();
@@ -2410,7 +2415,7 @@ function memoryForm(definition, commit, state) {
   const numbers = [
     number("Lessons per step (max_injected, 1–50)", "max_injected", 50),
     number("Stop using a lesson after so many runs without the mistake (retire_after)", "retire_after", 100000),
-    number("Executions without lessons, to measure whether they help, in % (control_share, 1–50)", "control_share", 50, 100),
+    number("Executions without lessons, to measure whether they help, in % (control_share, 1–50; empty: 50 at first, then 10)", "control_share", 50, 100),
   ];
   const scope = check("workflow_scope");
   const people = check("learn_from_people");
