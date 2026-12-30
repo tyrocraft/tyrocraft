@@ -35,8 +35,7 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   to a person (:mod:`~tyrocraft.core.decision_categories`).
 
 A comparison needs ``min_executions`` on both sides, and for ``model``, ``capping``,
-``change`` and ``lessons`` a difference beyond chance (``certainty``; ``lessons`` always
-:data:`MIN_Z_SCORE`). ``delta`` and
+``change`` and ``lessons`` a difference beyond chance (``certainty``). ``delta`` and
 ``min_executions`` are the trend thresholds of
 :func:`~tyrocraft.core.analytics.workflow_analytics`. Each recommendation
 has a stable ``id``, its ``evidence`` (with the thresholds it met, in words, as ``needs``), the ``value`` it rests on (a rate
@@ -68,7 +67,6 @@ import logging
 import math
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from statistics import NormalDist
 from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 from .agent_memory import (
@@ -78,6 +76,7 @@ from .agent_memory import (
     source_nodes,
 )
 from .analytics import (
+    DEFAULT_CERTAINTY,
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
     _counted_runs,
@@ -108,6 +107,7 @@ from .decision_limits import (
 )
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
+from .lessons_effect import z_score
 from .records import Decision, Recommendation, RecommendationItem
 from .rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE, reason_findings
 from .status_logger import REDACTED, SUCCEEDED, WorkflowStatusLogger
@@ -118,8 +118,6 @@ logger = logging.getLogger(__name__)
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
 DEFAULT_ERROR_SHARE = 0.20
-#: How sure ``model``, ``capping`` and ``change`` must be that a difference isn't chance
-DEFAULT_CERTAINTY = 0.95
 #: Runs before and after an applied recommendation that :func:`applied_effect` compares
 EFFECT_RUNS = 50
 OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
@@ -138,9 +136,6 @@ class RecommendationConflict(ValueError):
 
 Record = Dict[str, Any]
 _EPSILON = 1e-9
-#: How sure the ``lessons`` rule must be (2.6: 1 in 200 without any effect). It is
-#: applied after every run, so chance has many tries
-MIN_Z_SCORE = 2.6
 
 
 def check_certainty(certainty: Any) -> None:
@@ -368,7 +363,7 @@ def _model_rule(
                 continue
             liked, new = people[current["value"]], people[candidate["value"]]
             # Who asks for more certainty wants fewer recommendations, not fewer objections
-            veto_z = min(min_z, _z_score(DEFAULT_CERTAINTY))
+            veto_z = min(min_z, z_score(DEFAULT_CERTAINTY))
             if _gap(new, liked, delta, min_executions, veto_z, PEOPLE):
                 continue  # valid more often perhaps, but people like it less
             gap = _gap(current, candidate, delta, min_executions, min_z)
@@ -461,12 +456,12 @@ def _capping_rule(
 
 
 def _lessons_rule(
-    node_id: str, comparisons: List[Record], delta: float, min_executions: int
+    node_id: str, comparisons: List[Record], delta: float, min_executions: int, min_z: float
 ) -> List[Dict[str, Any]]:
     for comparison in comparisons:
         groups = {s["value"]: s for s in comparison["segments"]}
         taught, control = groups[LESSONS_GROUP], groups[CONTROL_GROUP]
-        gap = _gap(taught, control, delta, min_executions, MIN_Z_SCORE)
+        gap = _gap(taught, control, delta, min_executions, min_z)
         if not gap:
             continue
         metric = gap["metric"]
@@ -494,10 +489,6 @@ def _lessons_rule(
             )
         ]
     return []
-
-
-def _z_score(certainty: float) -> float:
-    return NormalDist().inv_cdf((1 + certainty) / 2)
 
 
 def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
@@ -933,8 +924,8 @@ def recommendations(
     or those of them started ``since`` a time. ``speed``, ``tool``, ``limit``, ``category``
     and ``reason`` need the workflow's ``definition``.
 
-    ``certainty`` (from 0, no test, to below 1) is how sure ``model``, ``capping`` and ``change`` must be
-    that a difference isn't chance, at each look: they look after every run, so chance has
+    ``certainty`` (from 0, no test, to below 1) is how sure ``model``, ``capping``, ``lessons`` and
+    ``change`` must be that a difference isn't chance, at each look: they look after every run, so chance has
     more tries than one.
 
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
@@ -946,7 +937,7 @@ def recommendations(
     A stricter limit takes the place of other recommendations for the limit, unless its ID is in
     ``without``."""
     check_certainty(certainty)
-    min_z = _z_score(certainty)
+    min_z = z_score(certainty)
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -968,7 +959,7 @@ def recommendations(
         models = segments["model"]["comparisons"]
         found += _model_rule(node_id, models, *compared_by, executions, corrections)
         found += _capping_rule(node_id, segments["capped"]["comparisons"], *compared_by)
-        found += _lessons_rule(node_id, segments["lessons"]["comparisons"], delta, min_executions)
+        found += _lessons_rule(node_id, segments["lessons"]["comparisons"], *compared_by)
         found += _change_rule(
             node_id,
             "system_prompt",
@@ -1009,8 +1000,7 @@ def recommendations(
         beyond_chance += f", by more than chance ({certainty * 100:g}% certain)"
     same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
-        **dict.fromkeys(("model", "capping", "change"), beyond_chance),
-        "lessons": f"{compared}, by more than chance",
+        **dict.fromkeys(("model", "capping", "lessons", "change"), beyond_chance),
         "error": same_error,
         "tool": same_error,
         "speed": f"{min_executions} executions of each step, and {delta * 100:g}% and "

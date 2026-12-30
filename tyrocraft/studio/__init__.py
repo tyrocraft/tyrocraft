@@ -99,7 +99,7 @@ JSON API (``GET`` unless noted):
   ``/api/analytics/workflows/{workflow_id}/nodes/{node_id}``: a node's
   executions compared by segment, and its top errors
   (:func:`~tyrocraft.core.analytics.node_analysis`). Both take ``?last=``:
-  how many runs (default 200), or ``all``
+  how many runs (default 200), or ``all``, and say whether ``lessons`` help
 - ``/api/analytics/workflows/{workflow_id}/recommendations?last=``: the
   workflow's recommendations (:mod:`tyrocraft.core.recommendations`) over
   200 runs, a number or ``all``, without the dismissed ones (``dismissed``:

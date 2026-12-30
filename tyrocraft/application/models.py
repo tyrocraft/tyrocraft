@@ -642,6 +642,39 @@ class NodeHistory(Model):
     points: List[HistoryPoint]
 
 
+class LessonsGroup(Model):
+    """One of the two groups whose first-pass rates are compared."""
+
+    executions: int
+    first_pass_rate: Number = Field(description="Weighted, if several settings are compared")
+
+
+class LessonsEffect(Record):
+    """Whether lessons help: executions with them against the control group without."""
+
+    answer: Optional[str] = Field(
+        description="help, harm, no_difference, not_enough, or null: see reason"
+    )
+    title: str
+    text: str = Field(description="The answer with its numbers, or why there is none")
+    reason: Optional[str] = Field(None, description="Why there is no answer, such as memory_off")
+    difference: Optional[Number] = Field(
+        None, description="Of the first-pass rates: with lessons minus without (0.1: 10 points)"
+    )
+    interval: Optional[List[Number]] = Field(None, description="Its confidence interval")
+    certainty: Optional[Number] = Field(None, description="Of the interval, such as 0.95")
+    margin: Optional[Number] = Field(None, description="A smaller difference doesn't matter")
+    with_lessons: Optional[LessonsGroup] = None
+    control: Optional[LessonsGroup] = None
+    more_executions: Optional[int] = Field(
+        None, description="With not_enough: roughly how many more it takes"
+    )
+    comparisons: Optional[int] = Field(None, description="How many settings are compared")
+    not_comparable: Optional[int] = Field(
+        None, description="Executions left out: the other group had none with their settings"
+    )
+
+
 class WorkflowHistory(Model):
     """``GET /api/analytics/workflows/{workflow_id}/history``."""
 
@@ -653,6 +686,7 @@ class WorkflowHistory(Model):
     versions: List[VersionStart]
     workflow: List[HistoryPoint]
     nodes: List[NodeHistory]
+    lessons: Optional[LessonsEffect] = Field(None, description="Whether lessons help")
 
 
 class Segment(Record):
@@ -696,6 +730,7 @@ class NodeAnalysis(Model):
     executions: int
     segments: Dict[str, SegmentAnalysis]
     errors: List[ErrorGroup]
+    lessons: Optional[LessonsEffect] = Field(None, description="Whether the node's lessons help")
 
 
 class MergedLesson(Record):
