@@ -54,7 +54,8 @@ TYROCRAFT_STORE_KEY="$(op read 'op://Private/tyrocraft/key')" tyrocraft studio  
 `access.sqlite`, with the users, is encrypted with the same key. When a project moves to an encrypted store, its users are encrypted with the next start.
 
 - **A lost key means lost data.** Nobody can restore it. Keep a copy of the key, but not with the store or its backups.
-- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, workflows in folders.
+- **It protects copies of the store without the key**: a backup or a synced folder of the project. In its file, the key is on the same disk as the store: whoever has a stolen disk, or a backup of your whole home folder, can read both. Against that, encrypt the disk, or keep the key in the keychain or a password manager.
+- **It doesn't protect** from programs that run as you, whoever has the key or reaches the running server. Other files of the project stay readable: `studio.json`, workflows in folders.
 - Without the key, or with a wrong one, the store doesn't open. It is never opened or created unencrypted instead. An unencrypted file isn't converted: use `store copy`, both ways.
 - Writes take about twice as long as without encryption, reads about the same.
 - `sqlcipher3` has the zlib licence, SQLCipher in it a BSD one: whoever passes on an image or bundle with it includes its notice.
