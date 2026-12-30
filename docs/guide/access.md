@@ -21,7 +21,7 @@ tyrocraft users disable alex                # their tokens stop working at once
 | `admin` | also change settings and the roles of members |
 | `super_admin` | everything, on the whole server: also users and the server's files |
 
-A project with files (`tyrocraft init`) is for one person: a second user needs a [served project](stores.md#from-a-project-with-files-to-a-served-one). The first four are roles in a [group](#groups). Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything. What people do is recorded under the name they log in with; a request that names somebody else is refused. The last super admin can't be removed, disabled or demoted.
+A project with files (`tyrocraft init`) is for one person: a second user needs a [served project](stores.md#from-a-project-with-files-to-a-served-one). The first four are roles in a [group](#groups). Which operation needs which role is one table, `OPERATIONS` in [`application/roles.py`](../../tyrocraft/application/roles.py). Somebody without a role gets the answer *not found*, for everything; from MCP tools with the possible reasons, but not which one it is. What people do is recorded under the name they log in with; a request that names somebody else is refused. The last super admin can't be removed, disabled or demoted.
 
 ## Logging in with the browser
 

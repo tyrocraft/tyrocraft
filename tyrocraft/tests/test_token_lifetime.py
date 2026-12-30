@@ -496,7 +496,9 @@ def test_the_mcp_server_says_that_the_group_was_deleted(
             headers={"accept": "application/json, text/event-stream"},
         )
     # With a login, their role is looked up first: who has none there doesn't learn of a group
-    assert ("Not found" if login else "deleted meanwhile") in answer.text, answer.text
+    assert ("or there is no such group" if login else "deleted meanwhile") in answer.text, (
+        answer.text
+    )
 
 
 def test_what_breaks_as_the_group_goes_is_not_found(ctx: AppContext) -> None:
