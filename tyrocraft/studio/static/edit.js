@@ -351,6 +351,17 @@
     return config.memory;
   }
 
+  // Switches a memory setting for which 0 means off (max_injected, retire_after, control_share).
+  // Its value stays in switched_off meanwhile; without one, on takes the default
+  function switchMemory(definition, key, on) {
+    const memory = memoryOf(definition);
+    const { [key]: last, ...others } = memory.switched_off ?? {};
+    if (!on && (memory[key] || last)) others[key] = memory[key] || last;
+    const written = setMemory(definition, { [key]: on ? memory[key] || last || MEMORY_DEFAULTS[key] : 0, switched_off: others });
+    if (!Object.keys(others).length) delete written.switched_off;
+    return written;
+  }
+
   // Where validation errors point: {nodes: Map node ID -> its errors, pairs: Set of "a b" for the
   // neighbouring nodes of a reported cycle "a -> b -> a" (both orders; dependencies or containment)}
   function problems(errors, ids) {
@@ -374,7 +385,7 @@
   }
 
   const api = {
-    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory,
+    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory, switchMemory,
     valueText, parseValue, mappingText, switchMapping, sourcePaths, connectReads, inputNames, schemaNames,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -2684,6 +2684,30 @@ def test_memory_settings_are_written_into_global_config(edit_client: TestClient)
     assert body["valid"], body["errors"]
 
 
+@needs_node
+def test_a_memory_setting_that_is_off_keeps_its_last_value(edit_client: TestClient) -> None:
+    off, _ = _edit(
+        _new_workflow(),
+        ["setMemory", {"retire_after": 9}],
+        ["switchMemory", "retire_after", False],
+        ["switchMemory", "control_share", False],  # its default
+        ["switchMemory", "control_share", False],
+    )
+    memory = off["global_config"]["memory"]
+    last = {"retire_after": 9, "control_share": 0.1}
+    assert memory == {"retire_after": 0, "control_share": 0, "switched_off": last}
+    body = edit_client.post("/api/validate", json=off).json()
+    assert body["valid"], body["errors"]
+    on, _ = _edit(
+        off, ["switchMemory", "retire_after", True], ["switchMemory", "control_share", True]
+    )
+    assert on["global_config"]["memory"] == last
+    # Off since before there was a switch: the default
+    old = {**_new_workflow(), "global_config": {"memory": {"max_injected": 0}}}
+    on, _ = _edit(old, ["switchMemory", "max_injected", True])
+    assert on["global_config"]["memory"] == {"max_injected": 5}
+
+
 def _prebuilt_node(workflow: str, node_id: str) -> Dict[str, Any]:
     definition = json.loads((PREBUILT_DIR / f"{workflow}.json").read_text())
     return next(n for n in definition["nodes"] if n["node_id"] == node_id)  # type: ignore[no-any-return]

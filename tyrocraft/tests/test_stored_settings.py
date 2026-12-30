@@ -171,6 +171,24 @@ def test_an_admin_never_sees_nor_names_a_path(project: Path) -> None:
     ctx.close()
 
 
+def test_the_last_value_of_a_limit_for_all_is_a_super_admins(project: Path) -> None:
+    ctx = _open(project)
+    last = {"max_jobs": 4, "max_token_days": 30}
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "max_jobs": None, "switched_off": last})
+    assert "max_token_days" not in uc.export_settings(ctx).settings["switched_off"]
+    add_user(ctx, "ann", "admin")
+    ann = ctx.access.person(ctx.access.user("ann")["user_id"])
+    with acting_as(ann):
+        shown = uc.get_settings(ctx).model_dump()["settings"]
+        assert shown["switched_off"] == {"max_jobs": 4}
+        mine = {"max_jobs": 6, "max_token_days": 1}
+        uc.save_settings(ctx, {**shown, "switched_off": mine})
+        with pytest.raises(Invalid):
+            uc.save_settings(ctx, {**shown, "switched_off": 3})
+    assert ctx.settings.switched_off == {"max_jobs": 6, "max_token_days": 30}
+    ctx.close()
+
+
 def test_from_files_to_the_store_and_back(project: Path) -> None:
     save_settings(project, StudioSettings(store="s.sqlite", mcp="mcp.json", max_jobs=3))
     ctx = _open(project)

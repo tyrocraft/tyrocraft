@@ -172,10 +172,10 @@ function extraChecksEstimate(share, most) {
   fetchJson("api/extra-checks").then(({ days, cases_per_week: cases, steps }) => {
     const text = el("p", {});
     const show = () => {
-      const percent = Number(share.value) || 0;
+      const percent = share.disabled ? 0 : Number(share.value);
       const limit = Number(most.value || most.placeholder);
       const wanted = cases * percent / 100;
-      const usable = Number.isInteger(percent) && percent >= 0 && percent <= 100 && Number.isInteger(limit) && limit >= 1;
+      const usable = (share.disabled || (Number.isInteger(percent) && percent >= 1 && percent <= 100)) && Number.isInteger(limit) && limit >= 1;
       fill(text, !usable ? "" : !steps.length ? `In the last ${days} days, no step had cases that these checks could pick from.`
         : !percent ? `Off. In the last ${days} days, there were ${about(cases)} cases a week to pick from.`
         : wanted > limit ? `At ${percent}%: ${about(wanted)} more questions a week, but at most ${limit}, going by the last ${days} days.`
@@ -190,6 +190,9 @@ function extraChecksEstimate(share, most) {
   return box;
 }
 
+// off: a number that can be off, with a switch; what to show then if it never had a value. The
+// names are SWITCHABLE_SETTINGS of project_settings.py (test_studio_settings.py compares them)
+// most: its largest value
 // switches: the control is workflowSwitches
 // estimate: extraChecksEstimate follows the row
 // servers: the control is mcpSwitches, which also has the setting that servers names
@@ -213,15 +216,15 @@ const PROJECT_FIELDS = [
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
   { group: "Advanced", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
   { group: "Advanced", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
-  { group: "Runs", name: "max_jobs", number: true, placeholder: "no limit", label: "Runs at a time", hint: "The most runs a worker executes at a time; the others stay queued. Runs waiting for a person don't count. Lower it if a local model server gets too many requests. Applies at once to the Studio's own worker; a separate worker reads it when it starts, unless it has --max-jobs." },
+  { group: "Runs", name: "max_jobs", number: true, off: "no limit", label: "Runs at a time", hint: "The most runs a worker executes at a time; the others stay queued. Runs waiting for a person don't count. Lower it if a local model server gets too many requests. Applies at once to the Studio's own worker; a separate worker reads it when it starts, unless it has --max-jobs." },
   { group: "Timeouts", name: "workflow_timeout_seconds", number: true, placeholder: "1800", label: "Workflow default (s)", hint: "For workflows that set no timeout. Covers the whole run, e.g. all turns of a conversation; time spent waiting for a person doesn't count." },
-  { group: "Timeouts", name: "node_timeout_seconds", number: true, placeholder: "no limit", label: "Task step default (s)", hint: "For task steps (LLM steps) that set no timeout: how long each attempt may take." },
-  { group: "Advanced", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
-  { group: "Advanced", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task step override (s)", hint: "Replaces the timeout of every task step. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
+  { group: "Timeouts", name: "node_timeout_seconds", number: true, off: "no limit", label: "Task step default (s)", hint: "For task steps (LLM steps) that set no timeout: how long each attempt may take." },
+  { group: "Advanced", name: "workflow_timeout_override_seconds", number: true, off: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Off: each keeps its own." },
+  { group: "Advanced", name: "node_timeout_override_seconds", number: true, off: "off", label: "Task step override (s)", hint: "Replaces the timeout of every task step. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
   { group: "Token limits", name: "default_max_tokens", number: true, placeholder: "server decides", label: "Per request default", hint: "max_tokens of task steps (LLM steps) that end up with none: how long an answer may be, a reasoning model's thinking included." },
-  { group: "Token limits", name: "default_token_budget", number: true, placeholder: "no limit", label: "Per run default", hint: "Token budget of workflows that set no number (a label such as \"tight\" isn't one): what all LLM steps of a run may use together. A run that uses it up fails." },
-  { group: "Advanced", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task step, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
-  { group: "Advanced", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
+  { group: "Token limits", name: "default_token_budget", number: true, off: "no limit", label: "Per run default", hint: "Token budget of workflows that set no number (a label such as \"tight\" isn't one): what all LLM steps of a run may use together. A run that uses it up fails." },
+  { group: "Advanced", name: "max_tokens_override", number: true, off: "off", label: "Per request override", hint: "Replaces max_tokens of every task step, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
+  { group: "Advanced", name: "token_budget_override", number: true, off: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
   { group: "Advanced", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
   // Placeholders are the defaults of project_settings.py (test_studio_settings.py compares them)
@@ -232,13 +235,13 @@ const PROJECT_FIELDS = [
   { group: "Recommendations", name: "recommendation_limit_cases", number: true, placeholder: "10", label: "Decisions to stop asking", hint: "From people's decisions: when a step asks a person about amounts over 100, for example, and nearly all up to 150 are approved, 150 is recommended as the new limit. It needs this many decisions. So does the recommendation to stop asking about a category, such as travel." },
   { group: "Recommendations", name: "recommendation_limit_share", number: true, placeholder: "90", label: "Approved (% of decisions)", hint: "From people's decisions: the percentage of these decisions that must be approvals, the first answer of the request. One with an edit or a note doesn't count as an approval, and decisions by timeout don't count at all." },
   { group: "Recommendations", name: "recommendation_check_share", number: true, placeholder: "20", label: "Random checks (% of cases)", hint: "From people's decisions: when you apply a recommendation that spares people cases (a new limit, a category that nobody is asked about, or rejecting without asking), this percentage of them still goes to a person, so that a mistake is noticed. It applies to changes from now on; a workflow keeps the share it has." },
-  { group: "Recommendations", name: "recommendation_extra_check_share", number: true, placeholder: "0", label: "Extra checks (% of other cases)", hint: "From people's decisions: nobody is asked about amounts up to a limit of 100, for example, so nobody notices if it should be 70. This percentage of these cases goes to a person all the same, picked at random, in all workflows from their next run. If people often don't approve them, a stricter limit is recommended. The run waits for the answer. 0: none.", least: 0 },
+  { group: "Recommendations", name: "recommendation_extra_check_share", number: true, off: "off", label: "Extra checks (% of other cases)", hint: "From people's decisions: nobody is asked about amounts up to a limit of 100, for example, so nobody notices if it should be 70. This percentage of these cases goes to a person all the same, picked at random, in all workflows from their next run. If people often don't approve them, a stricter limit is recommended. The run waits for the answer.", most: 100 },
   { group: "Recommendations", name: "recommendation_extra_checks_per_week", number: true, placeholder: "10", label: "Extra checks a week (at most)", hint: "The most of these extra questions in seven days, in all workflows together.", estimate: true },
   { group: "Recommendations", name: "recommendation_reason_cases", number: true, placeholder: "10", label: "Rejections for the same reason", hint: "From people's decisions: when people reject for the same reason, such as a missing receipt, this many times, it is recommended to check that before a person is asked. Also how many rejections it takes to suggest a list of reasons." },
   { group: "Recommendations", name: "recommendation_reason_share", number: true, placeholder: "20", label: "Same reason (% of decisions)", hint: "From people's decisions: the percentage of all decisions at the step that these rejections must be." },
   { group: "Recommendations", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after (decisions)", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
   { group: "Recommendations", name: "hold_back_below", number: true, placeholder: "10", label: "Hold back below (% accepted)", hint: "Hold back when less than this percentage of them was accepted." },
-  { group: "Users", name: "max_token_days", number: true, placeholder: "no limit", label: "Tokens are valid for (days, at most)", hint: "For new personal tokens, in all groups. With a number, none can be made that never expires. Those that exist keep their end: revoke what is too long." },
+  { group: "Users", name: "max_token_days", number: true, off: "no limit", label: "Tokens are valid for (days, at most)", hint: "For new personal tokens, in all groups. When on, none can be made that never expires. Those that exist keep their end: revoke what is too long." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 
@@ -261,6 +264,7 @@ function projectSection(data) {
   const rows = {};
   const notes = {};  // explanations that follow the choices made on the page
   const errors = {};
+  const boxes = {};  // the switches of the numbers that can be off
   const message = el("div", {});
   const groups = {};
   const inStoreAlready = data.settings.assets === "store";
@@ -281,11 +285,23 @@ function projectSection(data) {
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : field.number
-      ? el("input", { type: "number", min: String(field.least ?? 1), step: "1", placeholder: field.placeholder, class: "mono" })
+      ? el("input", { type: "number", min: "1", ...(field.most ? { max: String(field.most) } : {}), step: "1", placeholder: field.placeholder ?? "", class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
     if (!field.options && !field.servers && !field.switches) control.value = field.list ? (value || []).join("\n") : value ?? "";
     if ((!editable || locked) && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
+    let switched = null;
+    if (field.off) {
+      const placeholder = () => { control.placeholder = boxes[field.name].checked ? "" : field.off; };
+      switched = switchedNumber(field.label, control, Boolean(value), () => {
+        placeholder();
+        control.dispatchEvent(new Event("input", { bubbles: true })); // for the estimate
+      });
+      boxes[field.name] = switched.box;
+      if (!value) control.value = data.settings.switched_off[field.name] ?? "";
+      if (!editable || locked) switched.box.disabled = true;
+      placeholder();
+    }
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
       control.dispatchEvent(new Event("input", { bubbles: true })); // as if it were typed
@@ -300,6 +316,7 @@ function projectSection(data) {
       listed.discovery_error ?? `${listed.models.length} listed${listed.discovered_from ? ` (server: ${listed.discovered_from})` : ""}.`)) : null;
     const row = browseButton ? el("div", { class: "path-input" }, control, browseButton)
       : picker ? el("div", { class: "path-input" }, picker.select, control, editable ? picker.refresh : null)
+      : switched ? switched.row
       : control;
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
@@ -314,7 +331,7 @@ function projectSection(data) {
       notes[field.name] = el("span", { class: "setting-note" });
       hint = [hint, notes[field.name]];
     }
-    rows[field.name] = settingRow(field.label, row, hint, field.servers || field.switches ? "div" : "label");
+    rows[field.name] = settingRow(field.label, row, hint, field.servers || field.switches || field.off ? "div" : "label");
     if (locked && editable) rows[field.name].hidden = true; // not theirs to see or change
     else (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
     if (field.estimate) groups[field.group].push(extraChecksEstimate(inputs.recommendation_extra_check_share, control));
@@ -412,8 +429,12 @@ function projectSection(data) {
     inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
   }
   explain();
+  const wholeNumber = (field) => {
+    const number = Number(inputs[field.name].value);
+    return Number.isSafeInteger(number) && number >= 1 && number <= (field.most ?? Infinity) ? number : null;
+  };
   const collect = () => {
-    const body = {};
+    const body = { switched_off: {} };
     for (const field of PROJECT_FIELDS) {
       if (data.locked.includes(field.name)) continue;
       if (field.servers) {
@@ -423,6 +444,13 @@ function projectSection(data) {
       }
       if (field.switches) {
         body[field.name] = [...inputs[field.name].chosen];
+        continue;
+      }
+      if (field.off) {
+        const number = wholeNumber(field);
+        const on = boxes[field.name].checked;
+        body[field.name] = on ? number ?? "" : null; // "": save() asks for a number
+        if (!on && number) body.switched_off[field.name] = number;
         continue;
       }
       const raw = inputs[field.name].value;
@@ -436,6 +464,14 @@ function projectSection(data) {
   const save = async () => {
     const body = collect();
     for (const span of Object.values(errors)) fill(span);
+    const missing = PROJECT_FIELDS.filter((field) => body[field.name] === "");
+    if (missing.length) {
+      for (const field of missing) {
+        fill(errors[field.name], `Enter a whole number from 1${field.most ? ` to ${field.most}` : ""}, or switch it off.`);
+        inputs[field.name].closest("details")?.setAttribute("open", "");
+      }
+      return fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
+    }
     // The API key goes to a new server only when a super admin says so
     const newServer = body.base_url && (data.api_key_withheld || serverOf(body.base_url) !== serverOf(data.settings.base_url));
     const sendKey = newServer && data.api_key_set && !data.locked.includes("base_url")
