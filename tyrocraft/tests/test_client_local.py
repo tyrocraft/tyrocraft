@@ -16,9 +16,11 @@ from tyrocraft.application import (
     assets,
     bpmn,
     escalations,
+    evaluations,
     events,
     groups,
     improvement,
+    learning,
     lessons,
     logs,
     runs,
@@ -39,6 +41,7 @@ from tyrocraft.tests.client_contract import ClientContract, Project, Synced, syn
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    "execute_evaluation",  # by the worker
     "acting_in",
     "location",
     "now",
@@ -107,9 +110,11 @@ MODULES: List[ModuleType] = [
     assets,
     bpmn,
     escalations,
+    evaluations,
     events,
     groups,
     improvement,
+    learning,
     lessons,
     logs,
     runs,

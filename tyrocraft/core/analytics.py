@@ -108,7 +108,7 @@ def _first_pass(node: Record) -> bool:
     )
 
 
-def _run_first_pass(nodes: List[Record]) -> Optional[bool]:
+def run_first_pass(nodes: List[Record]) -> Optional[bool]:
     """Whether every task node of a run passed first time (None: it ran none)."""
     tasks = [n for n in nodes if n.get("llm_attempts") is not None]
     return all(_first_pass(n) for n in tasks) if tasks else None
@@ -116,7 +116,7 @@ def _run_first_pass(nodes: List[Record]) -> Optional[bool]:
 
 def _first_passes(runs: List[Record], by_run: Dict[str, List[Record]]) -> List[bool]:
     """Of the runs with task nodes, whether each passed first time."""
-    passes = (_run_first_pass(by_run.get(r["run_id"], [])) for r in runs)
+    passes = (run_first_pass(by_run.get(r["run_id"], [])) for r in runs)
     return [p for p in passes if p is not None]
 
 
@@ -225,13 +225,14 @@ def last_runs(
     if last is not None:
         found = status.store.find_latest(status.runs_collection, query, "started_at", last)
         return status.with_rejections(found)
-    found = status.with_rejections(status.store.find(status.runs_collection, query))
-    return sorted(found, key=lambda r: r["started_at"], reverse=True)
+    found = [r for r in status.store.find(status.runs_collection, query) if r.get("run_id")]
+    found = status.with_rejections(found)
+    return sorted(found, key=lambda r: str(r.get("started_at") or ""), reverse=True)
 
 
 def _node_records(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
     """All node execution records of some runs, whatever their status."""
-    run_ids = [r["run_id"] for r in runs]
+    run_ids = [r["run_id"] for r in runs if r.get("run_id")]
     return list(status.store.find(status.nodes_collection, {"run_id": {"$in": run_ids}}))
 
 
@@ -612,7 +613,7 @@ def workflow_history(
             {"node_id": n, "node_type": kind, "points": node_points[n]}
             for n, kind in node_types.items()
         ],
-        "lessons": _lessons_answer(
+        "lessons": lessons_answer(
             [n for nodes in by_run.values() for n in nodes],
             delta,
             min_executions,
@@ -687,12 +688,17 @@ def lessons_group(node: Record) -> Optional[str]:
     return memory.get("group") if isinstance(memory, dict) else None
 
 
-def _lessons_answer(
-    executions: List[Record], delta: float, min_executions: int, certainty: float, limited: bool
+def lessons_answer(
+    executions: List[Record],
+    delta: float,
+    min_executions: int,
+    certainty: float,
+    limited: bool,
+    name_steps: bool = True,
 ) -> Dict[str, Any]:
     """Whether lessons help in these executions, compared within the same node and settings.
     Of several nodes, those with a clear effect of their own are named: they may differ from
-    the whole."""
+    the whole (``name_steps``: False leaves the names out)."""
     tasks = [
         n
         for n in executions
@@ -724,8 +730,8 @@ def _lessons_answer(
     for node in grouped:
         by_node[node["node_id"]].append(node)
     steps: Optional[Dict[str, List[str]]] = None
-    if len(by_node) > 1:
-        alone = {n: _lessons_answer(own, *thresholds)["answer"] for n, own in by_node.items()}
+    if name_steps and len(by_node) > 1:
+        alone = {n: lessons_answer(own, *thresholds)["answer"] for n, own in by_node.items()}
         steps = {kind: [n for n, a in alone.items() if a == kind] for kind in (HELP, HARM)}
     return lessons_effect(strata, *thresholds, left_out, steps)
 
@@ -826,7 +832,7 @@ def node_analysis(
         "last": last,
         "runs": len(counted),
         **analyze_node(executions, versions, min_sample, top),
-        "lessons": _lessons_answer(
+        "lessons": lessons_answer(
             executions, delta, min_executions, certainty, limited=len(counted) == last
         ),
     }

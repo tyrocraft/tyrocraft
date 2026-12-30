@@ -281,6 +281,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="analytics.js" defer>',
         '<script src="schedules.js" defer>',
         '<script src="lessons.js" defer>',
+        '<script src="learning.js" defer>',
         '<script src="logs.js" defer>',
         '<script src="help.js" defer>',
         '<script src="access.js" defer>',

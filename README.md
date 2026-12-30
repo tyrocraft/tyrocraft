@@ -186,6 +186,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is a `tyrocraft` command. |
 | [Running it as a service](docs/guide/deployment.md) | How to run the Studio and its workers for a team or all the time, who can reach them, and how to back up, upgrade and go back. |
+| [Evaluating Lessons](docs/guide/evaluation.md) | An evaluation shows for a model whether lessons or suggested improvements help, on test cases and under equal conditions. |
 | [Glossary](docs/guide/glossary.md) | What the framework calls the improvements that it, a person or an AI assistant thinks of, and that a person decides on. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
 | [Scheduled Improvement](docs/guide/improvement.md) | The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people decide on. |

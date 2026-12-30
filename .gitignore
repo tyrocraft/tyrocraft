@@ -50,3 +50,4 @@ htmlcov/
 Thumbs.db
 .ci_local.md
 .eslint/
+/lessons-check*/

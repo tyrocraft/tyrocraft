@@ -1,0 +1,115 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "evaluation_read_invoice",
+  "workflow_name": "Read an invoice",
+  "description": "Evaluation: reads the key data of an invoice, with formats that a model breaks at times.",
+  "version": "1.0.0",
+  "execution_strategy": "single_task",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "read_invoice",
+      "node_type": "task",
+      "name": "Read an invoice",
+      "dependencies": [],
+      "input_mapping": {
+        "text": {
+          "from": "workflow_input.text"
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "number",
+              "date",
+              "total",
+              "currency",
+              "supplier_key",
+              "note"
+            ],
+            "properties": {
+              "number": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "total": {
+                "type": "number",
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "supplier_key": {
+                "type": "string",
+                "pattern": "^[A-Z]{4,8}$"
+              },
+              "note": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 30
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Read the key data from the text of the invoice. number: the invoice number as written. date: the date of the invoice. total: the amount to pay. currency: its currency. supplier_key: a key for the supplier's name. note: what was bought, in a few words. Return JSON only."
+        },
+        "execution_config": {
+          "temperature": 0,
+          "max_tokens": 400
+        }
+      }
+    }
+  ]
+}

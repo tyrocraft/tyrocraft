@@ -51,6 +51,7 @@ function sayDenied(role) {
 const PAGE_ROLES = [
   [/^\/create/, "creator"], [/^\/schedules\/./, "creator"], [/^\/settings\/project/, "admin"],
   [/^\/logs/, "creator"], [/^\/members/, "admin"], [/^\/users/, "super_admin"],
+  [/^\/learning/, "admin"],
 ];
 function pageRole(hash) {
   const role = PAGE_ROLES.find(([address]) => address.test(hash))?.[1];

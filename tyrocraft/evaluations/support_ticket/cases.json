@@ -1,0 +1,186 @@
+{
+  "training": [
+    {
+      "name": "refund-late",
+      "input": {
+        "ticket": "I returned the headphones three weeks ago and you confirmed the return, but the refund of 89 euros still hasn't arrived on my credit card."
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "export-crash",
+      "input": {
+        "ticket": "Every time I export my report as a PDF, the app closes with error code 0x80. I tried it on two computers with the same result."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "new-address",
+      "input": {
+        "ticket": "We moved to another city last month. Please tell me how I change the postal address in my customer profile."
+      },
+      "expected": {
+        "category": "account"
+      }
+    },
+    {
+      "name": "invoice-copy",
+      "input": {
+        "ticket": "My accountant needs a copy of the invoice for March. I can't find the mail with it any more. Could you send the invoice again?"
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "slow-search",
+      "input": {
+        "ticket": "Since the update on Monday the search takes more than a minute and then shows an empty page, although the documents are there."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "locked-out",
+      "input": {
+        "ticket": "I typed my password wrong five times and now my login is locked. How do I get back in?"
+      },
+      "expected": {
+        "category": "account"
+      }
+    },
+    {
+      "name": "wrong-currency",
+      "input": {
+        "ticket": "I live in Switzerland, and you charged my card in US dollars instead of francs. My bank took an extra fee for this payment."
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "no-sound",
+      "input": {
+        "ticket": "In video calls nobody can hear me. The microphone works in all other programs, only your app shows an error about the audio device."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    }
+  ],
+  "test": [
+    {
+      "name": "double-charge",
+      "input": {
+        "ticket": "I was charged twice for my subscription this month, on the 3rd and again on the 4th. Please pay one of the two amounts back."
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "upload-error",
+      "input": {
+        "ticket": "Uploading photos fails with 'unexpected error 502' as soon as a file is larger than 10 megabytes. Smaller ones work."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "name-change",
+      "input": {
+        "ticket": "I got married and have a new last name. Where can I change the name in my profile?"
+      },
+      "expected": {
+        "category": "account"
+      }
+    },
+    {
+      "name": "discount-missing",
+      "input": {
+        "ticket": "The invoice for my order doesn't include the ten percent discount that you promised in the newsletter. Please correct the invoice."
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "sync-stopped",
+      "input": {
+        "ticket": "My calendar no longer synchronises with my phone. It worked until yesterday, and I haven't changed any settings. The log says 'sync failed'."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "reset-mail",
+      "input": {
+        "ticket": "I forgot my password and the mail to reset it goes to an old address that I can't read any more. How can I log in again?"
+      },
+      "expected": {
+        "category": "account"
+      }
+    },
+    {
+      "name": "card-expired",
+      "input": {
+        "ticket": "My credit card expires next week. I'd like to pay the next invoices by bank transfer instead. What do I have to do for that?"
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "blank-screen",
+      "input": {
+        "ticket": "After installing the latest version on my tablet I only see a white screen. Restarting the tablet and installing the app again didn't help."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "close-login",
+      "input": {
+        "ticket": "My colleague has left the company. Please remove her login from our customer account, but keep mine."
+      },
+      "expected": {
+        "category": "account"
+      }
+    },
+    {
+      "name": "tax-number",
+      "input": {
+        "ticket": "Our tax number is missing on your last three invoices, so our tax office doesn't accept them. Please issue the invoices again with the number."
+      },
+      "expected": {
+        "category": "billing"
+      }
+    },
+    {
+      "name": "print-cut",
+      "input": {
+        "ticket": "When I print a label, the right edge is cut off, whatever paper size I choose. The preview shows the label correctly, so the print function seems broken."
+      },
+      "expected": {
+        "category": "technical"
+      }
+    },
+    {
+      "name": "two-factor",
+      "input": {
+        "ticket": "I have a new phone, and the codes for logging in are still sent to the old number. Please help me change the phone number for my login."
+      },
+      "expected": {
+        "category": "account"
+      }
+    }
+  ]
+}

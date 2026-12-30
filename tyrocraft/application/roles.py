@@ -28,6 +28,7 @@ _BY_ROLE: Dict[str, str] = {
         list_runs get_run get_node_run resume_plan
         events run_events all_events event_log run_event_log
         analytics_overview workflow_analytics workflow_history node_analysis
+        learning_report
         workflow_recommendations list_recommendations list_decisions
         list_improvement_targets improvement_evidence
         list_escalations get_escalation list_schedules get_schedule check_schedule
@@ -41,7 +42,10 @@ _BY_ROLE: Dict[str, str] = {
         acknowledge dismiss mark_applied apply_prompt propose_recommendation
         recommendation_action show_again record_improvement_review
         logs list_mcp_servers take_over_claim""",
-    ADMIN: "save_settings list_members set_role",
+    ADMIN: """
+        save_settings list_members set_role
+        list_evaluations get_evaluation start_evaluation continue_evaluation cancel_evaluation
+        delete_evaluation""",
     SUPER_ADMIN: """
         list_users add_user disable_user enable_user remove_user login_link access_changes
         browse copy_assets copy_store export_settings import_settings

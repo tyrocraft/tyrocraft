@@ -16,13 +16,18 @@ they are kept, but the Inbox doesn't show them. They get another chance after
 :data:`RETRY_DAYS` days without a decision, or when a person asks for it (:func:`show_again`).
 """
 
+import logging
 import uuid
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
+from pydantic import ValidationError
+
 from .nosql_engine import NoSQLEngine
 from .records import Decision
+
+logger = logging.getLogger(__name__)
 
 DECISIONS_COLLECTION = "workflow_decisions"
 #: What a decision is about
@@ -85,10 +90,20 @@ def record_decision(
 def decisions(store: NoSQLEngine, workflow_id: Optional[str] = None) -> List[Decision]:
     """The decisions on every workflow's suggestions or one's, newest first."""
     query = {} if workflow_id is None else {"workflow_id": workflow_id}
-    found = [
-        Decision.model_validate({k: v for k, v in d.items() if not k.startswith("_")})
-        for d in store.find(DECISIONS_COLLECTION, query)
-    ]
+    found = []
+    for d in store.find(DECISIONS_COLLECTION, query):
+        try:
+            found.append(
+                Decision.model_validate({k: v for k, v in d.items() if not k.startswith("_")})
+            )
+        except ValidationError as error:  # one broken record doesn't hide the others
+            # Not the error's text: it quotes the record, such as lessons and names
+            fields = {str(e["loc"][0]) if e["loc"] else "?" for e in error.errors()}
+            logger.warning(
+                "Decision %s is left out, invalid: %s",
+                d.get("decision_id"),
+                ", ".join(sorted(fields)),
+            )
     return sorted(found, key=lambda d: d.at, reverse=True)
 
 

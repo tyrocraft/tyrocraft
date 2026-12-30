@@ -879,6 +879,9 @@ class NodeRates(Model):
     """How well a node did in some runs."""
 
     executions: int
+    answered: Optional[int] = Field(
+        None, description="The executions with answers of a model, which first_pass_rate is of"
+    )
     first_pass_rate: Optional[Number]
     failure_rate: Optional[Number]
     timed_runs: Optional[int] = Field(
@@ -924,6 +927,141 @@ class DecisionList(Model):
     decisions: List[ListedDecision]
     total: int = Field(description="How many there are, listed or not")
     rates: List[AcceptanceRate]
+
+
+class LearningUsage(Model):
+    """How long and how much a project has used agent memory."""
+
+    weeks: int = Field(description="Calendar weeks (UTC) in which steps ran with memory")
+    first: Optional[str] = Field(description="The first day")
+    last: Optional[str] = Field(description="The latest day")
+    executions: int = Field(description="Of steps with memory, in real runs")
+    runs: int
+    workflows: int
+
+
+class ImprovementEffects(Model):
+    """What came of the applied recommendations: first answers valid more often, or less."""
+
+    applied: int
+    better: int
+    worse: int
+    similar: int
+    too_early: int = Field(description="Too few runs before or after")
+    other: int = Field(description="About something else, such as speed or limits")
+
+
+class SourceAcceptance(Model):
+    """How many suggestions of one kind of source people accepted."""
+
+    source: str = Field(description="rules, mcp:improvement, mcp (any other client) or person")
+    title: str
+    decisions: int
+    accepted: int
+    rate: Optional[Number]
+
+
+class LearningCriterion(Model):
+    """One criterion for calling learning proven."""
+
+    text: str
+    value: str
+    met: Optional[bool] = Field(description="null: a project's store can't tell")
+
+
+class WorkflowLearning(Model):
+    """The answers for one workflow."""
+
+    workflow_id: str
+    weeks: int
+    lessons: LessonsEffect
+    decisions: int
+
+
+class LearningReport(Model):
+    """``GET /api/analytics/learning``: does learning work in this project?"""
+
+    reported_at: str
+    version: str
+    usage: LearningUsage
+    lessons: LessonsEffect
+    improvements: ImprovementEffects
+    decisions: List[SourceAcceptance]
+    criteria: List[LearningCriterion]
+    workflows: Optional[List[WorkflowLearning]] = Field(description="Only if asked for (names)")
+    markdown: str = Field(description="The report as text, to share")
+
+
+class StartEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    runs: int = Field(description="Confirms the most runs that it takes: another number is refused")
+    cases: Optional[List[str]] = Field(None, description="Names of bundled cases; default: all")
+    model: Optional[str] = Field(None, description="Default: the project's")
+    repeat: int = Field(3, description="How often each test case runs on both sides")
+    kind: str = Field("lessons", description="What to evaluate: lessons or improvements")
+
+
+class ContinueEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/continue``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    runs: int = Field(description="Confirms the most runs that are left (total - done)")
+
+
+class CancelEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/cancel``: an empty object."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EvaluationItem(Model):
+    """An evaluation and how far it is."""
+
+    evaluation_id: str
+    status: str = Field(description="queued, running, succeeded, failed or cancelled")
+    cancelling: bool = Field(description="It stops after the run in progress")
+    created_at: str
+    finished_at: Optional[str]
+    started_by: str
+    kind: str = Field(description="What it evaluates: lessons or improvements")
+    model: str
+    cases: List[str]
+    repeat: int
+    done: int = Field(description="Runs with an answer of the model")
+    total: int = Field(description="The most runs that it takes")
+    doing: Optional[str]
+    error: Optional[str]
+    title: Optional[str] = Field(description="The answer in words, once there is a report")
+
+
+class EvaluationDetail(EvaluationItem):
+    """``GET /api/analytics/evaluations/{evaluation_id}``."""
+
+    report: Optional[Object]
+    markdown: Optional[str] = Field(description="The report as text")
+
+
+class EvaluationCases(Model):
+    """A bundled workflow with its cases."""
+
+    name: str
+    title: str
+    training: int
+    test: int
+
+
+class EvaluationList(Model):
+    """``GET /api/analytics/evaluations``."""
+
+    evaluations: List[EvaluationItem]
+    cases: List[EvaluationCases]
+    model: Optional[str] = Field(description="The project's; null: none is configured")
+    repeat: int = Field(description="The default")
+    max_repeat: int
 
 
 # Improvement

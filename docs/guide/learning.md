@@ -56,11 +56,27 @@ This works [without a model](running-workflows.md#without-a-model) too.
 ## How it knows whether it helped
 
 - **Lessons**: a random share of the executions runs without them, the [control group](running-workflows.md#agent-memory). [Do lessons help?](analytics.md#do-lessons-help) gives one answer from both groups, for a step and for the workflow, and says when it is too early to tell. If the step does better without, the recommendation is to switch them off.
+- **On test cases**: an [evaluation](evaluation.md) compares runs with and without lessons, correct answers included, for a model of your choice.
 - **Models and prompts** are compared under otherwise equal settings, versions as a whole. A difference has to be [more than chance](analytics.md#chance).
 - **Applied recommendations** show the numbers [before and after](analytics.md#recommendations).
 - **Limits and categories** keep sending a share of the cases to a person.
 
 These numbers mostly say whether answers were [valid, not whether they were good](analytics.md#valid-and-good). That is for people to judge.
+
+## Your project's evidence
+
+`tyrocraft learning report` answers from your real runs whether learning works for you, as Markdown to share or with `--json`:
+
+| Question | From | Mind |
+|---|---|---|
+| Do lessons help? | The [control group](analytics.md#do-lessons-help), over all workflows | Valid isn't correct |
+| Do improvements help? | First answers before and after each [applied recommendation](analytics.md#recommendations) | Weaker evidence: other things may have changed too |
+| Do people agree? | The decision log, by who suggested | The scheduled improvement counts as such under its own name, `improvement` |
+| How long has it been in use? | Calendar weeks with real runs with memory | Dry runs and the framework's own workflows don't count |
+
+It also says which goals are met: at least 8 weeks of use, and at least 50% of the scheduled improvement's suggestions accepted over at least 20 decisions. What a project can't tell is marked "–".
+
+The report has no names, prompts, lessons or data. `--names` adds the answers for each workflow, with its ID. It only knows what is still in the store. Also `GET /api/analytics/learning?names=` and `client.learning_report()`.
 
 ## How to start
 

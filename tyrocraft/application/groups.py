@@ -41,7 +41,7 @@ from ..core.nosql_engine import (
 )
 from ..core.nosql_engine import copy_store as copy_documents
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
-from . import models, token_limits
+from . import evaluations, models, token_limits
 from .access import _bury, now
 from .access import location as access_location
 from .errors import (
@@ -496,6 +496,8 @@ def _stop_runs(ctx: "AppContext") -> None:
             asked.cancel_run(run["run_id"], caller().name)
         except Exception as e:  # it ended just now
             logger.info("Run %s: %s", run["run_id"], e)
+    for evaluation in evaluations._active(store):
+        evaluations._stop(store, evaluation["run_id"])
     deadline = time.monotonic() + STOP_SECONDS
     while time.monotonic() < deadline and store.count("jobs", {"status": "claimed"}):
         time.sleep(0.05)
