@@ -14,7 +14,18 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from jsonschema import Draft7Validator
 
@@ -235,21 +246,28 @@ def matches(expected: Any, actual: Any) -> bool:
 
 
 class PartOfStore(NoSQLEngine):
-    """Collections of a store that only this part of it sees: their names have a prefix."""
+    """Collections of a store that only this part of it sees: their names have a prefix.
 
-    def __init__(self, whole: NoSQLEngine, prefix: str):
-        self.whole, self.prefix = whole, prefix
+    ``check`` is called in the transaction of every write; what it raises refuses the write.
+    """
+
+    def __init__(self, whole: NoSQLEngine, prefix: str, check: Callable[[], None] = lambda: None):
+        self.whole, self.prefix, self.check = whole, prefix, check
 
     def _of(self, collection: str) -> str:
         return f"{self.prefix}{collection}"
 
     def insert(self, collection: str, document: Record) -> str:
-        return self.whole.insert(self._of(collection), document)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.insert(self._of(collection), document)
 
     def insert_many(
         self, collection: str, documents: List[Record], keep_metadata: bool = False
     ) -> List[str]:
-        return self.whole.insert_many(self._of(collection), documents, keep_metadata)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.insert_many(self._of(collection), documents, keep_metadata)
 
     def find(
         self,
@@ -264,22 +282,32 @@ class PartOfStore(NoSQLEngine):
         return self.whole.find_one(self._of(collection), query)
 
     def update(self, collection: str, query: Record, update_data: Record) -> int:
-        return self.whole.update(self._of(collection), query, update_data)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.update(self._of(collection), query, update_data)
 
     def update_one(self, collection: str, query: Record, update_data: Record) -> bool:
-        return self.whole.update_one(self._of(collection), query, update_data)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.update_one(self._of(collection), query, update_data)
 
     def delete(self, collection: str, query: Record) -> int:
-        return self.whole.delete(self._of(collection), query)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.delete(self._of(collection), query)
 
     def delete_one(self, collection: str, query: Record) -> bool:
-        return self.whole.delete_one(self._of(collection), query)
+        with self.whole.transaction():
+            self.check()
+            return self.whole.delete_one(self._of(collection), query)
 
     def count(self, collection: str, query: Optional[Record] = None) -> int:
         return self.whole.count(self._of(collection), query)
 
     def drop_collection(self, collection: str) -> bool:
-        return self.whole.drop_collection(self._of(collection))
+        with self.whole.transaction():
+            self.check()
+            return self.whole.drop_collection(self._of(collection))
 
     def list_collections(self) -> List[str]:
         own = (c for c in self.whole.list_collections() if c.startswith(self.prefix))
@@ -414,8 +442,7 @@ class Evaluation:
             yield from self._compare(case_set)
 
     def _train(self, case_set: CaseSet) -> Iterator[Progress]:
-        trained = f"trained {case_set.name}"
-        if self.store.find_one(RESULTS, {"key": trained}):
+        if self._trained(case_set):
             return
         for case in case_set.training:
             key = [case_set.name, TRAINING, case["name"], 0]
@@ -423,7 +450,10 @@ class Evaluation:
                 self._run(key, case, case_set.definition, self.memory)
                 yield self._progress(f"{case_set.name}: learning")
         # From now on the lessons stay as they are, also if a case got no answer
-        self._keep({"key": trained})
+        self._keep({"key": f"trained {case_set.name}"})
+
+    def _trained(self, case_set: CaseSet) -> bool:
+        return self.store.find_one(RESULTS, {"key": f"trained {case_set.name}"}) is not None
 
     def _prepare(self, case_set: CaseSet) -> Iterator[Progress]:
         """What another kind of evaluation does between learning and comparing."""
@@ -544,6 +574,14 @@ class Evaluation:
             2 * self.repeat * len(s.test) * (s.name in skipped) + self._spared(s)
             for s in self.case_sets
         )
+        # Not learned from: they got no answer before the comparison began
+        left_out = [
+            f"{each.name}: {case['name']}"
+            for each in self.case_sets
+            if self._trained(each)
+            for case in each.training
+            if self._missing([each.name, TRAINING, case["name"], 0])
+        ]
         state = self.store.find_one(STATE, {}) or {}
         return {
             **self._judged(cases),
@@ -551,10 +589,11 @@ class Evaluation:
             "started_at": state.get("started_at"),
             "reported_at": datetime.now(UTC).isoformat(),
             "models": sorted({model for r in results for model in r["models"]}),
-            "runs": {"done": len(results), "expected": expected},
+            "runs": {"done": len(results), "expected": expected - len(left_out)},
             "margin": DEFAULT_DELTA,
             "certainty": DEFAULT_CERTAINTY,
             "nothing_to_compare": skipped,
+            "left_out": left_out,
             "sets": sets,
             "cases": cases,
             "never_correct": [
@@ -662,6 +701,9 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
     if report["nothing_to_compare"]:
         names = ", ".join(report["nothing_to_compare"])
         lines += [f"**{words['nothing']}**, so there is nothing to compare: {names}.", ""]
+    if report["left_out"]:
+        names = ", ".join(report["left_out"])
+        lines += [f"**No answer** in these training cases, so they taught nothing: {names}.", ""]
     if report["cases"]:
         lines += [*_table(report["numbers"]), ""]
     lines += [

@@ -69,10 +69,9 @@ from ..runtime.leases import HOLDER, TOKEN, expired
 from ..runtime.worker import CLAIMED, DONE, HANDED_OVER, JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
-from . import run_tokens
+from . import evaluations, run_tokens
 from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
-from .evaluations import JOB_KIND, execute_evaluation
 from .logs import current_project
 from .models import (
     LastDay,
@@ -407,8 +406,8 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     """
     project = current_project.set(ctx)  # the run's log records are this project's
     try:
-        if job["kind"] == JOB_KIND:
-            return await execute_evaluation(ctx, job)
+        if job["kind"] == evaluations.JOB_KIND:
+            return await evaluations.execute_evaluation(ctx, job)
         await _execute_job(ctx, job)
     except Exception as e:  # e.g. no model any more
         await asyncio.to_thread(_fail_unfinished, ctx.run_store(), job, str(e))
@@ -1479,6 +1478,8 @@ def _cancel(ctx: "AppContext", run_id: str, responder: str) -> int:
 def _stop_run(ctx: "AppContext", run_id: str, responder: str) -> bool:
     """Ask a run to stop, unless it has ended meanwhile; whether it was asked."""
     store = ctx.run_store()
+    if evaluations._stop(store, run_id):
+        return True
     with store.transaction():
         run = store.find_one("workflow_runs", {"run_id": run_id})
         if run is None or run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
@@ -1489,7 +1490,7 @@ def _stop_run(ctx: "AppContext", run_id: str, responder: str) -> bool:
 
 def _started_with(ctx: "AppContext", token_ids: List[str]) -> List[Record]:
     """The unfinished runs of the group that were started with one of the personal tokens, without
-    those that belong to another run."""
+    those that belong to another run; and its evaluations."""
     store = ctx.run_store()
     store.refresh()
     active = {
@@ -1497,4 +1498,5 @@ def _started_with(ctx: "AppContext", token_ids: List[str]) -> List[Record]:
         STARTED_WITH: {"$in": token_ids},
         "parent_run_id": {"$exists": False},
     }
-    return store.find(WorkflowStatusLogger(store=store).runs_collection, active)
+    found = store.find(WorkflowStatusLogger(store=store).runs_collection, active)
+    return found + evaluations._active(store, token_ids)

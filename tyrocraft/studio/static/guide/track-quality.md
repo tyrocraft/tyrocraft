@@ -71,11 +71,11 @@ Once a week, the Studio reviews the workflows that have new errors or new lesson
 Admins open **Learning** in the menu **More**. The page has two parts, which are never added up:
 
 - **Your real workflows**: whether lessons help, whether improvements that you applied help, and whether people accept suggestions, from your own runs. For improvements it compares before with after, so something else that changed at the same time counts too. **Download to share** saves a report without names, prompts or data.
-- **Evaluation**: runs test cases that come with the Studio, with and without lessons, on your model. It says nothing about your own workflows, but it doesn't need weeks of work for an answer.
+- **Evaluation**: runs test cases that come with the Studio, with and without learning, on your model. It says nothing about your own workflows, but it doesn't need weeks of work for an answer.
 
 To evaluate:
 
-1. Choose the cases and the model. The page says how many runs that takes at most. Each asks the model at least once, which can cost money.
+1. Choose the question: whether lessons help, or whether the suggestions of the scheduled improvement would help if somebody accepted them all. Then the cases and the model. The page says how many runs that takes at most. Each asks the model at least once, which can cost money.
 2. Click **Start evaluation** and confirm. One evaluation runs at a time, and you can leave the page.
 3. Read the report once it has ended. **No clear difference** is an answer too. **Compare with** shows it next to another evaluation, and **Download** saves it.
 

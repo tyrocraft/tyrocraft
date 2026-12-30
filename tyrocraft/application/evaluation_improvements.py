@@ -13,11 +13,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from .. import PREBUILT_WORKFLOWS_DIR
 from ..core import NodeMemory
 from ..core.agent_memory import checked_lesson
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
+from ..core.subworkflows import PREBUILT_WORKFLOWS_DIR
 from .errors import ApplicationError
 from .evaluation import (
     BASELINE,

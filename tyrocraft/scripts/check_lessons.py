@@ -1,4 +1,4 @@
-"""Check with a real model whether lessons help, on test cases and under equal conditions.
+"""Check with a real model whether learning helps, on test cases and under equal conditions.
 
     python -m tyrocraft.scripts.check_lessons --base-url http://localhost:8000/v1 --model NAME
 
@@ -6,7 +6,8 @@ The model learns from the training cases, then the test cases run without and wi
 lessons, and code judges the answers (:mod:`tyrocraft.application.evaluation`). Writes
 ``report.md`` and ``report.json`` to ``--out``. The same command goes on after an interruption.
 The API key comes from the variable ``OPENAI_API_KEY``. How to read the report:
-``docs/guide/evaluation.md``.
+``docs/guide/evaluation.md``. ``--evaluate improvements``: whether what the improvement workflow
+suggests helps, instead of the lessons.
 """
 
 import argparse
@@ -20,10 +21,13 @@ from tyrocraft.application.errors import ApplicationError
 from tyrocraft.application.evaluation import (
     BUNDLED_CASES,
     DEFAULT_REPEAT,
+    IMPROVEMENTS,
+    LESSONS,
     Evaluation,
     as_markdown,
     load_case_sets,
 )
+from tyrocraft.application.evaluation_improvements import ImprovementEvaluation
 from tyrocraft.core.llm_client import openai_client
 from tyrocraft.core.nosql_engine import open_store
 
@@ -36,12 +40,18 @@ def main(argv: Optional[Sequence[str]] = None, client: Any = None) -> int:
     parser.add_argument(
         "--cases", type=Path, default=BUNDLED_CASES, help="Folder with cases (default: bundled)"
     )
+    parser.add_argument(
+        "--evaluate",
+        choices=(LESSONS, IMPROVEMENTS),
+        default=LESSONS,
+        help="lessons (default), or the improvement workflow's suggestions",
+    )
     parser.add_argument("--only", action="append", default=[], help="Just this set (repeatable)")
     parser.add_argument(
         "--repeat",
         type=int,
         default=DEFAULT_REPEAT,
-        help=f"Runs per test case, each with and without lessons ({DEFAULT_REPEAT})",
+        help=f"Runs per test case and side ({DEFAULT_REPEAT})",
     )
     parser.add_argument(
         "--out",
@@ -59,9 +69,8 @@ def main(argv: Optional[Sequence[str]] = None, client: Any = None) -> int:
             client = openai_client(args.base_url, key)
         args.out.mkdir(parents=True, exist_ok=True)
         with open_store(args.out / "evaluation.sqlite") as store:
-            evaluation = Evaluation(
-                store, case_sets, client, args.model, args.repeat, args.base_url
-            )
+            kind = ImprovementEvaluation if args.evaluate == IMPROVEMENTS else Evaluation
+            evaluation = kind(store, case_sets, client, args.model, args.repeat, args.base_url)
             print(f"At most {evaluation.total} runs of a workflow", file=sys.stderr)
             try:
                 for done, total, doing in evaluation.run():

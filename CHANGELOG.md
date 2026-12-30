@@ -4,6 +4,7 @@ What changes for users, newest first. Versions follow [semantic versioning](http
 
 ## Unreleased
 
+- **Evaluation of suggested improvements** (experimental): `check_lessons --evaluate improvements`, or the Studio, lets the improvement workflow review bundled workflows, applies what it suggests to a copy and compares the two ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/evaluation.md#evaluate-the-improvement-workflow)).
 - **Does learning work?** (experimental): a page for admins in the Studio, under *More*, shows what your own workflows say, and starts, follows and compares evaluations of the bundled cases on your model ([more](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/studio.md#does-learning-work)).
 - **Does learning work in this project?** (experimental): `tyrocraft learning report` says it from your own runs: whether lessons and applied improvements help, what people decided, and for how many weeks. Without names or content, [to share](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/learning.md#your-projects-evidence).
 - **Evaluation of lessons** (experimental): `python -m tyrocraft.scripts.check_lessons` runs test cases with and without lessons and reports whether answers are valid at the first try more often, and still correct. With three bundled workflows or [your own cases](https://github.com/tyrocraft/tyrocraft/blob/main/docs/guide/evaluation.md).

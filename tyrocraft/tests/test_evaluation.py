@@ -135,7 +135,7 @@ def test_nothing_learned_ends_it_before_the_comparison() -> None:
     model.chat.completions.create = lambda **_: answer
     report = _finished(model)
     assert report["runs"] == {"done": 2, "expected": 2}
-    assert report["nothing_learned"] == ["support_ticket"]
+    assert report["nothing_to_compare"] == ["support_ticket"]
     assert "Nothing was learned" in as_markdown(report)
 
 
