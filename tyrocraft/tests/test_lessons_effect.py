@@ -74,6 +74,13 @@ class TestInterval:
         parts = lessons_effect([(40, 50, 10, 20)] * 4, 0.1, 10, 0.95)
         assert parts["interval"] == pytest.approx(whole["interval"])
 
+    def test_differences_between_strata_are_no_uncertainty(self) -> None:
+        """Lessons add 10 points to an easy and to a hard step."""
+        found = lessons_effect([(706, 720, 70, 80), (86, 720, 2, 80)], 0.1, 10, 0.95)
+        assert found["answer"] == "help"
+        low, high = found["interval"]
+        assert high - low < 0.12  # 0.17 from the average rates alone
+
 
 class TestAnswers:
     def test_help(self, rec: Recorder) -> None:
@@ -153,6 +160,33 @@ class TestAnswers:
         assert (found["comparisons"], found["answer"]) == (2, "not_enough")
         assert _node(rec)["with_lessons"]["executions"] == 180  # only the node's own
 
+        # The averages are no shares of the executions: 184 of 200 were valid, not 60%
+        assert "On average over 2 comparisons" in found["text"]
+        assert "of 200 executions" not in found["text"]
+
+    def test_opposite_effects_are_named(self, rec: Recorder) -> None:
+        _record(rec, "lessons", 180, 20)
+        _record(rec, "control", 120, 80)
+        _record(rec, "lessons", 120, 80, node="b")
+        _record(rec, "control", 180, 20, node="b")
+        found = _workflow(rec)
+        assert (found["answer"], found["steps"]) == (
+            "no_difference",
+            {"help": ["a"], "harm": ["b"]},
+        )
+        assert "lessons help in: a." in found["text"]
+        assert "lessons do harm in: b." in found["text"]
+        assert _node(rec)["steps"] is None
+
+    def test_the_text_says_what_is_missing(self) -> None:
+        few = lessons_effect([(180, 200, 5, 9)], 0.1, 10, 0.95)
+        assert "Each group needs at least 10 executions." in few["text"]
+        never = lessons_effect([(5, 10, 5, 10)], 0, 10, 0.95)
+        assert never["more_executions"] is None and "no realistic number" in never["text"]
+        steps = {"help": [f"s{i}" for i in range(7)], "harm": []}
+        many = lessons_effect([(9, 10, 9, 10)], 0.1, 10, 0.95, steps=steps)
+        assert "help in: s0, s1, s2, s3, s4 and 2 more." in many["text"]
+
     def test_other_settings_are_not_mixed(self, rec: Recorder) -> None:
         _record(rec, "lessons", 30, 0)
         _record(rec, "control", 10, 0)
@@ -174,6 +208,7 @@ class TestNoAnswer:
         [
             ([{"node_type": "tool", "llm_attempts": None}], "no_model"),
             ([_task()], "memory_off"),
+            ([{}], "not_recorded"),  # by an earlier version
             ([_task(memory={"used": 0})], "no_lessons"),
             ([_task(memory={"used": 1, "group": "lessons"})], "no_control_group"),
             ([_task(memory={"used": 0, "group": "control"})], "only_control_group"),

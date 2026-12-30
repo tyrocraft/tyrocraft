@@ -673,6 +673,9 @@ class LessonsEffect(Record):
     not_comparable: Optional[int] = Field(
         None, description="Executions left out: the other group had none with their settings"
     )
+    steps: Optional[Dict[str, List[str]]] = Field(
+        None, description="Of several nodes, those with a clear answer alone: help and harm"
+    )
 
 
 class WorkflowHistory(Model):

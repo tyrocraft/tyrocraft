@@ -25,9 +25,12 @@ TITLES = {
 #: Why there is no answer
 NO_ANSWER = {
     "no_model": "No execution in these runs asked a model, and only those use lessons.",
+    "not_recorded": "These runs don't have the settings of their requests to a model recorded, as "
+    "those of earlier versions, so they can't be compared.",
     "memory_off": "Agent memory was off in these runs, so there were no lessons to use.",
     "no_lessons": "No execution in these runs had lessons to compare. Either nothing was learned "
-    "yet, or all lessons are pinned: those are never left out.",
+    "yet, or all lessons are pinned (those are never left out), or an earlier version, which "
+    "didn't record it, ran them.",
     "no_control_group": "No execution in these runs went without its lessons, so there is nothing "
     "to compare with. Either there were too few so far, or the control group is switched off "
     "(control_share is 0).",
@@ -41,6 +44,12 @@ VALID_NOT_GOOD = (
 )
 
 _EPSILON = 1e-9
+#: Executions at the group's whole rate that are added to each stratum to estimate its spread.
+#: Simulated, the 95% interval then covers the true difference in 95% or more of the cases,
+#: also with 40 strata that have one execution without lessons each
+_PRIOR = 4
+#: Steps that the text names at most
+_NAMED = 5
 #: More executions than this times those there are aren't worth an estimate
 _MAX_GROWTH = 2**20
 
@@ -78,16 +87,27 @@ def _combined(strata: Sequence[Stratum]) -> Tuple[float, float, float, float]:
     without: of a single stratum its own."""
     weights = [n * m / (n + m) for _, n, _, m in strata]
     shares = [w / sum(weights) for w in weights]
+    return (
+        *_group(shares, [(passed, n) for passed, n, _, _ in strata]),
+        *_group(shares, [(passed, m) for _, _, passed, m in strata]),
+    )
+
+
+def _group(shares: List[float], counts: List[Tuple[int, int]]) -> Tuple[float, float]:
+    """The weighted rate of one group over the strata, and how many executions of a single
+    stratum would tell it as precisely: differences between the strata are no uncertainty."""
+    parts = list(zip(shares, counts, strict=True))
     # Rounding must not push a rate of 100% above it
-    taught = min(
-        1.0, sum(w * passed / n for w, (passed, n, _, _) in zip(shares, strata, strict=True))
-    )
-    control = min(
-        1.0, sum(w * passed / m for w, (_, _, passed, m) in zip(shares, strata, strict=True))
-    )
-    taught_size = 1 / sum(w * w / n for w, (_, n, _, _) in zip(shares, strata, strict=True))
-    control_size = 1 / sum(w * w / m for w, (_, _, _, m) in zip(shares, strata, strict=True))
-    return taught, taught_size, control, control_size
+    rate = min(1.0, sum(share * passed / n for share, (passed, n) in parts))
+    size = 1 / sum(share * share / n for share, (_, n) in parts)
+    if not 0 < rate < 1:
+        return rate, size
+    variance = 0.0
+    for share, (passed, n) in parts:
+        # A few executions that all passed don't mean that all would: closer to the whole rate
+        own = (passed + _PRIOR * rate) / (n + _PRIOR)
+        variance += share * share * own * (1 - own) / n
+    return rate, max(size, rate * (1 - rate) / variance)
 
 
 def _verdict(low: float, high: float, margin: float) -> str:
@@ -106,6 +126,7 @@ def lessons_effect(
     certainty: float,
     limited: bool = False,
     not_comparable: int = 0,
+    steps: Optional[Dict[str, List[str]]] = None,
 ) -> Dict[str, Any]:
     """The answer from ``strata``, each with executions in both groups (at least one stratum).
 
@@ -116,6 +137,7 @@ def lessons_effect(
 
     ``limited``: older runs may have been left out, so a longer range can help.
     ``not_comparable``: executions left out, as the other group had none with their settings.
+    ``steps``: the nodes whose own answer is ``help`` or ``harm``, if there are several nodes.
     """
     z = z_score(certainty)
     taught, taught_size, control, control_size = _combined(strata)
@@ -145,8 +167,12 @@ def lessons_effect(
         "more_executions": more,
         "comparisons": len(strata),
         "not_comparable": not_comparable,
+        "steps": steps,
     }
-    return {**found, "text": _text(found, limited)}
+    return {
+        **found,
+        "text": _text(found, limited, min_executions if smaller < min_executions else 0),
+    }
 
 
 def no_answer(reason: str) -> Dict[str, Any]:
@@ -177,29 +203,51 @@ def _points(value: float) -> str:
     return f"{rounded:+.1f}" if rounded else "0.0"
 
 
-def _text(found: Dict[str, Any], limited: bool) -> str:
+def _names(nodes: List[str]) -> str:
+    more = len(nodes) - _NAMED
+    return ", ".join(nodes[:_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+def _text(found: Dict[str, Any], limited: bool, needed: int) -> str:
+    """``needed``: the executions each group needs, if one has fewer."""
     taught, control = found["with_lessons"], found["control"]
     low, high = found["interval"]
+    if found["comparisons"] == 1:
+        start = (
+            f"With lessons, {taught['first_pass_rate']:.1%} of "
+            f"{_executions(taught['executions'])} gave a valid answer at the first attempt, "
+            f"without them {control['first_pass_rate']:.1%} of "
+            f"{_executions(control['executions'])}"
+        )
+    else:  # weighted rates, which aren't shares of these executions
+        start = (
+            f"On average over {found['comparisons']} comparisons with equal settings each, "
+            f"weighted by their size, {taught['first_pass_rate']:.1%} gave a valid answer at the "
+            f"first attempt with lessons (from {_executions(taught['executions'])}), and "
+            f"{control['first_pass_rate']:.1%} without them "
+            f"(from {_executions(control['executions'])})"
+        )
     parts: List[str] = [
-        f"With lessons, {taught['first_pass_rate']:.1%} of {_executions(taught['executions'])} "
-        f"gave a valid answer at the first attempt, without them "
-        f"{control['first_pass_rate']:.1%} of {_executions(control['executions'])}: a difference "
-        f"of {_points(found['difference'])} percentage points "
+        f"{start}: a difference of {_points(found['difference'])} percentage points "
         f"({found['certainty'] * 100:g}% confidence interval {_points(low)} to {_points(high)})."
     ]
+    steps = found["steps"] or {}
+    if steps.get(HELP):
+        parts.append(f"Taken alone, lessons help in: {_names(steps[HELP])}.")
+    if steps.get(HARM):
+        parts.append(f"Taken alone, lessons do harm in: {_names(steps[HARM])}.")
     if found["answer"] == NO_DIFFERENCE:
         parts.append(f"More than {found['margin'] * 100:g} points either way is unlikely.")
     if found["answer"] == NOT_ENOUGH:
         more = found["more_executions"]
-        if more is not None:
+        if needed:
+            parts.append(f"Each group needs at least {_executions(needed)}.")
+        if more is None:
+            parts.append("With these rates and thresholds, no realistic number would tell.")
+        else:
             parts.append(f"It takes roughly {_executions(more, ' more')} to tell.")
         if limited:
             parts.append("A longer range of runs may already have them.")
-    if found["comparisons"] > 1:
-        parts.append(
-            f"Combined from {found['comparisons']} comparisons with equal settings each, "
-            "weighted by their size."
-        )
     if found["not_comparable"]:
         parts.append(
             f"Left out: {_executions(found['not_comparable'])} with settings of their own."

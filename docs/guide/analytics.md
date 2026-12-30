@@ -41,7 +41,7 @@ The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analyt
 
 ## Do lessons help?
 
-`workflow_history` and `node_analysis` answer this in `lessons`, for the workflow and for one node, over the same runs as their other numbers. They compare the first-pass rate of the executions with [lessons](running-workflows.md#agent-memory) in their prompt with that of the control group, which ran without:
+`workflow_history` and `node_analysis` answer this in `lessons`, for the workflow and for one node, over the same runs as their other numbers. They compare the first-pass rate of the executions with [lessons](running-workflows.md#agent-memory) in their prompt with that of the control group, which ran without (but for pinned lessons, which all executions get):
 
 | `answer` | `title` | When |
 |---|---|---|
@@ -49,12 +49,13 @@ The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analyt
 | `harm` | Lessons do harm | It is below 0 |
 | `no_difference` | No clear difference | It includes 0, but no difference of more than `delta` (10 points) either way |
 | `not_enough` | Not enough runs yet | It is wider than that, or a group has fewer than `min_executions` (10) |
-| `None` | No answer | There is nothing to compare; `reason` says why: `no_model`, `memory_off`, `no_lessons`, `no_control_group`, `only_control_group` or `no_equal_settings` |
+| `None` | No answer | There is nothing to compare; `reason` says why: `no_model`, `not_recorded` (by an earlier version), `memory_off`, `no_lessons`, `no_control_group`, `only_control_group` or `no_equal_settings` |
 
 - **Numbers.** `difference` (with lessons minus without; 0.1 is 10 percentage points), its `interval` and `certainty` (95%), the `executions` and `first_pass_rate` of `with_lessons` and `control`, and for `not_enough` roughly how many `more_executions` it takes if the rates stay as they are. `text` says all this in a few sentences.
 - **How many runs it takes.** With a control group of 10% and a first-pass rate around 80%, a difference of 10 points takes about 700 executions, one of 20 points about 200. The default range of 200 runs is often too short: choose a longer one (`last`), or a larger `control_share`.
 - **Equal settings.** Executions are only compared with others of the same node, model, system prompt, parameters and tools. Of several such `comparisons`, the differences are combined, weighted by size (Mantel-Haenszel); the rates are weighted in the same way. `not_comparable` counts the executions left out because the other group had none with their settings.
-- **Interval.** Newcombe's for the difference of two proportions, from Wilson's intervals. It also works for small groups and rates near 0% or 100%.
+- **An average.** Lessons can help one node and harm another, and the workflow's answer may then be *No clear difference*. So for several nodes, `steps` lists those with a clear answer of their own, under `help` and `harm`, and `text` names up to five of each.
+- **Interval.** Newcombe's for the difference of two proportions, from Wilson's intervals. It also works for small groups and rates near 0% or 100%. For several comparisons it uses the weighted rates, and as size of each group the number of executions that would be as precise in a single one.
 - **Thresholds.** `delta`, `min_executions` and `certainty` are those of the [recommendations](#thresholds), with the same project settings. *Lessons do harm* can still come without the recommendation to switch memory off: that needs a difference of at least `delta`, and tests each comparison on its own. It also looks at the failure rate, so it can come without *Lessons do harm* too.
 - **Valid, not good.** The rates say how often an answer was valid, [not whether it was good](#valid-and-good). Looking after every run gives [chance many tries](#chance).
 

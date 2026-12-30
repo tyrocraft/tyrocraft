@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from .agent_component import CUT_OFF_ERROR
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
 from .dependency_graph import top_level_containers
-from .lessons_effect import Stratum, lessons_effect, no_answer
+from .lessons_effect import HARM, HELP, Stratum, lessons_effect, no_answer
 from .status_logger import (
     ABANDONED,
     FAILED,
@@ -687,14 +687,17 @@ def lessons_group(node: Record) -> Optional[str]:
 def _lessons_answer(
     executions: List[Record], delta: float, min_executions: int, certainty: float, limited: bool
 ) -> Dict[str, Any]:
-    """Whether lessons help in these executions, compared within the same node and settings."""
+    """Whether lessons help in these executions, compared within the same node and settings.
+    Of several nodes, those with a clear effect of their own are named: they may differ from
+    the whole."""
     tasks = [
         n
         for n in executions
         if isinstance(n.get("llm_parameters"), dict) and n.get("llm_attempts") is not None
     ]
     if not tasks:
-        return no_answer("no_model")
+        asked = any(n.get("llm_attempts") is not None for n in executions)
+        return no_answer("not_recorded" if asked else "no_model")
     grouped = [n for n in tasks if lessons_group(n) in LESSON_GROUPS]
     if not grouped:
         remembered = any(isinstance(n.get("memory"), dict) for n in tasks)
@@ -713,7 +716,15 @@ def _lessons_answer(
     if not strata:
         return no_answer("no_equal_settings")
     left_out = len(grouped) - sum(n + m for _, n, _, m in strata)
-    return lessons_effect(strata, delta, min_executions, certainty, limited, left_out)
+    thresholds = (delta, min_executions, certainty, limited)
+    by_node: Dict[str, List[Record]] = defaultdict(list)
+    for node in grouped:
+        by_node[node["node_id"]].append(node)
+    steps: Optional[Dict[str, List[str]]] = None
+    if len(by_node) > 1:
+        alone = {n: _lessons_answer(own, *thresholds)["answer"] for n, own in by_node.items()}
+        steps = {kind: [n for n, a in alone.items() if a == kind] for kind in (HELP, HARM)}
+    return lessons_effect(strata, *thresholds, left_out, steps)
 
 
 def _segments(

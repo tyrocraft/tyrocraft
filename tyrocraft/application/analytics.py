@@ -101,10 +101,14 @@ def node_analysis(
 ) -> NodeAnalysis:
     """A node's executions compared by segment, and its top errors, and whether its lessons
     help, over ``last`` runs."""
+    options = ctx.lessons_options()
     with ctx.status() as logger:
-        return NodeAnalysis.model_validate(
-            core.node_analysis(logger, workflow_id, node_id, last, **ctx.lessons_options())
-        )
+        analysis = core.node_analysis(logger, workflow_id, node_id, last, **options)
+    if rule(ctx) == HIDDEN:  # like the workflow's: totals of all runs, which name none
+        with ctx.status(everything=True) as logger:
+            every = core.node_analysis(logger, workflow_id, node_id, last, **options)
+        analysis["lessons"] = every["lessons"]
+    return NodeAnalysis.model_validate(analysis)
 
 
 def _definition(
