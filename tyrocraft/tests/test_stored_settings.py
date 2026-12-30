@@ -464,3 +464,18 @@ def test_a_file_that_cant_be_read_ends_no_settings_in_the_store(
     uc.save_settings(own, {**own.settings.to_dict(), "max_jobs": 4})
     own.close()
     assert (_limit_of_jobs(project), _limit_of_jobs(other)) == (4, 8)
+
+
+def test_own_settings_move_to_the_file_after_another_process_chose_a_new_store(
+    project: Path, tmp_path: Path
+) -> None:
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "store": "new.sqlite", "mcp": None})
+    restarted = _open(project)
+    uc.import_settings(own, {"max_jobs": 5})
+    assert load_settings(project).max_jobs == 5 and load_settings(project).assets != "store"
+    for each in (ctx, restarted):
+        each.refresh_settings(at_once=True)
+        assert each.settings.assets != "store" and each.settings.max_jobs == 5
+    for each in (ctx, own, restarted):
+        each.close()
