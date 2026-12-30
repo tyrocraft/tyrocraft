@@ -14,11 +14,6 @@ import pytest
 pytest.importorskip("sqlcipher3")
 pytest.importorskip("starlette")
 
-import keyring  # noqa: E402
-from keyring.backend import KeyringBackend  # noqa: E402
-from keyring.backends import fail  # noqa: E402
-from keyring.backends.chainer import ChainerBackend  # noqa: E402
-from keyring.errors import KeyringLocked  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
@@ -26,11 +21,8 @@ from tyrocraft.application import access  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
 from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import load_settings  # noqa: E402
-from tyrocraft.core import sqlcipher_engine  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
-from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, key_file  # noqa: E402
-from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
-from tyrocraft.tests.test_studio_ui import _serving  # noqa: E402
+from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE  # noqa: E402
 
 SECRET = "ACME pays 4711 euros"
 
@@ -64,11 +56,8 @@ def test_a_new_computer_gets_an_encrypted_project(
 ) -> None:
     http = _studio(monkeypatch)
     said = capsys.readouterr().err
-    key = key_file()
-    assert key == home / ".config" / "tyrocraft" / "store.key"
-    assert str(key) in said and "nobody can read" in said
-    assert key.read_text().strip() not in said
-    assert key.stat().st_mode & 0o077 == 0
+    key = os.environ[KEY_VARIABLE]
+    assert KEY_VARIABLE in said and "nobody can read" in said and key not in said
     ctx = _ctx(http)
     ctx.run_store().insert("runs", {"input": SECRET})
     access.add_user(ctx, "somebody-known", "runner")
@@ -78,7 +67,7 @@ def test_a_new_computer_gets_an_encrypted_project(
     assert {"studio.json", "workflow_status.sqlite", "access.sqlite"} <= names
     for file in project.iterdir():  # a copy of the folder gives nothing away
         content = file.read_bytes()
-        for text in (SECRET, key.read_text().strip(), "somebody-known"):
+        for text in (SECRET, key, "somebody-known"):
             assert text.encode() not in content, file
     http = _studio(monkeypatch)  # the next start opens it, and says nothing about a key
     assert "key" not in capsys.readouterr().err
@@ -86,360 +75,9 @@ def test_a_new_computer_gets_an_encrypted_project(
     _ctx(http).close()
 
 
-def _browser(http: TestClient, name: str) -> TestClient:
-    """A browser in which ``name`` is logged in."""
-    browser = TestClient(http.app, headers={"origin": "http://127.0.0.1"})
-    code = access.login_link(_ctx(http), name).path.rpartition("/")[2]
-    assert browser.post("/api/session", json={"code": code}).status_code == 200
-    return browser
-
-
-def test_a_super_admin_is_told_to_back_up_the_key_until_they_did(
-    home: Path, monkeypatch: Any
-) -> None:
-    http = _studio(monkeypatch)
-    ctx = _ctx(http)
-    access.add_user(ctx, "boss", "super_admin")
-    access.add_user(ctx, "other", "super_admin")
-    access.add_user(ctx, "alex", "admin")
-    boss, other, alex = (_browser(http, name) for name in ("boss", "other", "alex"))
-
-    def told(browser: TestClient) -> Any:
-        return browser.get("/api/session").json()["back_up_key"]
-
-    assert told(boss) == told(other) == str(key_file())
-    assert told(alex) is None and told(TestClient(http.app)) is None
-    assert boss.put("/api/session", json={"claim_requests": True}).json()["back_up_key"]
-    assert boss.put("/api/session", json={}).status_code == 400
-    assert alex.put("/api/session", json={"key_backed_up": True}).status_code == 403
-    assert boss.put("/api/session", json={"key_backed_up": "x"}).status_code in (400, 422)
-    answer = boss.put("/api/session", json={"key_backed_up": True}).json()
-    assert answer["back_up_key"] is None and answer["claim_requests"] is True
-    assert told(boss) is None and told(other)
-    monkeypatch.setenv(KEY_VARIABLE, key_file().read_text().strip())
-    assert told(other) is None  # who sets it knows it
-    ctx.close()
-
-
-class _Keychain(KeyringBackend):
-    """A keychain in memory; ``broken`` names what fails."""
-
-    priority = 5  # type: ignore[assignment]
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.kept: Dict[Any, str] = {}
-        self.broken = ""
-        self.asked = 0
-
-    def _check(self, action: str) -> None:
-        if self.broken == action:
-            raise KeyringLocked("locked")
-
-    def get_password(self, service: str, username: str) -> Optional[str]:
-        self._check("get")
-        self.asked += 1
-        return self.kept.get((service, username))
-
-    def set_password(self, service: str, username: str, password: str) -> None:
-        self._check("set")
-        self.kept[service, username] = password if self.broken != "forgets" else "x"
-
-    def delete_password(self, service: str, username: str) -> None:
-        self._check("delete")
-        del self.kept[service, username]
-
-
-def _another_process() -> None:
-    sqlcipher_engine._read.clear()
-
-
-@pytest.fixture
-def keychain(monkeypatch: Any) -> Iterator[_Keychain]:
-    backend, before = _Keychain(), keyring.get_keyring()
-    _another_process()
-    keyring.set_keyring(backend)
-    yield backend
-    keyring.set_keyring(before)
-    _another_process()
-
-
-def test_the_key_moves_to_the_keychain_and_back(
-    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key = key_file().read_text().strip()
-    capsys.readouterr()
-    cli.main(["store", "key", "--to-keychain"])
-    assert "keychain" in capsys.readouterr().out
-    assert key not in key_file().read_text() and list(keychain.kept.values()) == [key]
-    assert key_file().stat().st_mode & 0o077 == 0
-    asked = keychain.asked
-    cli.main(["store", "key", "--to-keychain"])  # again: nothing changes
-    cli.main(["runs", "list"])
-    _ctx(_studio(monkeypatch)).close()
-    assert keychain.asked <= asked + 1 and len(keychain.kept) == 1
-    cli.main(["init", "--served", "second"])  # makes no other key
-    assert list(keychain.kept.values()) == [key] and "keychain:" in key_file().read_text()
-    capsys.readouterr()
-    cli.main(["store", "key", "--show"])
-    assert capsys.readouterr().out.strip() == key
-    cli.main(["store", "key", "--to-file"])
-    assert key_file().read_text().strip() == key and not keychain.kept
-    assert str(key_file()) in capsys.readouterr().out
-    cli.main(["store", "key", "--to-file"])
-    cli.main(["runs", "list"])
-
-
-@pytest.mark.parametrize(
-    "broken", ["set", "get", "forgets", "none", "plain", "chain", "not installed"]
-)
-def test_a_keychain_that_fails_leaves_the_key_in_its_file(
-    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain, broken: str
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key = key_file().read_text()
-    keychain.broken = broken
-    if broken == "none":
-        keyring.set_keyring(fail.Keyring())
-    elif broken == "plain":  # as keyrings.alt, which writes a file
-        monkeypatch.setattr(_Keychain, "priority", 0.5)
-    elif broken == "chain":  # of several that write files
-        monkeypatch.setattr(_Keychain, "priority", 0.5)
-        monkeypatch.setattr(ChainerBackend, "backends", [keychain, keychain])
-        keyring.set_keyring(ChainerBackend())
-    elif broken == "not installed":
-        monkeypatch.setitem(sys.modules, "keyring", None)
-    with pytest.raises(SystemExit):
-        cli.main(["store", "key", "--to-keychain"])
-    said = capsys.readouterr().err
-    assert "keychain" in said and key.strip() not in said
-    assert key_file().read_text() == key
-    assert not keychain.kept  # no entry is left
-    cli.main(["runs", "list"])
-
-
-@pytest.mark.parametrize("lost", ["entry", "locked", "not installed"])
-def test_a_key_that_the_keychain_doesnt_give_is_never_replaced(
-    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain, lost: str
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key = key_file().read_text()
-    cli.main(["store", "key", "--to-keychain"])
-    marker = key_file().read_text()
-    _another_process()
-    if lost == "entry":
-        keychain.kept.clear()
-    elif lost == "locked":
-        keychain.broken = "get"
-    else:
-        monkeypatch.setitem(sys.modules, "keyring", None)
-    for command in (
-        ["studio"],
-        ["runs", "list"],
-        ["init", "--served", "new"],
-        ["store", "key", "--to-file"],
-    ):
-        capsys.readouterr()
-        with pytest.raises(SystemExit):
-            cli.main(command)
-        assert "keychain" in capsys.readouterr().err, command
-        assert key_file().read_text() == marker, command
-    key_file().write_text(key)  # the copy that somebody kept
-    cli.main(["runs", "list"])
-
-
-def test_a_running_studio_goes_on_when_the_key_is_moved(
-    home: Path, monkeypatch: Any, keychain: _Keychain
-) -> None:
-    http = _studio(monkeypatch, "--no-login")
-    assert http.get("/api/runs").status_code == 200
-    fingerprint = sqlcipher_engine._fingerprint(key_file().read_text().strip())
-    key_file().write_text(f"keychain:{'0' * 16}:{fingerprint}\n")  # as a command that moved it
-    keychain.broken = "get"  # it runs where the keychain is locked
-    assert http.get("/api/runs").status_code == 200
-    _ctx(http).close()
-
-
-def test_a_process_doesnt_take_an_earlier_key_for_the_one_in_the_keychain(
-    home: Path, monkeypatch: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()  # this process has read a key
-    other = "ab" * 32
-    keychain.kept["tyrocraft", "0" * 16] = other
-    fingerprint = sqlcipher_engine._fingerprint(other)
-    key_file().write_text(f"keychain:{'0' * 16}:{fingerprint}\n")
-    assert sqlcipher_engine.store_key() == other
-    assert sqlcipher_engine.move_to_file() and key_file().read_text().strip() == other
-
-
-def test_a_failed_write_leaves_no_copy_of_the_key(
-    home: Path, monkeypatch: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    cli.main(["store", "key", "--to-keychain"])
-    with monkeypatch.context() as patched:
-        patched.setattr("os.fsync", Mock(side_effect=OSError(28, "full")))
-        with pytest.raises(SystemExit):
-            cli.main(["store", "key", "--to-file"])
-    assert keychain.kept and not list(key_file().parent.glob(".store.key.[0-9]*"))
-
-
-def test_the_file_behind_a_link_is_changed(
-    home: Path, monkeypatch: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key, kept = key_file().read_text(), home / "kept.key"
-    key_file().rename(kept)
-    key_file().symlink_to(kept)
-    cli.main(["store", "key", "--to-keychain"])
-    assert key_file().is_symlink() and "keychain:" in kept.read_text()
-    cli.main(["store", "key", "--to-file"])
-    assert key_file().is_symlink() and kept.read_text() == key
-
-
-def test_a_variable_that_names_the_file_follows_it_to_the_keychain(
-    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key = key_file().read_text()
-    cli.main(["store", "key", "--to-keychain"])
-    other = key_file().parent / ".." / "tyrocraft" / "store.key"
-    monkeypatch.setenv(KEY_VARIABLE, f"file:{other}")
-    _another_process()
-    capsys.readouterr()
-    cli.main(["store", "key", "--show"])
-    assert capsys.readouterr().out == key
-    cli.main(["store", "key"])
-    assert "keychain" in capsys.readouterr().out
-
-
-def test_a_file_that_cant_be_written_leaves_no_entry(
-    home: Path, monkeypatch: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    monkeypatch.setattr(sqlcipher_engine, "write_private", Mock(side_effect=PermissionError("no")))
-    with pytest.raises(SystemExit):
-        cli.main(["store", "key", "--to-keychain"])
-    assert not keychain.kept
-
-
-def test_the_variable_isnt_moved(
-    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    monkeypatch.setenv(KEY_VARIABLE, "cd" * 32)
-    for flag in ("--to-keychain", "--to-file"):
-        with pytest.raises(SystemExit):
-            cli.main(["store", "key", flag])
-        assert KEY_VARIABLE in capsys.readouterr().err
-    assert not keychain.kept
-
-
-def test_an_entry_that_cant_be_deleted_is_named(
-    home: Path, monkeypatch: Any, caplog: Any, keychain: _Keychain
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key = key_file().read_text()
-    cli.main(["store", "key", "--to-keychain"])
-    keychain.broken = "delete"
-    cli.main(["store", "key", "--to-file"])
-    assert key_file().read_text() == key and "may still be in the system's keychain" in caplog.text
-
-
-def test_a_store_without_encryption_has_no_key_to_back_up(home: Path, monkeypatch: Any) -> None:
-    http = _studio(monkeypatch, "--store", "plain.sqlite")
-    access.add_user(_ctx(http), "boss", "super_admin")
-    assert _browser(http, "boss").get("/api/session").json()["back_up_key"] is None
-    _ctx(http).close()
-
-
-#: The home folder outside the tests, where Playwright may have its browsers
-_HOME = str(Path.home())
-
-
-@needs_browser
-def test_the_notice_about_the_key(home: Path, monkeypatch: Any) -> None:
-    http = _studio(monkeypatch)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))  # the key stays there
-    monkeypatch.setenv("HOME", _HOME)
-    ctx = _ctx(http)
-    access.add_user(ctx, "boss", "super_admin")
-    link = access.login_link(ctx, "boss").path
-    with _serving(http.app) as url:
-        found = in_browser(
-            url,
-            f"""
-            await open({json.dumps(link)});
-            const notice = page.locator("#key-notice .notice");
-            await notice.waitFor();
-            const text = await notice.innerText();
-            if ({json.dumps(os.environ.get("STUDIO_SHOTS", ""))}) await page.screenshot({{ path: {json.dumps(os.environ.get("STUDIO_SHOTS", "") + "/key.png")} }});
-            await open("#/settings");
-            await notice.waitFor();
-            await notice.getByRole("button", {{ name: "I have a copy" }}).click();
-            await notice.waitFor({{ state: "detached" }});
-            await page.reload();
-            await until(async () => (await page.locator("#me").innerHTML()).includes("boss"));
-            return {{ text, left: await notice.count() }};
-            """,
-        )
-    assert str(key_file()) in found["text"] and "store key --show" in found["text"]
-    assert key_file().read_text().strip() not in found["text"]
-    assert found["left"] == 0
-
-
-def test_a_missing_key_is_named_and_never_replaced(
-    home: Path, monkeypatch: Any, capsys: Any
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    kept = key_file().read_text()
-    key_file().unlink()
-    capsys.readouterr()
-    for command in (["studio"], ["runs", "list"], ["users", "list"], ["store", "key"]):
-        with pytest.raises(SystemExit):
-            cli.main(command)
-        said = capsys.readouterr().err
-        assert str(key_file()) in said, command
-        if command != ["store", "key"]:
-            assert "workflow_status.sqlite" in said, command
-        assert not key_file().exists(), command
-    key_file().write_text("ab" * 32)
-    with pytest.raises(SystemExit):
-        cli.main(["runs", "list"])
-    assert "isn't that of" in capsys.readouterr().err
-    key_file().write_text(kept)
-    cli.main(["runs", "list"])
-
-
-def test_the_variable_wins_and_store_key_shows_it(
-    home: Path, monkeypatch: Any, capsys: Any
-) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    capsys.readouterr()
-    cli.main(["store", "key"])
-    assert str(key_file()) in capsys.readouterr().out
-    cli.main(["store", "key", "--show"])
-    assert capsys.readouterr().out == key_file().read_text()
-    monkeypatch.setenv(KEY_VARIABLE, "cd" * 32)
-    cli.main(["store", "key"])
-    assert KEY_VARIABLE in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        cli.main(["runs", "list"])
-
-
-def test_a_key_that_others_can_read_is_put_right(home: Path, monkeypatch: Any, caplog: Any) -> None:
-    _ctx(_studio(monkeypatch)).close()
-    key_file().chmod(0o644)
-    cli.main(["runs", "list"])
-    assert key_file().stat().st_mode & 0o077 == 0 and "Others could read" in caplog.text
-
-
-def test_a_second_project_uses_the_same_key(home: Path, monkeypatch: Any, capsys: Any) -> None:
+def test_several_projects(home: Path, monkeypatch: Any) -> None:
     cli.main(["init", "--served", "a"])
-    key = key_file().read_text()
     cli.main(["init", "--served", "b"])
-    assert key_file().read_text() == key
     assert load_settings(Path("a/studio.json")).store == "sqlcipher:///studio.sqlite"
     with pytest.raises(SystemExit):
         cli.main(["init", "--served", "a"])
@@ -459,7 +97,6 @@ def test_projects_of_earlier_versions_open_unchanged(home: Path, monkeypatch: An
     with open_store(folder / "workflow_status.sqlite") as plain:
         assert plain.count("runs") == 1
     assert (folder / "access.sqlite").read_bytes().startswith(b"SQLite format 3")
-    assert not key_file().exists()
 
 
 @pytest.mark.parametrize("with_settings", [False, True])
@@ -490,7 +127,7 @@ def test_the_container_needs_a_key(home: Path, monkeypatch: Any, capsys: Any) ->
         _studio(monkeypatch, *settings)
     said = capsys.readouterr().err
     assert str(secret) in said and "openssl rand -hex 32" in said and "sqlite:///" in said
-    assert list(Path("data").iterdir()) == [] and not key_file().exists()
+    assert list(Path("data").iterdir()) == []
     secret.write_text("ef" * 32)
     _ctx(_studio(monkeypatch, *settings)).close()
     monkeypatch.setenv(KEY_VARIABLE, "file:/nowhere")  # or without encryption
@@ -514,7 +151,7 @@ def test_without_the_package_the_command_line_says_so(home: Path) -> None:
             env=environment,
         )
         assert done.returncode == 2 and "studio extra" in done.stderr, done.stderr
-    assert not key_file().exists() and not Path("x/studio.json").exists()
+    assert not Path("x/studio.json").exists()
 
 
 def test_a_project_with_files_is_for_one_person(home: Path, monkeypatch: Any) -> None:

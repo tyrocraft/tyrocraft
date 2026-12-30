@@ -98,7 +98,6 @@ async def log_out(
         limited=False,
         by_proxy=False,
         claim_requests=False,
-        back_up_key=None,
     )
 
 

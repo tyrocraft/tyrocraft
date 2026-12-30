@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unlock · Workflow Studio</title>
+  <link rel="icon" href="data:,">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="icons.js" defer></script>
+  <script src="unlock.js" defer></script>
+</head>
+<body>
+  <header>
+    <span class="brand"><span class="brand-mark" aria-hidden="true"><svg data-icon="workflow" aria-hidden="true"></svg></span>Workflow Studio</span>
+    <div class="bar-side">
+    <button id="theme" type="button" class="icon theme-toggle">
+      <svg class="i system" data-icon="monitor" aria-hidden="true"></svg>
+      <svg class="i light" data-icon="sun" aria-hidden="true"></svg>
+      <svg class="i dark" data-icon="moon" aria-hidden="true"></svg>
+    </button>
+    </div>
+  </header>
+  <main id="view" tabindex="-1">
+    <h1 id="title">Enter the key of your data</h1>
+    <form id="unlock" class="login-form" hidden>
+      <p id="why">The data of this Studio is encrypted. The Studio needs the key at each start and keeps it only in memory. After that, you log in with your account.</p>
+      <div id="new" class="new-key" hidden>
+        <p>Your project will be encrypted with this new key:</p>
+        <code id="made" tabindex="0"></code>
+        <button type="button" id="copy">Copy</button>
+        <p><strong>Put it into a password manager now.</strong> It isn't kept on this computer: the Studio asks for it at each start, and without it nobody can read the data any more or restore it.</p>
+        <p class="muted">You can also use the key of another project of yours.</p>
+      </div>
+      <p id="hint" class="notice warning" hidden></p>
+      <label><span id="label">Key</span><input id="key" type="password" autocomplete="off" required spellcheck="false" aria-describedby="about error"></label>
+      <p class="muted" id="about">64 digits and letters from a to f. It isn't your personal token, which starts with <code>tyro_</code>.</p>
+      <p class="error" id="error" role="alert"></p>
+      <button type="submit" class="primary" id="send">Unlock</button>
+    </form>
+    <p id="state" role="status"></p>
+  </main>
+</body>
+</html>

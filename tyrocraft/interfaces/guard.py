@@ -261,7 +261,7 @@ class LoginGuard:
                 await self.app(scope, receive, send)
             return  # there are no websockets
         path = scope["path"].removeprefix(scope.get("root_path", ""))
-        send = _safely(send, no_store=path.startswith("/api/"))
+        send = send_safely(send, no_store=path.startswith("/api/"))
         mcp = path == "/mcp"
         if not (mcp or path.startswith("/api/") or path == "/openapi.json"):
             await self.app(scope, receive, send)
@@ -426,8 +426,8 @@ def _refuse(error: ApplicationError) -> JSONResponse:
     return JSONResponse({"error": error.message, **(error.details or {})}, status)
 
 
-def _safely(send: Send, no_store: bool) -> Send:
-    async def send_safely(message: Message) -> None:
+def send_safely(send: Send, no_store: bool) -> Send:
+    async def send_it(message: Message) -> None:
         if message["type"] == "http.response.start":
             headers = MutableHeaders(scope=message)
             headers.setdefault("X-Frame-Options", "DENY")
@@ -438,7 +438,7 @@ def _safely(send: Send, no_store: bool) -> Send:
                 headers.setdefault("Cache-Control", "no-store")
         await send(message)
 
-    return send_safely
+    return send_it
 
 
 class TokenGuard:

@@ -1,7 +1,6 @@
 """The PostgreSQL store: the suites of the other engines, and what only it has."""
 
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -956,13 +955,9 @@ def test_the_command_line(project: AppContext, tmp_path: Path, capsys: Any) -> N
     said = capsys.readouterr().err
     assert "needs --settings" in said and "pg_dump" in said
     target = f"sqlcipher:///{tmp_path / 'copy.sqlite'}"
-    os.environ["TYROCRAFT_STORE_KEY"] = "ab" * 32
-    try:
-        cli.main(["store", "copy", *settings, target])
-        with open_store(target) as copied:
-            assert copied.count("project_settings") == 1
-    finally:
-        del os.environ["TYROCRAFT_STORE_KEY"]
+    cli.main(["store", "copy", *settings, target])
+    with open_store(target) as copied:
+        assert copied.count("project_settings") == 1
     with pytest.raises(Invalid, match="in use"):
         assets.copy_store(project, project.store)
 

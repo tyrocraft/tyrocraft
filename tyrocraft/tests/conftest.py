@@ -8,7 +8,8 @@ from tyrocraft.application import access
 
 # Tests must not find or change the keys and tokens of whoever runs them
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="tyrocraft-tests-")
-os.environ.pop("TYROCRAFT_STORE_KEY", None)
+# Nobody can enter the key of an encrypted store; test_store_key.py is about that
+os.environ["TYROCRAFT_STORE_KEY"] = "ab" * 32
 # Many tests with several users are about something else than what kind of project it is
 access.FILE_PROJECT_USERS = 1000
 

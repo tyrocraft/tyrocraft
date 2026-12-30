@@ -47,7 +47,6 @@ from ..core.nosql_engine import (
     store_exists,
     store_file,
 )
-from ..core.sqlcipher_engine import kept_for_user, key_place
 from ..core.user_folder import only_one_process
 from . import addresses, models, uses, visibility
 from .errors import (
@@ -465,10 +464,12 @@ class Access:
         user_id: str,
         made_with: Optional[str] = None,
         only_from: Optional[List[str]] = None,
+        code: Optional[str] = None,
     ) -> Tuple[str, str]:
         """A code that logs the user in once, and until when it works. ``made_with``: the ID of
-        their token that made it, with which the login ends. ``only_from``: where it works."""
-        code, store = secrets.token_urlsafe(32), self.store(create=True)
+        their token that made it, with which the login ends. ``only_from``: where it works. ``code``: a
+        random one that they have already."""
+        code, store = code or secrets.token_urlsafe(32), self.store(create=True)
         assert store is not None
         until = (now() + LINK_LASTS).isoformat()
         with store.transaction():
@@ -965,30 +966,14 @@ def claims_by_default(ctx: "AppContext") -> bool:
 
 
 def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> models.Session:
-    """Keep what the caller wants by default. Raises ``Unauthorized`` without a login,
-    ``BadRequest`` if they say nothing, ``Forbidden``."""
+    """Keep what the caller wants by default. Raises ``Unauthorized`` without a login."""
     person, store = caller(), ctx.access.store()
     if person.user_id is None or store is None:
         raise Unauthorized("Log in first: this is kept with your user")
     if person.limited:
         raise TokenLimited("A limited token can't change what is kept with your user")
-    wanted = asked.model_dump(exclude_none=True)
-    if not wanted:
-        raise BadRequest("Send claim_requests or key_backed_up")
-    if asked.key_backed_up is not None and not person.super_admin:
-        raise Forbidden("Only super admins are asked to back up the key")
-    store.update_one("users", {"user_id": person.user_id}, wanted)
+    store.update_one("users", {"user_id": person.user_id}, {"claim_requests": asked.claim_requests})
     return whoami(ctx)
-
-
-def _key_to_back_up(ctx: "AppContext") -> Optional[str]:
-    """Where the key of the encrypted store is, if the caller should be told to keep a copy."""
-    person = caller()
-    if not person.super_admin or person.limited or not ctx.store.startswith(SQLCIPHER_SCHEME):
-        return None
-    if not kept_for_user() or ctx.access.user(person.name).get("key_backed_up"):
-        return None
-    return key_place()
 
 
 def whoami(ctx: "AppContext") -> models.Session:
@@ -1005,7 +990,6 @@ def whoami(ctx: "AppContext") -> models.Session:
             limited=False,
             by_proxy=False,
             claim_requests=False,
-            back_up_key=None,
         )
     return models.Session(
         login=ctx.login,
@@ -1017,7 +1001,6 @@ def whoami(ctx: "AppContext") -> models.Session:
         by_proxy=person.by_proxy,
         claim_requests=claims_by_default(ctx),
         runs_of_others=visibility.rule(ctx),
-        back_up_key=_key_to_back_up(ctx),
     )
 
 

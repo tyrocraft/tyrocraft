@@ -29,6 +29,7 @@ import asyncio
 import json
 import os
 import queue
+import secrets
 import shlex
 import signal
 import socket
@@ -53,7 +54,11 @@ NEEDS_STUDIO = 'This command needs the studio extra: pip install -e ".[studio]" 
 def main(argv: Optional[List[str]] = None) -> None:
     """Parse the command line and run the chosen command."""
     parser = build_parser()
-    _run(parser, parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    from .core.sqlcipher_engine import ask_with
+
+    ask_with(_ask_in_terminal if _at_terminal() else None)
+    _run(parser, args)
 
 
 def _positive_int(value: str) -> int:
@@ -245,16 +250,18 @@ def build_parser() -> argparse.ArgumentParser:
     backing_up.add_argument("target", type=Path, help="The new file")
     _add_project_choice(backing_up)
     showing = store_actions.add_parser(
-        "key", help="Say where the key of this account's encrypted stores is"
+        "key", help="Say where the key of this account's encrypted stores comes from"
     )
     what = showing.add_mutually_exclusive_group()
-    what.add_argument("--show", action="store_true", help="Print the key itself")
+    what.add_argument("--show", action="store_true", help="Print the key itself, if it is kept")
     what.add_argument(
         "--to-keychain",
         action="store_true",
-        help="Move it from its file to the keychain of the operating system (extra: keychain)",
+        help="Keep it in the keychain of the operating system (extra: keychain)",
     )
-    what.add_argument("--to-file", action="store_true", help="Move it from there to its file")
+    what.add_argument(
+        "--from-keychain", action="store_true", help="Delete it there: you are asked for it again"
+    )
     init = commands.add_parser(
         "init", help="Start a project: a folder with a workflow, an example input and settings"
     )
@@ -338,9 +345,24 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(args.host, args.host)
     address = f"[{host}]" if ":" in host else host
     os.environ.setdefault(MCP_URL_VARIABLE, f"http://{address}:{args.port}/mcp")
-    app = _studio_app(parser, args)
-    print(f"Workflow Studio on http://{args.host}:{args.port}")
     url = f"http://{address}:{args.port}"
+    # With a trusted proxy, the address of the connection itself counts
+    options: Dict[str, Any] = {"host": args.host, "port": args.port}
+    if args.trusted_proxy:
+        options["proxy_headers"] = False
+    unlocked: List[str] = []  # the code of the link with which somebody entered the key
+    from .core.nosql_engine import SQLCIPHER_SCHEME, StoreKeyError, store_file
+    from .core.sqlcipher_engine import ask_with, store_key
+
+    ask_with(partial(_ask_in_browser, args, url, options, unlocked))
+    app = _studio_app(parser, args)
+    if (store := app.state.ctx.store).startswith(SQLCIPHER_SCHEME):  # also if its file is missing
+        try:
+            store_key(store_file(store))
+        except StoreKeyError as e:
+            parser.error(str(e))
+    ask_with(None)  # from now on, the Studio has the port
+    print(f"Workflow Studio on http://{args.host}:{args.port}")
     stopped = _Stopped()
     keeper = threading.Thread(target=_keep_token, args=(app.state.ctx, url, stopped), daemon=True)
 
@@ -354,11 +376,9 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     with _cleaning_up(end_token):
         if not args.no_login:
-            _show_login(parser, app.state.ctx, url, args.no_browser)
-        # With a trusted proxy, the address of the connection itself counts
-        options: Dict[str, Any] = {"proxy_headers": False} if args.trusted_proxy else {}
+            _show_login(parser, app.state.ctx, url, args.no_browser, *unlocked)
         started = (lambda: None) if args.no_login else keeper.start
-        _serve(app, started, stopped.set, host=args.host, port=args.port, **options)
+        _serve(app, started, stopped.set, **options)
 
 
 def _serve(
@@ -392,19 +412,49 @@ def _serve(
         sys.exit(3)  # as uvicorn.run
 
 
-def _show_login(parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool) -> None:
-    """Log whoever starts the Studio in: open their browser with a one-time link, or print it."""
+def _ask_in_browser(
+    args: argparse.Namespace, url: str, options: Dict[str, Any], unlocked: List[str], question: Any
+) -> str:
+    """Ask for the key of encrypted stores on a page, at the Studio's address, before it starts.
+    ``unlocked`` gets the code of the link that whoever entered it came with."""
+    try:
+        from .studio.unlock import ask_for_key
+    except ImportError as e:
+        sys.exit(f"{e}\n{NEEDS_STUDIO}")
+    code = secrets.token_urlsafe(32)
+    link = f"{url}/#/login/{code}"
+    what = "Make the key of your new project" if question.new else "Enter the key of your data"
+    print(f"{what} in the browser, to start the Studio: {link}", flush=True)
+    _open_browser(url, link, args.no_browser)
+    key, with_code = ask_for_key(question, code, args.allowed_host, not args.no_login, **options)
+    if with_code:
+        unlocked.append(code)
+    return key
+
+
+def _show_login(
+    parser: argparse.ArgumentParser, ctx: Any, url: str, no_browser: bool, code: str = ""
+) -> None:
+    """Log whoever starts the Studio in: open their browser with a one-time link, or print it.
+    ``code``: that of the link they have open already, which logs them in now."""
     from .application.access import local_user
 
     try:
         user = local_user(ctx)
         if user is None:
             parser.error("a Studio with a login needs a store in a file, or --no-login")
-        code, _ = ctx.access.add_link(user["user_id"])
+        made, _ = ctx.access.add_link(user["user_id"], code=code or None)
     except (OSError, sqlite3.Error, ValueError) as e:  # e.g. a folder that can only be read
         parser.error(f"users can't be kept in {ctx.access.location} ({e}): make it writable")
-    link = f"{url}/#/login/{code}"
+    if code:
+        return  # the page goes on to it
+    link = f"{url}/#/login/{made}"
     print(f"Log in as {user['name']} (once, in the next minutes): {link}", flush=True)
+    _open_browser(url, link, no_browser)
+
+
+def _open_browser(url: str, link: str, no_browser: bool) -> None:
+    """Open ``link`` once the server at ``url`` answers."""
     if no_browser or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return  # a service, a container, a script
 
@@ -1125,19 +1175,92 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
 
 
 def _show_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """``store key``: where the key is, or the key; or move it."""
+    """``store key``: where the key comes from, or the key; or keep it in the keychain."""
+    from .core import sqlcipher_engine as stores
     from .core.nosql_engine import StoreKeyError
-    from .core.sqlcipher_engine import key_place, move_to_file, move_to_keychain, store_key
 
     try:
-        if args.to_keychain:
-            move_to_keychain()
-        elif args.to_file:
-            move_to_file()
-        key = store_key()
-    except (StoreKeyError, OSError) as e:
+        place = stores.key_place()
+        if (args.to_keychain or args.from_keychain) and os.environ.get(stores.KEY_VARIABLE):
+            parser.error(f"the key comes from {stores.KEY_VARIABLE}: unset it first")
+        if args.from_keychain and place:
+            if not _at_terminal():
+                parser.error("--from-keychain asks for the key: run it in a terminal")
+            _say("To show that you have a copy of the key, enter it.")
+            stores.remove_from_keychain(_read_key())
+        elif args.to_keychain and not place:
+            stores.move_to_keychain(stores.store_key(_encrypted_store()))
+        elif args.show:
+            if not place:
+                parser.error("the key isn't kept on this computer: whoever enters it has it")
+            print(stores.store_key())
+            return
+        place = stores.key_place()
+    except (StoreKeyError, OSError, ValueError) as e:
         parser.error(str(e))
-    print(key if args.show else f"The key of your encrypted stores is in {key_place()}")
+    print(
+        f"The key of your encrypted stores is in {place}"
+        if place
+        else "The key of your encrypted stores isn't kept on this computer: the Studio and "
+        "commands in a terminal ask for it"
+    )
+
+
+def _encrypted_store() -> Optional[Path]:
+    """The encrypted store of the project here or in the home folder, to check a key with."""
+    from .application.project_settings import SETTINGS_FILE, home_settings, load_settings
+    from .core.nosql_engine import SQLCIPHER_SCHEME, resolve_store, store_file
+
+    for path in (Path(SETTINGS_FILE), home_settings()):
+        store = resolve_store(path.parent, load_settings(path).store) or ""
+        if store.startswith(SQLCIPHER_SCHEME) and Path(store_file(store)).is_file():
+            return Path(store_file(store))
+    return None
+
+
+def _at_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+def _say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def _read_key() -> str:
+    from getpass import getpass
+
+    try:
+        return getpass("Key of your data (not shown): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        _say("")
+        sys.exit(130)
+
+
+def _ask_in_terminal(question: Any) -> str:
+    """Ask for the key of encrypted stores (``sqlcipher_engine.ask_with``)."""
+    from .core.sqlcipher_engine import earlier_key_file, earlier_key_hint
+
+    made = secrets.token_hex(32) if question.new else None
+    if earlier := earlier_key_file():
+        _say(f"{earlier_key_hint(earlier)}.")
+    if made:
+        _say(
+            f"{question.path} will be encrypted. This is a new key for it:\n\n  {made}\n\n"
+            "Put it into a password manager now. It isn't kept on this computer: you enter it at "
+            "each start, and without it nobody can read the data. If you have a key from another "
+            "project, you can use that one instead."
+        )
+    # Where nothing can tell whether a key is right, a mistyped one would do: ask twice
+    before = made
+    while True:
+        key = _read_key()
+        if problem := question.problem(key):
+            _say(problem)
+        elif key == before or not (question.new or question.path is None):
+            return key
+        else:
+            _say("Enter it again." if made is None else "This isn't the new key. To use it, again:")
+            before = key
 
 
 def _back_up_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

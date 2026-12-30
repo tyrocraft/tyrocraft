@@ -25,7 +25,7 @@ A project with files (`tyrocraft init`) is for one person: a second user needs a
 
 ## Logging in with the browser
 
-`tyrocraft studio` creates the first super admin, named like your account, and opens the browser logged in, so locally there is nothing to type. Where it can't open one (a container, a service, `--no-browser`), it only prints the link. Such a link works once, for 15 minutes; `tyrocraft users link alex` makes one for anybody. Others paste a token once, at `#/login`, or log in at a [proxy of your organisation](deployment.md#behind-the-login-of-your-organisation).
+`tyrocraft studio` creates the first super admin, named like your account, and opens the browser logged in, so locally there is nothing to type but the [key of an encrypted project](stores.md#encrypted-stores). Where it can't open one (a container, a service, `--no-browser`), it only prints the link. Such a link works once, for 15 minutes; `tyrocraft users link alex` makes one for anybody. Others paste a token once, at `#/login`, or log in at a [proxy of your organisation](deployment.md#behind-the-login-of-your-organisation).
 
 - The browser gets a session, not the token: a cookie that scripts can't read. The session ends after 12 hours without use, after 30 days at the latest, with *Log out*, and when the user is disabled or the token it began with is revoked or expires. It has the limits of that token.
 - If it ends while you fill in a form, the page asks for the login and keeps what you typed.
