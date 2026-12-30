@@ -1129,6 +1129,21 @@ def test_a_server_that_only_checks_logins_is_known_too(prod: AppContext) -> None
         access.create_token(other, "x", "alex", expires="never")
 
 
+def test_a_file_whose_store_isnt_there_yet_blocks_no_tokens(prod: AppContext) -> None:
+    assert prod.settings_path is not None
+    file = prod.settings_path.with_name("third.json")
+    file.write_text(json.dumps({"store": "third.sqlite", "assets": "store"}))
+    looks = AppContext.from_settings(settings_path=file, reads=True)
+    assert access.list_users(looks).users
+    looks.close()
+    assert not file.with_name("third.sqlite").exists()
+    assert access.create_token(prod, "x", "alex", expires="never")
+    with _opened(file) as other:
+        _limit(other, 5)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(prod, "x", "alex", expires="never")
+
+
 def test_a_deleted_settings_file_blocks_no_tokens(prod: AppContext) -> None:
     assert prod.settings_path is not None
     file = prod.settings_path.with_name("third.json")

@@ -74,6 +74,10 @@ def note_file(ctx: "AppContext", users: NoSQLEngine) -> None:
     if not is_database(ctx.store):
         name = {"file": path.resolve().name}
         if not users.find_one(SETTINGS_FILES, name):
+            try:  # as another process reads it
+                latest_limits(StudioSettings(), path, ":memory:", ctx.run_store)
+            except SettingsError:  # its store isn't there yet: that would keep all from new tokens
+                return
             with users.transaction():
                 if not users.find_one(SETTINGS_FILES, name):
                     users.insert(SETTINGS_FILES, name)
