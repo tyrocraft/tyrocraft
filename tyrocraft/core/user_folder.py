@@ -25,6 +25,8 @@ def write_private(path: Path, text: str, replace: bool = True) -> bool:
     new = path.with_name(f".{path.name}.{os.getpid()}")
     with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
         out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
     try:
         if replace:
             os.replace(new, path)
@@ -34,6 +36,13 @@ def write_private(path: Path, text: str, replace: bool = True) -> bool:
         return False
     finally:
         new.unlink(missing_ok=True)
+    if sys.platform != "win32":  # the new name, too, survives a power cut
+        with contextlib.suppress(OSError):  # some file systems can't
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
     return True
 
 

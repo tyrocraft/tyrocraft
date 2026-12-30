@@ -13,11 +13,12 @@ import logging
 import os
 import re
 import secrets
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Iterator, Optional, Union
 
 from .nosql_engine import SQLCIPHER_SCHEME, SQLITE_SCHEME, SQLiteEngine, StoreKeyError
-from .user_folder import config_folder, write_private
+from .user_folder import config_folder, only_one_process, write_private
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,9 @@ _IN_KEYCHAIN = re.compile(r"keychain:([0-9a-f]{16})")
 KEYCHAIN_SERVICE = "tyrocraft"
 #: Keys that this process read from the keychain, by entry: asking takes long, or asks the user
 _read: Dict[str, str] = {}
+#: The key that this process read last from each file: it goes on with it when the key is moved,
+#: as it may run where there is no keychain
+_from_file: Dict[Path, str] = {}
 _PLAIN_HEADER = b"SQLite format 3\x00"
 
 
@@ -42,12 +46,12 @@ def key_file() -> Path:
 def key_place() -> str:
     """Where the key comes from: what the variable names, or the file."""
     given = os.environ.get(KEY_VARIABLE, "").strip()
-    if given.startswith("file:"):
-        return f"the file {given.removeprefix('file:')}, which {KEY_VARIABLE} names"
-    if given:
+    if given and not given.startswith("file:"):
         return KEY_VARIABLE
-    entry = _entry()
-    return f"the system's keychain, as {KEYCHAIN_SERVICE} {entry}" if entry else str(key_file())
+    path = Path(given.removeprefix("file:")) if given else key_file()
+    if entry := _entry(path):
+        return f"the system's keychain, as {KEYCHAIN_SERVICE} {entry}"
+    return f"the file {path}, which {KEY_VARIABLE} names" if given else str(path)
 
 
 def kept_for_user() -> bool:
@@ -75,17 +79,19 @@ def store_key() -> str:
         except (OSError, ValueError) as e:
             reason = e.strerror if isinstance(e, OSError) else "it isn't text"
             raise StoreKeyError(f"{source} can't be read: {reason}. {_HOW}") from None
-        if path == key_file() and (named := _IN_KEYCHAIN.fullmatch(given)):
-            return _from_keychain(named[1])
+        if named := _IN_KEYCHAIN.fullmatch(given):
+            return _from_file.get(path) or _from_keychain(named[1], path)
+        if _KEY.fullmatch(given):
+            _from_file[path] = given
     if not _KEY.fullmatch(given):
         raise StoreKeyError(f"{source} has no valid key: it has 64 hexadecimal digits (0-9, a-f)")
     return given
 
 
-def _entry() -> Optional[str]:
+def _entry(path: Path) -> Optional[str]:
     """The keychain entry that the key's file names, if it does."""
     try:
-        named = _IN_KEYCHAIN.fullmatch(key_file().read_text(encoding="ascii").strip())
+        named = _IN_KEYCHAIN.fullmatch(path.read_text(encoding="ascii").strip())
     except (OSError, ValueError):
         return None
     return named[1] if named else None
@@ -101,7 +107,9 @@ def _keychain() -> Any:
             'keychain, or pip install -e ".[studio,keychain]", in a checkout'
         ) from e
     try:
-        usable = keyring.get_keyring().priority >= 1  # below: none, or one that doesn't encrypt
+        ring = keyring.get_keyring()
+        # Below 1: none, or a file of its own. A chain of several always says 10
+        usable = max((r.priority for r in getattr(ring, "backends", [ring])), default=0) >= 1
     except Exception as e:  # each backend has its own
         raise StoreKeyError(f"The system's keychain can't be used: {type(e).__name__}") from None
     if not usable:
@@ -111,7 +119,7 @@ def _keychain() -> Any:
     return keyring
 
 
-def _from_keychain(entry: str) -> str:
+def _from_keychain(entry: str, path: Path) -> str:
     if entry not in _read:
         name = f"{KEYCHAIN_SERVICE} {entry}"
         try:
@@ -124,7 +132,7 @@ def _from_keychain(entry: str) -> str:
             ) from None
         if not key or not _KEY.fullmatch(key):
             raise StoreKeyError(
-                f"The system's keychain has no key as {name}, which {key_file()} names. If you "
+                f"The system's keychain has no key as {name}, which {path} names. If you "
                 f"have a copy of the key, put it into this file, or set {KEY_VARIABLE} to it"
             )
         _read[entry] = key
@@ -143,22 +151,32 @@ def move_to_keychain() -> bool:
 
     Raises:
         StoreKeyError: There is no key or no keychain, or it can't keep the key
+        OSError: The file can't be written; the key stays in it
     """
-    key = _movable_key()
-    if _entry():
-        return False
-    keyring, entry = _keychain(), secrets.token_hex(8)
-    try:
-        keyring.set_password(KEYCHAIN_SERVICE, entry, key)
-        kept = keyring.get_password(KEYCHAIN_SERVICE, entry)
-    except Exception as e:  # locked, refused; each backend has its own
-        raise StoreKeyError(
-            f"The system's keychain didn't take the key ({type(e).__name__}): it stays in its file"
-        ) from None
-    if kept != key:
-        raise StoreKeyError("The system's keychain didn't keep the key: it stays in its file")
-    write_private(key_file(), f"keychain:{entry}\n")
-    return True
+    with _moving() as path:
+        key = _movable_key()
+        if _entry(path):
+            return False
+        keyring, entry = _keychain(), secrets.token_hex(8)
+        try:
+            try:
+                keyring.set_password(KEYCHAIN_SERVICE, entry, key)
+                kept = keyring.get_password(KEYCHAIN_SERVICE, entry)
+            except Exception as e:  # locked, refused; each backend has its own
+                raise StoreKeyError(
+                    f"The system's keychain didn't take the key ({type(e).__name__}): "
+                    "it stays in its file"
+                ) from None
+            if kept != key:
+                raise StoreKeyError(
+                    "The system's keychain didn't keep the key: it stays in its file"
+                )
+            write_private(path, f"keychain:{entry}\n")
+        except BaseException:
+            if _entry(path) != entry:
+                _delete_entry(keyring, entry)
+            raise
+        return True
 
 
 def move_to_file() -> bool:
@@ -166,21 +184,41 @@ def move_to_file() -> bool:
 
     Raises:
         StoreKeyError: The key can't be read
+        OSError: The file can't be written; the key stays in the keychain
     """
-    key, entry = _movable_key(), _entry()
-    if not entry:
-        return False
-    write_private(key_file(), f"{key}\n")
+    with _moving() as path:
+        key, entry = _movable_key(), _entry(path)
+        if not entry:
+            return False
+        write_private(path, f"{key}\n")
+        try:
+            keyring = _keychain()
+        except StoreKeyError:
+            keyring = None
+        _delete_entry(keyring, entry)
+        return True
+
+
+@contextmanager
+def _moving() -> Iterator[Path]:
+    """The key's file, itself if it is a link to one, while no other process moves the key."""
+    path = key_file().resolve()
+    if not path.is_file():
+        store_key()  # says what is missing
+    with only_one_process(path.with_name(f".{path.name}.lock")):
+        yield path
+
+
+def _delete_entry(keyring: Any, entry: str) -> None:
     try:
-        _keychain().delete_password(KEYCHAIN_SERVICE, entry)
+        keyring.delete_password(KEYCHAIN_SERVICE, entry)
     except Exception as e:  # the key is in the file all the same
         logger.warning(
-            "The entry %s %s stays in the system's keychain: %s",
+            "The entry %s %s may still be in the system's keychain, with the key: %s",
             KEYCHAIN_SERVICE,
             entry,
             type(e).__name__,
         )
-    return True
 
 
 #: What to do without a key

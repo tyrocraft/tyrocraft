@@ -17,6 +17,7 @@ pytest.importorskip("starlette")
 import keyring  # noqa: E402
 from keyring.backend import KeyringBackend  # noqa: E402
 from keyring.backends import fail  # noqa: E402
+from keyring.backends.chainer import ChainerBackend  # noqa: E402
 from keyring.errors import KeyringLocked  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
@@ -110,6 +111,7 @@ def test_a_super_admin_is_told_to_back_up_the_key_until_they_did(
     assert told(alex) is None and told(TestClient(http.app)) is None
     assert boss.put("/api/session", json={"claim_requests": True}).json()["back_up_key"]
     assert boss.put("/api/session", json={}).status_code == 400
+    assert alex.put("/api/session", json={"key_backed_up": True}).status_code == 403
     assert boss.put("/api/session", json={"key_backed_up": "x"}).status_code in (400, 422)
     answer = boss.put("/api/session", json={"key_backed_up": True}).json()
     assert answer["back_up_key"] is None and answer["claim_requests"] is True
@@ -148,13 +150,19 @@ class _Keychain(KeyringBackend):
         del self.kept[service, username]
 
 
+def _another_process() -> None:
+    sqlcipher_engine._read.clear()
+    sqlcipher_engine._from_file.clear()
+
+
 @pytest.fixture
 def keychain(monkeypatch: Any) -> Iterator[_Keychain]:
     backend, before = _Keychain(), keyring.get_keyring()
-    monkeypatch.setattr(sqlcipher_engine, "_read", {})
+    _another_process()
     keyring.set_keyring(backend)
     yield backend
     keyring.set_keyring(before)
+    _another_process()
 
 
 def test_the_key_moves_to_the_keychain_and_back(
@@ -184,7 +192,9 @@ def test_the_key_moves_to_the_keychain_and_back(
     cli.main(["runs", "list"])
 
 
-@pytest.mark.parametrize("broken", ["set", "get", "forgets", "none", "plain", "not installed"])
+@pytest.mark.parametrize(
+    "broken", ["set", "get", "forgets", "none", "plain", "chain", "not installed"]
+)
 def test_a_keychain_that_fails_leaves_the_key_in_its_file(
     home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain, broken: str
 ) -> None:
@@ -195,6 +205,10 @@ def test_a_keychain_that_fails_leaves_the_key_in_its_file(
         keyring.set_keyring(fail.Keyring())
     elif broken == "plain":  # as keyrings.alt, which writes a file
         monkeypatch.setattr(_Keychain, "priority", 0.5)
+    elif broken == "chain":  # of several that write files
+        monkeypatch.setattr(_Keychain, "priority", 0.5)
+        monkeypatch.setattr(ChainerBackend, "backends", [keychain, keychain])
+        keyring.set_keyring(ChainerBackend())
     elif broken == "not installed":
         monkeypatch.setitem(sys.modules, "keyring", None)
     with pytest.raises(SystemExit):
@@ -202,6 +216,7 @@ def test_a_keychain_that_fails_leaves_the_key_in_its_file(
     said = capsys.readouterr().err
     assert "keychain" in said and key.strip() not in said
     assert key_file().read_text() == key
+    assert not keychain.kept  # no entry is left
     cli.main(["runs", "list"])
 
 
@@ -213,7 +228,7 @@ def test_a_key_that_the_keychain_doesnt_give_is_never_replaced(
     key = key_file().read_text()
     cli.main(["store", "key", "--to-keychain"])
     marker = key_file().read_text()
-    sqlcipher_engine._read.clear()  # another process
+    _another_process()
     if lost == "entry":
         keychain.kept.clear()
     elif lost == "locked":
@@ -233,6 +248,58 @@ def test_a_key_that_the_keychain_doesnt_give_is_never_replaced(
         assert key_file().read_text() == marker, command
     key_file().write_text(key)  # the copy that somebody kept
     cli.main(["runs", "list"])
+
+
+def test_a_running_studio_goes_on_when_the_key_is_moved(
+    home: Path, monkeypatch: Any, keychain: _Keychain
+) -> None:
+    http = _studio(monkeypatch, "--no-login")
+    assert http.get("/api/runs").status_code == 200
+    code = "import sys; from tyrocraft.core.sqlcipher_engine import key_file, write_private\n"
+    code += "write_private(key_file(), 'keychain:' + '0' * 16)"  # as a command that moved it
+    subprocess.run([sys.executable, "-c", code], check=True)
+    keychain.broken = "get"  # it runs where the keychain is locked
+    assert http.get("/api/runs").status_code == 200
+    _ctx(http).close()
+
+
+def test_the_file_behind_a_link_is_changed(
+    home: Path, monkeypatch: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key, kept = key_file().read_text(), home / "kept.key"
+    key_file().rename(kept)
+    key_file().symlink_to(kept)
+    cli.main(["store", "key", "--to-keychain"])
+    assert key_file().is_symlink() and "keychain:" in kept.read_text()
+    cli.main(["store", "key", "--to-file"])
+    assert key_file().is_symlink() and kept.read_text() == key
+
+
+def test_a_variable_that_names_the_file_follows_it_to_the_keychain(
+    home: Path, monkeypatch: Any, capsys: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    key = key_file().read_text()
+    cli.main(["store", "key", "--to-keychain"])
+    other = key_file().parent / ".." / "tyrocraft" / "store.key"
+    monkeypatch.setenv(KEY_VARIABLE, f"file:{other}")
+    _another_process()
+    capsys.readouterr()
+    cli.main(["store", "key", "--show"])
+    assert capsys.readouterr().out == key
+    cli.main(["store", "key"])
+    assert "keychain" in capsys.readouterr().out
+
+
+def test_a_file_that_cant_be_written_leaves_no_entry(
+    home: Path, monkeypatch: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    monkeypatch.setattr(sqlcipher_engine, "write_private", Mock(side_effect=PermissionError("no")))
+    with pytest.raises(SystemExit):
+        cli.main(["store", "key", "--to-keychain"])
+    assert not keychain.kept
 
 
 def test_the_variable_isnt_moved(
@@ -255,7 +322,7 @@ def test_an_entry_that_cant_be_deleted_is_named(
     cli.main(["store", "key", "--to-keychain"])
     keychain.broken = "delete"
     cli.main(["store", "key", "--to-file"])
-    assert key_file().read_text() == key and "stays in the system's keychain" in caplog.text
+    assert key_file().read_text() == key and "may still be in the system's keychain" in caplog.text
 
 
 def test_a_store_without_encryption_has_no_key_to_back_up(home: Path, monkeypatch: Any) -> None:
@@ -265,9 +332,15 @@ def test_a_store_without_encryption_has_no_key_to_back_up(home: Path, monkeypatc
     _ctx(http).close()
 
 
+#: The home folder outside the tests, where Playwright may have its browsers
+_HOME = str(Path.home())
+
+
 @needs_browser
 def test_the_notice_about_the_key(home: Path, monkeypatch: Any) -> None:
     http = _studio(monkeypatch)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))  # the key stays there
+    monkeypatch.setenv("HOME", _HOME)
     ctx = _ctx(http)
     access.add_user(ctx, "boss", "super_admin")
     link = access.login_link(ctx, "boss").path

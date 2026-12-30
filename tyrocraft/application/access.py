@@ -966,7 +966,7 @@ def claims_by_default(ctx: "AppContext") -> bool:
 
 def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> models.Session:
     """Keep what the caller wants by default. Raises ``Unauthorized`` without a login,
-    ``BadRequest`` if they say nothing."""
+    ``BadRequest`` if they say nothing, ``Forbidden``."""
     person, store = caller(), ctx.access.store()
     if person.user_id is None or store is None:
         raise Unauthorized("Log in first: this is kept with your user")
@@ -975,6 +975,8 @@ def set_preferences(ctx: "AppContext", asked: models.PreferencesRequest) -> mode
     wanted = asked.model_dump(exclude_none=True)
     if not wanted:
         raise BadRequest("Send claim_requests or key_backed_up")
+    if asked.key_backed_up is not None and not person.super_admin:
+        raise Forbidden("Only super admins are asked to back up the key")
     store.update_one("users", {"user_id": person.user_id}, wanted)
     return whoami(ctx)
 
