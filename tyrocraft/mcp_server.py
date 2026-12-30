@@ -85,12 +85,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resources import FunctionResource
 from mcp.server.mcpserver.tools import Tool
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_REQUEST, CallToolResult, TextContent, ToolAnnotations
 from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, Field
 
 from tyrocraft import __version__
-from tyrocraft.application.errors import ApplicationError, NotFound
+from tyrocraft.application.errors import ApplicationError, NotFound, Unauthorized
 from tyrocraft.application.models import dump
 from tyrocraft.application.runs import DRY_RUN_TAG, given_task
 from tyrocraft.interfaces.client.protocol import AsyncClient
@@ -490,9 +491,18 @@ class _Server(MCPServer):
         """The tools of the offer, then its workflows that are valid now."""
         offer = self._offer()
         tools = [tool for tool in await super().list_tools() if offer.has(tool)]
-        return tools + [tool for _, tool in (await self._workflow_tools(offer)).values()]
+        try:
+            workflows = await self._workflow_tools(offer)
+        except Unauthorized as e:
+            raise MCPError(INVALID_REQUEST, e.message) from e
+        return tools + [tool for _, tool in workflows.values()]
 
     async def _workflow_tools(self, offer: Offer) -> Dict[str, Tuple[str, MCPTool]]:
+        """The offer's workflows by the names of their tools, each with its file.
+
+        Raises:
+            Unauthorized: The sender's login has ended, so that none could be read
+        """
         if READ_ONLY in offer.sets:
             return {}
         own = {tool.name for tool in await super().list_tools()}
@@ -500,6 +510,8 @@ class _Server(MCPServer):
         for file in offer.workflows:
             try:
                 workflow = dump(await self._client.get_workflow(file))
+            except Unauthorized:
+                raise
             except Exception as e:  # deleted since, or unusual: the other tools stay
                 logger.warning("The workflow %s can't be offered as a tool: %s", file, e)
                 continue
@@ -520,7 +532,10 @@ class _Server(MCPServer):
         own = {tool.name: tool for tool in await super().list_tools()}
         if name in own and offer.has(own[name]):
             return await super().call_tool(name, arguments, context)
-        workflows = await self._workflow_tools(offer)
+        try:
+            workflows = await self._workflow_tools(offer)
+        except Unauthorized as e:
+            raise tool_error(e) from e
         if name in workflows:
             file, tool = workflows[name]
             dry_run = _wants_dry_run(name, tool.input_schema, arguments)
@@ -529,7 +544,7 @@ class _Server(MCPServer):
             content: List[Any] = [TextContent(type="text", text=text)]
             return CallToolResult(content=content, structured_content=result)
         if name not in own and offer.workflows:
-            try:  # an ended login hides every workflow: say that, not that the tool doesn't exist
+            try:  # a lost role hides every workflow: say that, not that the tool doesn't exist
                 await self._client.list_workflows()
             except ApplicationError as e:
                 raise tool_error(e) from e
