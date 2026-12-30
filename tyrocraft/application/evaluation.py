@@ -546,7 +546,7 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
     if report["nothing_learned"]:
         names = ", ".join(report["nothing_learned"])
         lines += [f"**Nothing was learned**, so there is nothing to compare: {names}.", ""]
-    if report["left_out"]:
+    if report.get("left_out"):
         names = ", ".join(report["left_out"])
         lines += [f"**No answer** in these training cases, so they taught nothing: {names}.", ""]
     if report["cases"]:
