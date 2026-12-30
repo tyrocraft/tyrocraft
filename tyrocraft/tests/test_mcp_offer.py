@@ -15,19 +15,26 @@ from mcp import Client  # noqa: E402
 from mcp.shared.exceptions import MCPError  # noqa: E402
 
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import Unauthorized, Unavailable  # noqa: E402
+from tyrocraft.application.errors import (  # noqa: E402
+    Forbidden,
+    NotFound,
+    Unauthorized,
+    Unavailable,
+)
 from tyrocraft.application.project_settings import (  # noqa: E402
     StudioSettings,
     load_settings,
     save_settings,
 )
 from tyrocraft.application.roles import Caller, acting_as  # noqa: E402
-from tyrocraft.interfaces.client import AsyncLocalClient  # noqa: E402
+from tyrocraft.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
 from tyrocraft.mcp_server import (  # noqa: E402
+    NO_ROLE,
     READ_ONLY,
     TOOL_SETS,
     Offer,
     _arguments,
+    _explained,
     build_server,
 )
 from tyrocraft.studio import create_app  # noqa: E402
@@ -171,7 +178,96 @@ def test_a_run_that_cant_be_followed_any_more_is_named(folder: Path) -> None:
     result = _call_as(folder, again, runs.append, "single_task_summary", {"text": "Some text."})
     [run_id] = runs
     assert result.is_error and run_id in result.content[0].text
-    assert "Not found" in result.content[0].text
+    assert NO_ROLE in result.content[0].text
+
+
+@pytest.mark.parametrize(
+    "tool", ["single_task_summary", "no_such_tool", "get_workflows", "get_workflow_definition"]
+)
+def test_a_lost_role_is_named_not_a_missing_tool(folder: Path, tool: str) -> None:
+    arguments = {"get_workflows": {}, "get_workflow_definition": {"file": SUMMARY}}
+    result = _call_as(
+        folder, lambda: Caller("ann"), print, tool, arguments.get(tool, {"text": "Some text."})
+    )
+    assert result.is_error and NO_ROLE in result.content[0].text
+
+
+def test_a_list_of_tools_names_a_lost_role(folder: Path) -> None:
+    lost = _call_as(folder, lambda: Caller("ann"), print, None, {})
+    assert isinstance(lost, MCPError) and lost.message == NO_ROLE
+    # A run knows its group: it gets the reason as it is
+    lost = _call_as(folder, lambda: Caller("ann", run_id="r"), print, None, {})
+    assert isinstance(lost, MCPError) and "has no role in the group (any more)" in lost.message
+
+
+@pytest.mark.parametrize("studio", [True, False])
+def test_a_lost_role_is_named_over_the_api(studio: bool) -> None:
+    """``tyrocraft mcp --server URL --workflow-tool FILE``; a wrong address isn't about roles."""
+    import httpx
+
+    body = {"error": "Not found"} if studio else {"detail": "Not Found"}
+
+    async def scenario() -> Any:
+        http = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404, json=body)),
+            base_url="http://studio",
+        )
+        async with AsyncHttpClient(http=http) as client:
+            offer = Offer(workflows=[SUMMARY])
+            async with Client(build_server(client, None, lambda: offer)) as c:
+                called = (await c.call_tool("get_runs", {})).content[0].text
+                try:
+                    return await _names(c), called
+                except MCPError as e:
+                    return e.message, called
+
+    listed, called = asyncio.run(scenario())
+    if studio:
+        assert listed == NO_ROLE and NO_ROLE in called
+    else:
+        assert "get_workflows" in listed and "Not Found" in called
+
+
+def test_a_file_that_cant_be_read_leaves_the_other_tools(folder: Path) -> None:
+    (folder / "workflows" / "broken.json").write_text("{")
+
+    async def scenario() -> Any:
+        ctx = AppContext.from_settings(folder / "s.sqlite", folder / "workflows")
+        async with AsyncLocalClient(ctx) as client:
+            get, listing, asked = client.get_workflow, client.list_workflows, []
+
+            async def get_workflow(file: str) -> Any:
+                if file == "forbidden.json":
+                    raise Forbidden("No permission to read forbidden.json")
+                return await get(file)
+
+            async def list_workflows() -> Any:
+                asked.append(1)
+                return await listing()
+
+            client.get_workflow = get_workflow  # type: ignore[method-assign]
+            client.list_workflows = list_workflows  # type: ignore[method-assign]
+            files = ["gone.json", "forbidden.json", "broken.json", "gone_too.json", SUMMARY]
+            offer = Offer(workflows=files)
+            async with Client(build_server(client, None, lambda: offer)) as c:
+                names = await _names(c)
+                count = len(asked)
+                missing = await c.call_tool("get_execution_status", {"run_id": "nosuch"})
+                return names, count, missing.content[0].text
+
+    names, count, missing = asyncio.run(scenario())
+    assert "get_workflows" in names and "single_task_summary" in names
+    assert count == 1  # however many files are missing
+    assert "nosuch" in missing and NO_ROLE not in missing
+
+
+def test_a_failure_while_asking_for_the_role_keeps_the_first_error() -> None:
+    class Failing:
+        async def list_workflows(self) -> Any:
+            raise Unavailable("The Studio didn't answer")
+
+    first = NotFound("No workflow file 'gone.json'")
+    assert asyncio.run(_explained(Failing(), first)) is first  # type: ignore[arg-type]
 
 
 def test_the_studio_offers_what_its_settings_say_but_all_to_its_own_runs(folder: Path) -> None:

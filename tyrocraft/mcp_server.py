@@ -91,7 +91,7 @@ from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, Field
 
 from tyrocraft import __version__
-from tyrocraft.application.errors import ApplicationError, NotFound, Unauthorized
+from tyrocraft.application.errors import ApplicationError, Forbidden, NotFound, Unauthorized
 from tyrocraft.application.models import dump
 from tyrocraft.application.runs import DRY_RUN_TAG, given_task
 from tyrocraft.interfaces.client.protocol import AsyncClient
@@ -413,6 +413,29 @@ def tool_error(error: ApplicationError) -> ToolError:
     return ToolError(error.message + (f": {'; '.join(errors)}" if errors else ""))
 
 
+#: Doesn't tell which: whoever has no role in a group doesn't learn whether it exists
+NO_ROLE = "You have no role in this group (any more), or there is no such group"
+
+
+async def _explained(client: AsyncClient, error: ApplicationError) -> ApplicationError:
+    """``error``, or what is behind it: without a role in the group, everything is "Not found".
+
+    Every role may list the workflows, so if that is refused, too, ``error`` isn't about what the
+    request named."""
+    if not isinstance(error, (NotFound, Forbidden)):
+        return error
+    try:
+        await client.list_workflows()
+    except NotFound as e:
+        if e.message == "Not found":  # else e.g. the answer of a server that isn't a Studio
+            return NotFound(NO_ROLE)
+    except (Forbidden, Unauthorized) as e:
+        return e
+    except Exception as e:  # says nothing about the role
+        logger.warning("Can't tell whether the sender still has a role: %s", e)
+    return error
+
+
 #: What a tool does to the project, for clients that ask before a call. Explicit, as a tool
 #: without hints counts as destructive. ``open_world_hint``: runs call models and other tools
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -493,7 +516,7 @@ class _Server(MCPServer):
         tools = [tool for tool in await super().list_tools() if offer.has(tool)]
         try:
             workflows = await self._workflow_tools(offer)
-        except Unauthorized as e:
+        except ApplicationError as e:
             raise MCPError(INVALID_REQUEST, e.message) from e
         return tools + [tool for _, tool in workflows.values()]
 
@@ -501,18 +524,23 @@ class _Server(MCPServer):
         """The offer's workflows by the names of their tools, each with its file.
 
         Raises:
-            Unauthorized: The sender's login has ended, so that none could be read
+            ApplicationError: The sender's login or role has ended, so that none could be read
         """
         if READ_ONLY in offer.sets:
             return {}
         own = {tool.name for tool in await super().list_tools()}
         found: Dict[str, Tuple[str, MCPTool]] = {}
+        may_read = False
         for file in offer.workflows:
             try:
                 workflow = dump(await self._client.get_workflow(file))
             except Unauthorized:
                 raise
             except Exception as e:  # deleted since, or unusual: the other tools stay
+                if isinstance(e, (NotFound, Forbidden)) and not may_read:
+                    if (reason := await _explained(self._client, e)) is not e:
+                        raise reason from e
+                    may_read = True  # it is about this file: ask only once
                 logger.warning("The workflow %s can't be offered as a tool: %s", file, e)
                 continue
             name = re.sub(
@@ -534,7 +562,7 @@ class _Server(MCPServer):
             return await super().call_tool(name, arguments, context)
         try:
             workflows = await self._workflow_tools(offer)
-        except Unauthorized as e:
+        except ApplicationError as e:
             raise tool_error(e) from e
         if name in workflows:
             file, tool = workflows[name]
@@ -547,7 +575,7 @@ class _Server(MCPServer):
             try:  # a lost role hides every workflow: say that, not that the tool doesn't exist
                 await self._client.list_workflows()
             except ApplicationError as e:
-                raise tool_error(e) from e
+                raise tool_error(await _explained(self._client, e)) from e
         reason = "isn't offered by this server's settings" if name in own else "doesn't exist"
         raise ToolError(f"The tool {name} {reason}")
 
@@ -564,10 +592,11 @@ class _Server(MCPServer):
                     break
                 await asyncio.sleep(WAIT_POLL_SECONDS / 2)
         except ApplicationError as e:
+            error = tool_error(await _explained(self._client, e))
             if started is None:
-                raise tool_error(e) from e
+                raise error from e
             lost = f"The run {started.run_id} was started but can't be followed here"
-            raise ToolError(f"{lost}: {tool_error(e)}") from e
+            raise ToolError(f"{lost}: {error}") from e
         status = _status(run, None, self._studio)
         if run["status"] in ("failed", "cancelled"):
             raise ToolError(f"The run {run['run_id']} {run['status']}: {status['error']}")
@@ -726,7 +755,7 @@ def build_server(  # noqa: C901
         try:
             return dump(await operation(*args))
         except ApplicationError as e:
-            raise tool_error(e) from e
+            raise tool_error(await _explained(client, e)) from e
 
     tools: List[Tool] = []
 

@@ -581,7 +581,7 @@ def test_a_waiting_tool_stops_when_the_role_is_taken(ctx: AppContext, monkeypatc
             timeout=40,
         )
         taking.join()
-    assert "Not found" in answer.text and time.monotonic() - started < 10
+    assert "You have no role in this group" in answer.text and time.monotonic() - started < 10
 
 
 def _lookups(monkeypatch: Any) -> threading.Semaphore:
@@ -648,7 +648,7 @@ def test_mcp_over_http_acts_for_the_sender_as_they_are_now(
         if late == "the end":
             ending.join()
     assert '"isError":true' in answer.text and time.monotonic() - started < 10
-    expected = "Not found" if ends == "role" else "token"
+    expected = "You have no role in this group" if ends == "role" else "token"
     assert expected in answer.text, answer.text
     assert runs.get_run(sales, ctx.run_id).status == "suspended"  # type: ignore[attr-defined]
 
