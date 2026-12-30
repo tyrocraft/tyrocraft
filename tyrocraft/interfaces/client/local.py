@@ -50,7 +50,7 @@ class LocalClient(Client):
             person = replace(person.again(), again=person.again)
         try:
             person.check(call.operation, self.ctx.group)
-            with acting_as(person), acting_in(self.ctx):
+            with acting_as(person), acting_in(self.ctx, call.operation):
                 return call.local(self.ctx)
         except Forbidden:
             refused()

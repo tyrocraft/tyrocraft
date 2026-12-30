@@ -169,7 +169,7 @@ tyrocraft runs list --group sales
 - **The address names the group**: `?group=sales` with the API and with `/mcp`, `--group` with commands. Without it, it is `default`. Each MCP client is set up for one group.
 - **Workers:** `tyrocraft worker` executes the runs of all groups, also of new ones; with `--group`, those of one. The setting `max_jobs` counts per group; `--max-server-jobs` limits all of them together. When several groups start runs at once, there can be a few more for a moment.
 - **Copying a workflow** to another group (`tyrocraft workflows copy FILE GROUP`) needs the role `creator` there. The copy brings the schemas and prompts it uses.
-- **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it. A request to it that is still under way leaves nothing behind; what it can no longer do is answered with 404.
+- **Deleting a group** asks for its name, stops its runs and removes its data for good, and the roles and tokens for it. A request to it that is still under way leaves nothing behind in it and is answered with 404, also if another process deletes the group. What changes something else, such as a token or a copy to another group, stays done and is answered so. An export of its assets to files is answered with 404 too, but the files stay.
 - **If a group's store is damaged**, the others go on. `tyrocraft groups list` tells super admins which one it is, and why.
 - **Backups** are per group: `tyrocraft store backup --group sales TARGET`.
 - **The log of the server** holds what belongs to no group, once there are several. Super admins read it with `tyrocraft logs --source server`.

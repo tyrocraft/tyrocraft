@@ -33,9 +33,10 @@ from tyrocraft.application.errors import (  # noqa: E402
     Unavailable,
 )
 from tyrocraft.application.project_settings import SettingsError  # noqa: E402
-from tyrocraft.application.roles import acting_as  # noqa: E402
+from tyrocraft.application.roles import OPERATIONS, WITHOUT_LOGIN, acting_as  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store, same_store  # noqa: E402
 from tyrocraft.interfaces.api import base  # noqa: E402
+from tyrocraft.interfaces.client import LocalClient  # noqa: E402
 from tyrocraft.interfaces.client.protocol import Operations  # noqa: E402
 from tyrocraft.interfaces.commands import RENDER  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
@@ -559,6 +560,100 @@ def test_a_copy_to_a_group_that_is_deleted_meanwhile(
     asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
     answer = http.post("/api/workflow-copies", json=asked)
     assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+@pytest.fixture
+def elsewhere(ctx: AppContext) -> Iterator[AppContext]:
+    """The same server in another process: it doesn't close what ``ctx`` has open."""
+    other = AppContext.from_settings(settings_path=ctx.settings_path)
+    yield other
+    other.close()
+
+
+def _deleted_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, ctx: AppContext, other: AppContext, where: Any, name: str
+) -> None:
+    """Another process deletes the group sales right before ``where.name``, which succeeds, as
+    writing to a deleted file does."""
+    project = ctx.groups.open(ctx.groups.find("sales"))
+    known = getattr(where, name)
+
+    def later(*args: Any, **options: Any) -> Any:
+        assert args[0] is project
+        monkeypatch.setattr(where, name, known)
+        Context().run(groups.delete_group, other, "sales", "sales")
+        return known(*args, **options)
+
+    monkeypatch.setattr(where, name, later)
+
+
+def test_a_copy_to_a_group_that_another_process_deletes(
+    ctx: AppContext, elsewhere: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_elsewhere(monkeypatch, ctx, elsewhere, workflows, "save_workflow")
+    asked = {"file": "prebuilt:templates/single_task_summary.json", "to_group": "sales"}
+    answer = http.post("/api/workflow-copies", json=asked)
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_a_change_to_a_group_that_another_process_deletes(
+    ctx: AppContext,
+    elsewhere: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    login: bool,
+) -> None:
+    ctx, http = _server(ctx, request, login)
+    template = http.get("/api/workflows/prebuilt:templates/single_task_summary.json/export")
+    _deleted_elsewhere(monkeypatch, ctx, elsewhere, workflows, "save_workflow")
+    answer = http.post("/api/workflows/w.json?group=sales", json=template.json())
+    assert (answer.status_code, "deleted meanwhile" in answer.text) == (404, True), answer.text
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_a_change_over_mcp_to_a_group_that_another_process_deletes(
+    ctx: AppContext,
+    elsewhere: AppContext,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    login: bool,
+) -> None:
+    pytest.importorskip("mcp")
+    ctx, http = _server(ctx, request, login)
+    template = http.get("/api/workflows/prebuilt:templates/single_task_summary.json/export")
+    given = {"file": "w.json", "workflow": template.json()}
+    call = {"name": "save_workflow", "arguments": given}
+    with TestClient(http.app, headers=http.headers) as served:
+        _deleted_elsewhere(monkeypatch, ctx, elsewhere, workflows, "save_workflow")
+        answer = served.post(
+            "/mcp?tools=all&group=sales",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"accept": "application/json, text/event-stream"},
+        )
+    assert "deleted meanwhile" in answer.text, answer.text
+
+
+def test_what_is_not_in_the_group_stays_done(ctx: AppContext) -> None:
+    """Deleting a group on its own page, above all."""
+    known = {*OPERATIONS, *WITHOUT_LOGIN}
+    assert groups.NOT_IN_GROUP <= known
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    answer = http.post("/api/groups/sales/delete?group=sales", json={"confirm": "sales"})
+    assert (answer.status_code, answer.json()) == (200, {"deleted": True}), answer.text
+    groups.create_group(ctx, "sales")
+    client = LocalClient(ctx.groups.open(ctx.groups.find("sales")))
+    assert client.delete_group("sales", "sales").deleted
+
+
+def test_a_new_token_is_shown_although_the_group_goes(
+    ctx: AppContext, elsewhere: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http = _bearer(ctx, access.create_token(ctx, "t", "boss").token)
+    _deleted_elsewhere(monkeypatch, ctx, elsewhere, access, "create_token")
+    answer = http.post("/api/tokens?group=sales", json={"name": "x"})
+    assert answer.status_code == 201 and _works(ctx, answer.json()["token"]), answer.text
 
 
 def test_a_copy_does_not_bring_the_folder_back(
