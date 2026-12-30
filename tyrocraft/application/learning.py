@@ -7,10 +7,11 @@ By default the report is made to be shared: no names, prompts, lessons or data.
 """
 
 import json
+import logging
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Sequence
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence
 
 from .. import __version__
 from ..core import analytics, decisions
@@ -30,6 +31,8 @@ from .context import AppContext
 from .models import LearningReport
 
 Record = Dict[str, Any]
+
+logger = logging.getLogger(__name__)
 
 #: What makes a project count as proof that learning is ready (#42)
 GOAL_WEEKS, GOAL_DECISIONS, GOAL_ACCEPTED = 8, 20, 0.5
@@ -53,7 +56,7 @@ def learning_report(ctx: AppContext, names: bool = False) -> LearningReport:
     """How long the project has used learning, whether lessons and applied improvements help,
     and what people decided; ``names``: also for each workflow, by its ID."""
     options = ctx.lessons_options()
-    with ctx.status() as status:
+    with ctx.status(everything=True) as status:  # totals, whoever asks
         found = _report(status, options, names)
     return LearningReport.model_validate({**found, "markdown": _as_markdown(found)})
 
@@ -71,7 +74,7 @@ def _report(status: WorkflowStatusLogger, options: Record, names: bool) -> Recor
         "certainty": options.get("certainty", analytics.DEFAULT_CERTAINTY),
     }
     own = _bundled()
-    ids = {str(r["workflow_id"]) for r in status.store.find(status.runs_collection, {})} - own
+    ids = set(status.store.distinct(status.runs_collection, "workflow_id")) - own
     used: Dict[str, List[Record]] = {}  # the executions that had memory, by workflow
     for workflow_id in sorted(ids):
         runs = analytics.last_runs(status, workflow_id, None)
@@ -110,10 +113,7 @@ def _report(status: WorkflowStatusLogger, options: Record, names: bool) -> Recor
 
 def _usage(executions: Sequence[Record]) -> Record:
     """Calendar weeks (UTC) in which steps ran with agent memory."""
-    times = sorted(
-        datetime.fromisoformat(n["started_at"]) for n in executions if n.get("started_at")
-    )
-    utc = [t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC) for t in times]
+    utc = sorted(t for n in executions if (t := _started(n)) is not None)
     return {
         "weeks": len({t.isocalendar()[:2] for t in utc}),
         "first": utc[0].date().isoformat() if utc else None,
@@ -121,6 +121,16 @@ def _usage(executions: Sequence[Record]) -> Record:
         "executions": len(executions),
         "runs": len({n["run_id"] for n in executions}),
     }
+
+
+def _started(node: Record) -> Optional[datetime]:
+    """When an execution started, in UTC (the store's times without a zone are)."""
+    try:
+        at = datetime.fromisoformat(node["started_at"])
+    except (KeyError, TypeError, ValueError):
+        logger.warning("Execution %s has no valid start: no week of use", node.get("node_run_id"))
+        return None
+    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
 def _lessons(executions: List[Record], thresholds: Record) -> Record:
@@ -144,15 +154,15 @@ def _improvements(
 
 def _effect(effect: Record, thresholds: Record) -> str:
     after, before = effect["after"], effect["before"]
-    if min(after["executions"], before["executions"]) < thresholds["min_executions"]:
+    if min(after["answered"], before["answered"]) < thresholds["min_executions"]:
         return TOO_EARLY
     if after["first_pass_rate"] is None or before["first_pass_rate"] is None:
         return TOO_EARLY
     low, high = newcombe_interval(
         after["first_pass_rate"],
-        after["executions"],
+        after["answered"],
         before["first_pass_rate"],
-        before["executions"],
+        before["answered"],
         z_score(thresholds["certainty"]),
     )
     return _EFFECTS[verdict(low, high, thresholds["delta"])]

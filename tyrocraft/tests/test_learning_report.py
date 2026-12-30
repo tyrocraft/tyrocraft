@@ -9,6 +9,7 @@ import pytest
 
 from tyrocraft.application import AppContext
 from tyrocraft.application.learning import learning_report
+from tyrocraft.application.roles import Caller, acting_as
 from tyrocraft.core.decisions import record_decision
 from tyrocraft.core.nosql_engine import open_store
 from tyrocraft.tests.test_analytics import START, Recorder, _task
@@ -145,3 +146,45 @@ def test_applied_improvements(
     counts = _report(rec, tmp_path)["improvements"]
     assert counts.pop("applied") == 2 and counts.pop("other") == 1
     assert {k for k, v in counts.items() if v} == {found}
+
+
+def test_executions_without_an_answer_dont_make_a_rate_surer(rec: Recorder, tmp_path: Path) -> None:
+    def runs(attempts: int) -> None:
+        _runs(rec, 4, "lessons", attempts)
+        for _ in range(96):
+            rec.run(
+                [{"node_id": "secret-step", "status": "skipped", "llm_attempts": None}],
+                workflow_id="secret-flow",
+            )
+
+    runs(2)
+    at = (START + timedelta(minutes=rec.runs + 30)).isoformat()
+    rec.runs += 60
+    runs(1)
+    _decide(rec, 1, True, "rules", about="recommendation", kind="prompt", at=at)
+    assert _report(rec, tmp_path)["improvements"]["too_early"] == 1
+
+
+def test_broken_records_dont_hide_the_others(rec: Recorder, tmp_path: Path) -> None:
+    _runs(rec, 2, "lessons")
+    store, status = rec.status.store, rec.status
+    store.insert(status.runs_collection, {"run_id": "broken", "status": "succeeded"})
+    store.update_one(status.nodes_collection, {"run_id": "run0"}, {"started_at": "yesterday"})
+    store.insert("workflow_decisions", {"decision_id": "broken"})
+    _decide(rec, 1, True, "rules")
+    report = _report(rec, tmp_path)
+    assert (report["usage"]["executions"], report["usage"]["weeks"]) == (2, 1)
+    assert report["decisions"][0]["decisions"] == 1
+
+
+def test_it_is_the_whole_projects_whoever_asks(rec: Recorder, tmp_path: Path) -> None:
+    _runs(rec, 1, "lessons")
+    _decide(rec, 1, True, "rules")
+    ctx = AppContext.from_settings(store_path=tmp_path / "status.sqlite")
+    ctx.settings.runs_of_others = "hidden"
+    try:
+        with acting_as(Caller("someone", "u1", groups={"default": "viewer"})):
+            report = learning_report(ctx)
+    finally:
+        ctx.close()
+    assert report.usage.executions == report.decisions[0].decisions == 1

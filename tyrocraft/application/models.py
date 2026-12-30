@@ -879,6 +879,9 @@ class NodeRates(Model):
     """How well a node did in some runs."""
 
     executions: int
+    answered: Optional[int] = Field(
+        None, description="The executions with answers of a model, which first_pass_rate is of"
+    )
     first_pass_rate: Optional[Number]
     failure_rate: Optional[Number]
     timed_runs: Optional[int] = Field(

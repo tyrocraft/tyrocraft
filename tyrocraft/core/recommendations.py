@@ -1490,7 +1490,7 @@ def _words(recommendation: Record) -> str:
 
 def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str, Any]:
     """The node's executions (all nodes' if the decision is on the whole workflow),
-    first-pass and failure rate in the :data:`EFFECT_RUNS` runs ``before`` a decision and
+    how many of them were ``answered``, first-pass and failure rate in the :data:`EFFECT_RUNS` runs ``before`` a decision and
     the first ones ``after`` it (rates None without executions).
 
     For ``speed`` also ``run_ms``, the median duration of the ``timed_runs`` among them:
@@ -1507,7 +1507,7 @@ def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str
     def kpis(runs: List[Record]) -> Dict[str, Any]:
         records = _node_records(status, runs)
         executions = [n for n in _finished(records) if decision.node_id in (None, n["node_id"])]
-        rates = _kpis(execution_kpis(executions, [], 1))
+        rates = _kpis(_segment(executions))
         if decision.kind != "speed":
             return rates
         times = _run_times(status, runs, records)
