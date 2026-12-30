@@ -50,6 +50,28 @@ STATE, RESULTS = "evaluation", "evaluation_results"
 BASELINE, VARIANT, TRAINING = "baseline", "variant", "training"
 #: Another answer than those of :mod:`~tyrocraft.core.lessons_effect`
 MIXED = "mixed"
+#: The kinds of evaluations: of lessons, and of what the improvement workflow suggests
+LESSONS, IMPROVEMENTS = "lessons", "improvements"
+#: What the report of a kind says
+_WORDS: Dict[str, Dict[str, Any]] = {
+    LESSONS: {
+        "titles": {MIXED: "Valid more often, but correct less often"},
+        "nothing": "Nothing was learned",
+        "sides": "*Without* and *With*: without and with the lessons from the training cases.",
+        "changes": "Lessons learned",
+    },
+    IMPROVEMENTS: {
+        "titles": {
+            HELP: "Suggestions help",
+            HARM: "Suggestions do harm",
+            MIXED: "Valid more often, but correct less often",
+        },
+        "nothing": "No suggestion was applied",
+        "sides": "*Without* and *With*: without and with the applied suggestions. Both sides have "
+        "lessons, and the same output schemas.",
+        "changes": "Suggestions",
+    },
+}
 #: The numbers of a run, those from 0 to 1 first
 RATES = {"first_try": "Valid at first try", "valid": "Valid in the end", "correct": "Correct"}
 AMOUNTS = {"attempts": "Answers", "tokens": "Tokens"}
@@ -161,9 +183,10 @@ def _load(folder: Path) -> CaseSet:
     return CaseSet(folder.name, definition, cases[TRAINING], cases["test"])
 
 
-def most_runs(case_sets: Sequence[CaseSet], repeat: int) -> int:
+def most_runs(case_sets: Sequence[CaseSet], repeat: int, kind: str = LESSONS) -> int:
     """The most runs that an evaluation of these cases takes."""
-    return sum(len(s.training) + 2 * repeat * len(s.test) for s in case_sets)
+    reviews = int(kind == IMPROVEMENTS)  # one of each workflow
+    return sum(len(s.training) + reviews + 2 * repeat * len(s.test) for s in case_sets)
 
 
 def problems(case_set: CaseSet, engine: WorkflowEngine) -> List[str]:
@@ -211,6 +234,89 @@ def matches(expected: Any, actual: Any) -> bool:
     return bool(expected == actual)
 
 
+class PartOfStore(NoSQLEngine):
+    """Collections of a store that only this part of it sees: their names have a prefix."""
+
+    def __init__(self, whole: NoSQLEngine, prefix: str):
+        self.whole, self.prefix = whole, prefix
+
+    def _of(self, collection: str) -> str:
+        return f"{self.prefix}{collection}"
+
+    def insert(self, collection: str, document: Record) -> str:
+        return self.whole.insert(self._of(collection), document)
+
+    def insert_many(
+        self, collection: str, documents: List[Record], keep_metadata: bool = False
+    ) -> List[str]:
+        return self.whole.insert_many(self._of(collection), documents, keep_metadata)
+
+    def find(
+        self,
+        collection: str,
+        query: Optional[Record] = None,
+        limit: Optional[int] = None,
+        skip: Optional[int] = None,
+    ) -> List[Record]:
+        return self.whole.find(self._of(collection), query, limit, skip)
+
+    def find_one(self, collection: str, query: Record) -> Optional[Record]:
+        return self.whole.find_one(self._of(collection), query)
+
+    def update(self, collection: str, query: Record, update_data: Record) -> int:
+        return self.whole.update(self._of(collection), query, update_data)
+
+    def update_one(self, collection: str, query: Record, update_data: Record) -> bool:
+        return self.whole.update_one(self._of(collection), query, update_data)
+
+    def delete(self, collection: str, query: Record) -> int:
+        return self.whole.delete(self._of(collection), query)
+
+    def delete_one(self, collection: str, query: Record) -> bool:
+        return self.whole.delete_one(self._of(collection), query)
+
+    def count(self, collection: str, query: Optional[Record] = None) -> int:
+        return self.whole.count(self._of(collection), query)
+
+    def drop_collection(self, collection: str) -> bool:
+        return self.whole.drop_collection(self._of(collection))
+
+    def list_collections(self) -> List[str]:
+        own = (c for c in self.whole.list_collections() if c.startswith(self.prefix))
+        return [name[len(self.prefix) :] for name in own]
+
+    def transaction(self) -> ContextManager[Any]:
+        return self.whole.transaction()
+
+    def snapshot(self) -> Optional[ContextManager[Any]]:
+        return self.whole.snapshot()
+
+    def undone(self, error: BaseException) -> bool:
+        return self.whole.undone(error)
+
+    def refresh(self) -> None:
+        self.whole.refresh()
+
+    def close(self) -> None:
+        """The whole store stays open: others use it."""
+
+
+class Ran(NamedTuple):
+    """What came out of a run."""
+
+    run_id: str
+    valid: bool
+    #: Whether the model answered, valid or not
+    answered: bool
+    output: Any
+    error: str
+    nodes: List[Record]
+
+    @property
+    def models(self) -> List[str]:
+        return sorted({n["model"] for n in self.nodes if n.get("model")})
+
+
 @dataclass
 class Evaluation:
     """Do lessons help? See the module.
@@ -230,7 +336,7 @@ class Evaluation:
     model: str
     repeat: int = DEFAULT_REPEAT
     base_url: Optional[str] = None
-    kind: str = field(default="lessons", init=False)
+    kind: str = field(default=LESSONS, init=False)
 
     def __post_init__(self) -> None:
         """
@@ -291,7 +397,7 @@ class Evaluation:
     @property
     def total(self) -> int:
         """The most runs that it takes; fewer if a workflow has nothing to learn."""
-        return most_runs(self.case_sets, self.repeat)
+        return most_runs(self.case_sets, self.repeat, self.kind)
 
     def run(self) -> Iterator[Progress]:
         """Do the runs that are missing, one per step; to stop, take no more steps.
@@ -302,6 +408,8 @@ class Evaluation:
         self._unanswered = 0
         for case_set in self.case_sets:
             yield from self._train(case_set)
+        for case_set in self.case_sets:
+            yield from self._prepare(case_set)
         for case_set in self.case_sets:
             yield from self._compare(case_set)
 
@@ -316,6 +424,10 @@ class Evaluation:
                 yield self._progress(f"{case_set.name}: learning")
         # From now on the lessons stay as they are, also if a case got no answer
         self._keep({"key": trained})
+
+    def _prepare(self, case_set: CaseSet) -> Iterator[Progress]:
+        """What another kind of evaluation does between learning and comparing."""
+        yield from ()
 
     def _compare(self, case_set: CaseSet) -> Iterator[Progress]:
         variants = self._variants(case_set)
@@ -335,7 +447,7 @@ class Evaluation:
         """The definition and memory of the baseline and the variant; None: nothing differs."""
         if not self._lessons(case_set):
             return None
-        definition = _always_with_lessons(case_set.definition)
+        definition = always_with_lessons(case_set.definition)
         return {
             BASELINE: (definition, NoLessons(self.store)),
             VARIANT: (definition, FrozenMemory(self.store)),
@@ -344,6 +456,14 @@ class Evaluation:
     def _lessons(self, case_set: CaseSet) -> List[str]:
         found = self.memory.lessons(case_set.definition["workflow_id"])
         return [f"{lesson['node_id']}: {lesson['lesson']}" for lesson in found]
+
+    def _changes(self, case_set: CaseSet) -> List[str]:
+        """What the variant has that the baseline hasn't, in words."""
+        return self._lessons(case_set)
+
+    def _spared(self, case_set: CaseSet) -> int:
+        """How many runs before the comparison turned out not to be needed."""
+        return 0
 
     def _engine(self, memory: NodeMemory) -> WorkflowEngine:
         return WorkflowEngine(
@@ -358,21 +478,12 @@ class Evaluation:
 
     def _run(self, key: List[Any], case: Record, definition: Record, memory: NodeMemory) -> None:
         """Run a case and keep what came out, unless the model gave no answer."""
-        # A run of its own for each try: an interrupted one leaves its records behind
-        run_id = f"{content_hash(json.dumps(key))[:12]}-{datetime.now(UTC).timestamp()}"
-        output, error = None, ""
-        try:
-            result = self._engine(memory).execute(definition, case["input"], run_id=run_id)
-            output, error = result.output if result.success else None, result.error or ""
-            valid = result.success
-        except Exception as e:  # one run that fails doesn't end the evaluation
-            valid, error = False, f"{type(e).__name__}: {e}"
-        nodes = self.store.find(self.status.nodes_collection, {"run_id": run_id})
-        causes = {n.get("error_cause") or n.get("error_type") for n in nodes if n.get("error")}
-        if not valid and not causes & _ANSWERED:
+        ran = self._execute(key, case["input"], definition, memory)
+        valid, nodes = ran.valid, ran.nodes
+        if not valid and not ran.answered:
             self._unanswered += 1
             if self._unanswered >= MAX_UNANSWERED:
-                raise ApplicationError(f"{MAX_UNANSWERED} runs in a row got no answer: {error}")
+                raise ApplicationError(f"{MAX_UNANSWERED} runs in a row got no answer: {ran.error}")
             return
         self._unanswered = 0
         tasks = [n for n in nodes if n.get("llm_attempts") is not None]
@@ -380,7 +491,7 @@ class Evaluation:
         self._keep(
             {
                 "key": json.dumps(key),
-                "run_id": run_id,
+                "run_id": ran.run_id,
                 "set": name,
                 "variant": variant,
                 "case": case_name,
@@ -388,14 +499,30 @@ class Evaluation:
                 "valid": valid,
                 "first_try": bool(valid and run_first_pass(nodes)),
                 "correct": (
-                    valid and matches(case["expected"], output) if "expected" in case else None
+                    valid and matches(case["expected"], ran.output) if "expected" in case else None
                 ),
                 "attempts": sum(n["llm_attempts"] for n in tasks),
                 "tokens": sum(n.get("total_tokens") or 0 for n in tasks),
                 "with_lessons": any(lessons_group(n) == LESSONS_GROUP for n in tasks),
-                "models": sorted({n["model"] for n in tasks if n.get("model")}),
+                "models": ran.models,
             },
         )
+
+    def _execute(
+        self, key: List[Any], given: Record, definition: Record, memory: NodeMemory
+    ) -> Ran:
+        # A run of its own for each try: an interrupted one leaves its records behind
+        run_id = f"{content_hash(json.dumps(key))[:12]}-{datetime.now(UTC).timestamp()}"
+        output = None
+        try:
+            result = self._engine(memory).execute(definition, given, run_id=run_id)
+            valid, error = result.success, result.error or ""
+            output = result.output if valid else None
+        except Exception as e:  # one run that fails doesn't end the evaluation
+            valid, error = False, f"{type(e).__name__}: {e}"
+        nodes = self.store.find(self.status.nodes_collection, {"run_id": run_id})
+        causes = {n.get("error_cause") or n.get("error_type") for n in nodes if n.get("error")}
+        return Ran(run_id, valid, valid or bool(causes & _ANSWERED), output, error, nodes)
 
     def _keep(self, result: Record) -> None:
         """Store what came out of a case once, also if another worker did the same run."""
@@ -411,11 +538,11 @@ class Evaluation:
         sets = {}
         for each in self.case_sets:
             compared = self._judged([row for row in cases if row["set"] == each.name])
-            lessons = self._lessons(each)
-            sets[each.name] = {**compared, "lessons": lessons}
-        skipped = [name for name, found in sets.items() if not found["lessons"]]
+            sets[each.name] = {**compared, "changes": self._changes(each)}
+        skipped = [each.name for each in self.case_sets if self._variants(each) is None]
         expected = self.total - sum(
-            2 * self.repeat * len(s.test) for s in self.case_sets if s.name in skipped
+            2 * self.repeat * len(s.test) * (s.name in skipped) + self._spared(s)
+            for s in self.case_sets
         )
         state = self.store.find_one(STATE, {}) or {}
         return {
@@ -427,7 +554,7 @@ class Evaluation:
             "runs": {"done": len(results), "expected": expected},
             "margin": DEFAULT_DELTA,
             "certainty": DEFAULT_CERTAINTY,
-            "nothing_learned": skipped,
+            "nothing_to_compare": skipped,
             "sets": sets,
             "cases": cases,
             "never_correct": [
@@ -451,11 +578,10 @@ class Evaluation:
     @property
     def titles(self) -> Dict[str, str]:
         """The answers in words."""
-        mixed = "Valid more often, but correct less often"
-        return {**TITLES, NOT_ENOUGH: "Not enough cases to tell", MIXED: mixed}
+        return {**TITLES, NOT_ENOUGH: "Not enough cases to tell", **_WORDS[self.kind]["titles"]}
 
 
-def _always_with_lessons(definition: Record) -> Record:
+def always_with_lessons(definition: Record) -> Record:
     """The definition without a control group of its own: the baseline is one."""
     config = definition.get("global_config") or {}
     memory = {**(config.get("memory") or {}), "control_share": 0}
@@ -529,17 +655,20 @@ def _table(numbers: Record) -> List[str]:
 def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
     """The report for people; with an ``earlier`` one, how the two differ."""
     settings, runs = report["settings"], report["runs"]
+    words = _WORDS[settings["evaluation"]]
     lines = [f"# {report['title']}", ""]
     if runs["done"] < runs["expected"]:
         lines += [f"**Incomplete:** {runs['done']} of {runs['expected']} runs are done.", ""]
-    if report["nothing_learned"]:
-        names = ", ".join(report["nothing_learned"])
-        lines += [f"**Nothing was learned**, so there is nothing to compare: {names}.", ""]
+    if report["nothing_to_compare"]:
+        names = ", ".join(report["nothing_to_compare"])
+        lines += [f"**{words['nothing']}**, so there is nothing to compare: {names}.", ""]
     if report["cases"]:
         lines += [*_table(report["numbers"]), ""]
     lines += [
+        words["sides"],
+        "",
         "Differences are in percentage points for rates. The answer goes by *Valid at first try*; "
-        "a clear drop of *Correct* rules out that lessons help. Each case counts once, however "
+        "a clear drop of *Correct* rules out that the change helps. Each case counts once, however "
         "often it ran. *Correct* only covers cases with expected values.",
         "",
         f"This holds for the model {', '.join(report['models']) or settings['model']} and these "
@@ -547,21 +676,21 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
         "",
         "## Workflows",
         "",
-        "| Workflow | Answer | Valid at first try: without | With | Lessons learned |",
+        f"| Workflow | Answer | Valid at first try: without | With | {words['changes']} |",
         "|---|---|---|---|---|",
     ]
     for name, found in report["sets"].items():
         first = found["numbers"]["first_try"]
         rates = [_number("first_try", first[side]) for side in (BASELINE, VARIANT)]
         lines.append(
-            f"| {name} | {found['title']} | {' | '.join(rates)} | {len(found['lessons'])} |"
+            f"| {name} | {found['title']} | {' | '.join(rates)} | {len(found['changes'])} |"
         )
     if report["never_correct"]:
-        lines += ["", "## Check these cases", "", "Never correct, with or without lessons: too "]
+        lines += ["", "## Check these cases", "", "Never correct, on both sides: too "]
         lines[-1] += "hard, or the expected values are wrong."
         lines += ["", *(f"- {case}" for case in report["never_correct"])]
-    lines += ["", "## Lessons", ""]
-    lines += [f"- {name}, {t}" for name, found in report["sets"].items() for t in found["lessons"]]
+    lines += ["", f"## {words['changes']}", ""]
+    lines += [f"- {name}, {t}" for name, found in report["sets"].items() for t in found["changes"]]
     lines += ["", "## Settings", "", *(f"- {line}" for line in _settings_lines(settings))]
     lines += [f"- started: {report['started_at']}", f"- reported: {report['reported_at']}"]
     if earlier is not None:

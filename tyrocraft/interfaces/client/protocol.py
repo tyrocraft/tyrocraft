@@ -1041,15 +1041,22 @@ class Operations:
         cases: Optional[List[str]] = None,
         model: Optional[str] = None,
         repeat: int = 3,
+        kind: str = "lessons",
     ) -> Call[models.EvaluationItem]:
         """``POST /api/analytics/evaluations``; ``runs`` confirms the most runs that it takes.
         Raises ``Unavailable``, ``NotFound``, ``Invalid``, ``Conflict``."""
         return Call(
-            lambda ctx: evaluations_uc.start_evaluation(ctx, runs, cases, model, repeat),
+            lambda ctx: evaluations_uc.start_evaluation(ctx, runs, cases, model, repeat, kind),
             models.EvaluationItem,
             "POST",
             "/api/analytics/evaluations",
-            body={"runs": runs, "cases": cases, "model": model, "repeat": repeat},
+            body={
+                "runs": runs,
+                "cases": cases,
+                "model": model,
+                "repeat": repeat,
+                "kind": kind,
+            },
         )
 
     @operation

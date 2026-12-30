@@ -33,7 +33,13 @@ async def start_evaluation(request: Request, ctx: Ctx) -> EvaluationItem:
     """Queue an evaluation. It costs answers of the model: ``runs`` confirms how many runs."""
     new = await request_model(request, StartEvaluationRequest)
     return await run_in_threadpool(
-        evaluations_uc.start_evaluation, ctx, new.runs, new.cases, new.model, new.repeat
+        evaluations_uc.start_evaluation,
+        ctx,
+        new.runs,
+        new.cases,
+        new.model,
+        new.repeat,
+        new.kind,
     )
 
 
