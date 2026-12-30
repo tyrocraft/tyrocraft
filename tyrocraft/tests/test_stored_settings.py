@@ -422,8 +422,45 @@ def test_own_settings_move_to_the_file_also_before_the_restart_with_a_new_store(
 ) -> None:
     ctx, other = _open(project), _open(project)
     uc.save_settings(ctx, {**ctx.settings.to_dict(), "store": "new.sqlite", "mcp": None})
+    restarted = _open(project)
+    assert restarted.store.endswith("new.sqlite")
     uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": "files", "max_jobs": 5})
-    other.refresh_settings(at_once=True)
-    assert other.settings.assets != "store" and other.settings.max_jobs == 5
+    for each in (other, restarted):
+        each.refresh_settings(at_once=True)
+        assert each.settings.assets != "store" and each.settings.max_jobs == 5
+    for each in (ctx, other, restarted):
+        each.close()
+
+
+def test_a_store_that_the_file_names_by_hand_keeps_another_projects_settings(
+    project: Path, tmp_path: Path
+) -> None:
+    other = _file(tmp_path / "b", store="b.sqlite", assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    ctx = _open(project)
+    kept = json.loads(project.read_text())
+    project.write_text(json.dumps({**kept, "store": str(tmp_path / "b" / "b.sqlite")}))
+    document = {**ctx.settings.to_dict(), "assets": "files", "mcp": None}
+    with pytest.raises(Conflict):
+        uc.save_settings(ctx, document)
+    uc.save_settings(ctx, document)
     ctx.close()
-    other.close()
+    assert _limit_of_jobs(other) == 8
+
+
+@pytest.mark.parametrize("broken", [True, False])
+def test_a_file_that_cant_be_read_ends_no_settings_in_the_store(
+    project: Path, tmp_path: Path, broken: bool
+) -> None:
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": None, "mcp": "mcp.json"})
+    ctx.close()
+    other = _file(tmp_path / "b", store=str(tmp_path / "s.sqlite"), assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    if broken:
+        project.write_text("{")
+    else:
+        project.unlink()
+    uc.save_settings(own, {**own.settings.to_dict(), "max_jobs": 4})
+    own.close()
+    assert (_limit_of_jobs(project), _limit_of_jobs(other)) == (4, 8)

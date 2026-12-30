@@ -12,13 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ContextManager, Dict, List, Optional, Tuple
 
 from ..core.availability import available_tools
 from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
-from ..core.nosql_engine import open_store, same_store
+from ..core.nosql_engine import NoSQLEngine, open_store, same_store, store_exists
 from . import project_settings, token_limits
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
@@ -287,6 +287,8 @@ def _save(
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
         base = None
+        if ctx.settings.assets != "store":  # only if the file says so now (_take_over)
+            ctx.settings_kept_here = False
         try:
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
@@ -492,15 +494,34 @@ def _confirmed() -> bool:
     return person.confirmed and person.super_admin and not person.limited
 
 
+def _store_after_restart(ctx: "AppContext") -> ContextManager[Optional[NoSQLEngine]]:
+    """The store that the settings file names, if the project moves there with the next restart."""
+    seen = ctx.settings_seen_in_file
+    location = seen.resolve_store(ctx.root, seen.store)
+    if location is None or same_store(location, ctx.store) or not store_exists(location):
+        return nullcontext()
+    return open_store(location, auto_create_dir=False)
+
+
 def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     """Write the settings where the project keeps them."""
     assert ctx.settings_path is not None
     make_folder = ctx.group == DEFAULT_GROUP
     if settings.assets != "store":
-        with ctx.run_store().transaction() if ctx.settings_kept_here else nullcontext():
+        if not ctx.settings_kept_here:  # those in the store, if any, are another project's
             project_settings.save_settings(ctx.settings_path, settings, make_folder)
-            if ctx.settings_kept_here:  # else those there are another project's
-                leave_store(ctx.run_store())
+            return
+        here = ctx.run_store()
+        with here.transaction(), _store_after_restart(ctx) as new:
+            project_settings.save_settings(ctx.settings_path, settings, make_folder)
+            mine = stored_settings(here)
+            leave_store(here)
+            if new is not None:
+                with new.transaction():
+                    copied = stored_settings(new)
+                    # Else another project's: the file may have been changed by hand
+                    if mine and copied and copied["settings"] == mine["settings"]:
+                        leave_store(new)
         ctx.settings_kept_here = False
         return
     location = settings.resolve_store(ctx.root, settings.store)
