@@ -278,7 +278,7 @@ def _save(
         settings_lock(ctx.settings_path, make_folder=ctx.group == DEFAULT_GROUP),
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
-        base = None
+        base, mine = None, ctx.settings
         try:
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
@@ -296,6 +296,10 @@ def _save(
             base = replace(base, **latest)
             saved = base if partial else ctx.settings
             hidden = [name for name in changed if getattr(saved, name) != getattr(now, name)]
+            if ctx.key_env_withheld:  # as in the store, which this would replace
+                hidden, ctx.key_env_withheld = [*hidden, "api_key_env"], False
+            if partial:
+                _check_server(document, changed, mine, ctx.settings)
             if hidden or (changed and not partial and replaces is None):
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
@@ -310,6 +314,20 @@ def _save(
         base, names_server = base or ctx.settings, "base_url" in document
         document = {**base.to_dict(), **document}
         return _save_settings(ctx, document, send_key, replaces, base, names_server)
+
+
+def _check_server(
+    document: Dict[str, Any], changed: List[str], mine: StudioSettings, now: StudioSettings
+) -> None:
+    """Raise ``Conflict`` if some settings are saved with only one of the server and its API key,
+    and another process has just changed them: the two needn't belong together."""
+    pair = ("base_url", "api_key_env")
+    meanwhile = any(name in changed or getattr(mine, name) != getattr(now, name) for name in pair)
+    if meanwhile and len([name for name in pair if name in document]) == 1:
+        raise Conflict(
+            "base_url or api_key_env changed meanwhile: load the settings again, and save both, "
+            "so that no server gets the key of another"
+        )
 
 
 def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings, StudioSettings]:
@@ -356,7 +374,7 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
     names = [name for name in taken if getattr(settings, name) != getattr(mine, name)]
     if names:
         # Not trusted: nobody confirmed that a new server gets the API key
-        ctx.apply(settings, trusted=False)
+        ctx.apply_changed(settings)
         logger.info("Settings changed in the file: %s", ", ".join(names))
     if bad := [name for name in taken if name not in names]:
         logger.warning("Changed settings that can't be used: %s", ", ".join(bad))
@@ -368,7 +386,10 @@ def _take_over(ctx: "AppContext", path: Path) -> Tuple[List[str], StudioSettings
         for name, value in now.to_dict().items()
         if name not in SERVER_SETTINGS and name not in ctx.flags
     }
-    return changed, now, with_server(replace(settings, **kept), settings, now, ctx.flags)
+    base = with_server(replace(settings, **kept), settings, now, ctx.flags)
+    if base.api_key_env != now.api_key_env:
+        logger.warning("The api_key_env in the store isn't for the server of --base-url: left out")
+    return changed, now, base
 
 
 def _readable(path: Optional[Path]) -> bool:
@@ -428,14 +449,14 @@ def _save_settings(
     if settings.runs_of_others not in (None, before.runs_of_others):
         mark_scheduled(ctx.run_store(), "scheduled")
     changed = [k for k, v in settings.to_dict().items() if v != getattr(before, k)]
-    client, servers = ctx.llm_client, set(ctx.key_servers)
+    client, given, servers = ctx.llm_client, ctx.client_given, set(ctx.key_servers)
     try:
         ctx.apply(settings, trusted=(in_process and names_server) or (send_key and _confirmed()))
         keep_settings(ctx, settings)
     except Exception:
         ctx.key_servers = servers  # the new one isn't confirmed by a save that failed
         ctx.apply(in_effect, trusted=False)
-        ctx.llm_client = client
+        ctx.llm_client, ctx.client_given = client, given
         raise
     ctx.settings_seen_in_file = settings
     if changed:

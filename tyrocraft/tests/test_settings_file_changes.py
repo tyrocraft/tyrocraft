@@ -427,14 +427,16 @@ def clients(monkeypatch: pytest.MonkeyPatch) -> Any:
     return built
 
 
-@pytest.mark.parametrize("mode", ["files", "moved", "own"])
+@pytest.mark.parametrize("asked", [1, 2])
+@pytest.mark.parametrize("mode", ["files", "store", "moved", "own"])
 @pytest.mark.parametrize("flag", [None, FLAG])
 @pytest.mark.parametrize("second", range(len(_EDITS)))
 @pytest.mark.parametrize("first", range(len(_EDITS)))
 def test_no_server_gets_the_key_of_another(
-    path: Path, clients: Any, first: int, second: int, flag: Any, mode: str
+    path: Path, clients: Any, first: int, second: int, flag: Any, mode: str, asked: int
 ) -> None:
-    """Whatever changes in the file: a client has the server and the key of one state of it."""
+    """Whatever changes in the file or the store: a client has the server and the key of one state
+    of it. ``asked``: how often between the two edits, as the first time may be refused."""
     start = {"base_url": OLD, "model": "old", "assets": "files" if mode == "files" else "store"}
     with contextlib.closing(AppContext.from_settings(settings_path=path)) as other:
         settings_uc.save_settings(other, {**other.settings.to_dict(), **start})
@@ -446,16 +448,16 @@ def test_no_server_gets_the_key_of_another(
             with contextlib.closing(AppContext.from_settings(settings_path=path)) as other:
                 settings_uc.save_settings(other, {**other.settings.to_dict(), "assets": "files"})
         for edit in (_EDITS[first], _EDITS[second]):
-            if mode == "own" and json.loads(path.read_text())["assets"] == "store":
+            if mode in ("own", "store") and json.loads(path.read_text())["assets"] == "store":
                 stored = {**json.loads(stored_settings(ctx.run_store())["settings"]), **edit}  # type: ignore[index]
-                store_settings(ctx.run_store(), StudioSettings.from_dict(stored))
+                store_settings(ctx.run_store(), StudioSettings.from_dict(stored), False)
                 known.add((stored["base_url"], stored["api_key_env"]))
             else:
                 _edit(path, **edit)
                 now = load_settings(path)
                 known.add((now.base_url, now.api_key_env))
             clients.clear()
-            for _ in range(2):  # refused, and asked again
+            for _ in range(asked):
                 with contextlib.suppress(Conflict, Invalid):
                     settings_uc.import_settings(ctx, {"max_jobs": 3})
                 settings = ctx.settings
@@ -516,3 +518,88 @@ def test_what_no_client_or_path_takes_is_named(ctx: AppContext, name: str, value
     with pytest.raises(Invalid) as refused:
         settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: value})
     assert list(refused.value.errors or {}) == [name]
+
+
+@pytest.mark.parametrize("given", [{"base_url": OLD}, {"api_key_env": "OTHER_KEY"}])
+@pytest.mark.parametrize("in_the_store", [True, False])
+def test_half_of_a_changed_server_and_key_is_refused(
+    ctx: AppContext, path: Path, clients: Any, given: Any, in_the_store: bool
+) -> None:
+    start = {"base_url": OLD, "model": "m", "assets": "store" if in_the_store else "files"}
+    settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), **start})
+    new = {"base_url": NEW, "api_key_env": "NEW_KEY"}
+    if in_the_store:
+        store_settings(ctx.run_store(), replace(ctx.settings, **new), False)
+    else:
+        _edit(path, **new)
+    clients.clear()
+    with pytest.raises(Conflict, match="save both"):
+        settings_uc.import_settings(ctx, {**given, "max_jobs": 3})
+    assert not clients
+    both = {"base_url": OLD, "api_key_env": "OPENAI_API_KEY"}
+    settings_uc.import_settings(ctx, {**both, "max_jobs": 3})
+    assert clients == [(OLD, "OPENAI_API_KEY")]
+
+
+def test_a_key_in_the_store_isnt_replaced_unasked(in_store: Path) -> None:
+    ctx = AppContext.from_settings(settings_path=in_store, base_url=FLAG)
+    try:
+        changed = replace(ctx.settings, base_url=OLD, api_key_env="NEW_KEY")
+        store_settings(ctx.run_store(), changed, False)
+        ctx.refresh_settings(at_once=True)
+        with pytest.raises(Conflict, match="api_key_env"):
+            settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert "NEW_KEY" in (stored_settings(ctx.run_store()) or {})["settings"]
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert (ctx.settings.base_url, ctx.settings.api_key_env) == (FLAG, "OPENAI_API_KEY")
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("name", ["model_registry", "mcp"])
+def test_a_path_of_another_machine_stops_nobody(in_store: Path, name: str) -> None:
+    ctx = AppContext.from_settings(settings_path=in_store)
+    try:
+        changed = replace(ctx.settings, max_jobs=7, **{name: "~nosuchuser/x"})  # type: ignore[arg-type]
+        store_settings(ctx.run_store(), changed)
+        ctx.refresh_settings(at_once=True)
+        assert list(settings_uc.get_settings(ctx).problems) == [name]
+        assert ctx.settings.max_jobs == 7
+        AppContext.from_settings(settings_path=in_store).close()  # another one starts, too
+        settings_uc.import_settings(ctx, {name: None})
+    finally:
+        ctx.close()
+
+
+def test_an_address_in_the_store_that_no_client_takes_changes_nothing(in_store: Path) -> None:
+    ctx = AppContext.from_settings(settings_path=in_store)
+    try:
+        before = ctx.settings
+        store_settings(ctx.run_store(), replace(before, base_url="http://1.2.3.999/v1"))
+        for _ in range(2):
+            ctx._settings_checked = 0.0
+            ctx.refresh_settings()
+            with pytest.raises(Invalid):
+                settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert ctx.settings == before
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("base_url", [None, OLD])
+@pytest.mark.parametrize("in_the_store", [True, False])
+def test_a_client_that_was_given_stays(path: Path, base_url: Any, in_the_store: bool) -> None:
+    with contextlib.closing(AppContext.from_settings(settings_path=path)) as other:
+        start = {"base_url": base_url, "assets": "store" if in_the_store else "files"}
+        settings_uc.save_settings(other, {**other.settings.to_dict(), **start})
+    mine: Any = object()
+    ctx = AppContext.from_settings(settings_path=path, llm_client=mine)
+    try:
+        if in_the_store:
+            store_settings(ctx.run_store(), replace(ctx.settings, api_key_env="NEW_KEY"))
+        else:
+            _edit(path, api_key_env="NEW_KEY")
+        settings_uc.import_settings(ctx, {"max_jobs": 3})
+        assert ctx.settings.api_key_env == "NEW_KEY" and ctx.llm_client is mine
+    finally:
+        ctx.close()

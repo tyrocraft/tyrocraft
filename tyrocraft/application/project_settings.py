@@ -111,7 +111,6 @@ ADMIN_SETTINGS = frozenset(
 #: What counts for the whole server, thus only in its own project, the group ``default``. It
 #: doesn't move to another project with ``settings export``
 SERVER_WIDE_SETTINGS = ("max_token_days",)
-_NO_PATH = "not a path that can be used: is there such a user?"
 #: What the settings file says once they are in the store
 IN_STORE_NOTE = "The other settings are in the store: tyrocraft settings get, or the Studio"
 
@@ -526,10 +525,7 @@ class StudioSettings:
 
     def with_mcp_document(self, root: Path) -> "StudioSettings":
         """These settings with the content of the MCP configuration instead of its path."""
-        try:
-            path = self.resolve(root, self.mcp)
-        except (RuntimeError, ValueError) as e:
-            raise SettingsError({"mcp": _NO_PATH}) from e
+        path = self.resolve(root, self.mcp)
         inline = (self.mcp or "").lstrip().startswith("{")
         if path is None or inline or not _holds(Path.is_file, path):
             return self
@@ -564,13 +560,22 @@ class StudioSettings:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def resolve(self, root: Path, value: Optional[str]) -> Optional[Path]:
-        """A path setting as a path, relative ones relative to ``root``."""
-        return None if value is None else root / Path(value).expanduser()
+        """A path setting as a path, relative ones relative to ``root``. One of a user that this
+        machine doesn't have stays as it is: there is nothing at it."""
+        if value is None:
+            return None
+        try:
+            return root / Path(value).expanduser()
+        except (RuntimeError, ValueError):
+            return root / value
 
     def resolve_store(self, root: Path, value: Optional[str]) -> Optional[str]:
         """A store location (``store``, ``model_registry``) with its path resolved against
         ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes."""
-        return resolve_store(root, value)
+        try:
+            return resolve_store(root, value)
+        except (RuntimeError, ValueError):  # as in resolve()
+            return str(root / (value or ""))
 
     def with_asset_folders(self, root: Path) -> "StudioSettings":
         """These settings with ``workflows``, ``schemas`` and ``prompts`` folders beside the
@@ -586,6 +591,15 @@ class StudioSettings:
             (root / (folder if isinstance(folder, str) else folder[0])).mkdir(exist_ok=True)
         return replace(self, **unset)
 
+    def cannot_apply(self, root: Path) -> Dict[str, str]:
+        """The :meth:`problems` with which no process could go on: those of files and folders that
+        are missing only on this machine aren't among them."""
+        try:
+            self.mcp_document()
+        except ValueError as e:
+            return {"mcp": f"not a valid MCP configuration: {e}"}
+        return {k: why for k, why in self.problems(root).items() if k == "base_url"}
+
     def _path_problems(self, root: Path) -> Dict[str, str]:
         """The part of :meth:`problems` about stores, files and folders."""
         errors: Dict[str, str] = {}
@@ -593,8 +607,8 @@ class StudioSettings:
             try:
                 location = self.resolve_store(root, getattr(self, name))
                 problem = location and store_problem(location, name == "store")
-            except (OSError, RuntimeError, ValueError):  # no such user, a null byte
-                problem = _NO_PATH
+            except (OSError, ValueError):  # a null byte
+                problem = "not a path that can be used"
             if problem:
                 errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]
@@ -609,23 +623,12 @@ class StudioSettings:
         else:
             checks += [("mcp", self.mcp, Path.is_file, "file")]
         for name, value, exists, kind in checks:
-            try:
-                path = self.resolve(root, value)
-            except (RuntimeError, ValueError):
-                errors[name] = _NO_PATH
-                continue
+            path = self.resolve(root, value)
             if path is not None and not _holds(exists, path):
                 errors[name] = f"no {kind} at {path}"
         for name in ("schemas", "prompts"):
-            try:
-                missing = [
-                    str(p)
-                    for v in getattr(self, name)
-                    if not _holds(Path.is_dir, p := root / Path(v).expanduser())
-                ]
-            except (RuntimeError, ValueError):
-                errors[name] = _NO_PATH
-                continue
+            paths = [p for v in getattr(self, name) if (p := self.resolve(root, v))]
+            missing = [str(p) for p in paths if not _holds(Path.is_dir, p)]
             if missing:
                 errors[name] = f"no directory at {', '.join(missing)}"
         return errors
