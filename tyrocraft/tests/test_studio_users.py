@@ -179,6 +179,8 @@ def test_a_viewer_is_told_what_it_takes_before_they_begin(ctx: AppContext) -> No
             said.edit = [await edit.getAttribute("title"), await page.locator("#announce").textContent(), await hint.textContent(), await at()];
             // A link in a row that opens the workflow when it is clicked
             await group("/workflows");
+            // The list is drawn again with the runs' figures: a forced click doesn't try again then
+            await page.locator('main tbody a[href^="#/runs/"]').first().waitFor();
             const run = page.locator("main tbody").getByRole("link", {{ name: "Run", exact: true }}).first();
             await run.click({{ force: true }}); await hint.waitFor();
             said.run = [await hint.textContent(), await at()];

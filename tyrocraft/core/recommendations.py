@@ -166,7 +166,7 @@ OUTCOMES = (("first_pass_rate", 1), ("failure_rate", -1))
 PEOPLE = (("corrected_rate", -1),)
 
 
-def _gap(
+def rate_gap(
     worse: Record,
     better: Record,
     delta: float,
@@ -375,9 +375,9 @@ def _model_rule(
             liked, new = people[current["value"]], people[candidate["value"]]
             # Who asks for more certainty wants fewer recommendations, not fewer objections
             veto_z = min(min_z, z_score(DEFAULT_CERTAINTY))
-            if _gap(new, liked, delta, min_executions, veto_z, PEOPLE):
+            if rate_gap(new, liked, delta, min_executions, veto_z, PEOPLE):
                 continue  # valid more often perhaps, but people like it less
-            gap = _gap(current, candidate, delta, min_executions, min_z)
+            gap = rate_gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
                 best = (candidate, gap)
         if best is None:
@@ -439,7 +439,7 @@ def _capping_rule(
     for comparison in comparisons:
         segments = {s["value"]: s for s in comparison["segments"]}
         capped, free = segments.get("capped"), segments.get("not capped")
-        gap = capped and free and _gap(capped, free, delta, min_executions, min_z)
+        gap = capped and free and rate_gap(capped, free, delta, min_executions, min_z)
         if gap:
             assert capped is not None and free is not None
             metric = gap["metric"]
@@ -473,7 +473,7 @@ _Counts = Tuple[float, float, float, float]
 def lessons_gap(
     strata: Dict[str, List[_Counts]], delta: float, min_executions: int, certainty: float
 ) -> Optional[Dict[str, Any]]:
-    """By how much executions do worse with lessons (as :func:`_gap`), if by enough and by
+    """By how much executions do worse with lessons (as :func:`rate_gap`), if by enough and by
     more than chance, all looks together. ``strata``: of each rate of :data:`OUTCOMES`."""
     found: Optional[Dict[str, Any]] = None
     for metric, sign in OUTCOMES:
@@ -610,7 +610,7 @@ def _change_rule(
         before, newest = segments[-2], segments[-1]
         if newest["value"] != comparison["latest"]:
             continue  # the newest value is no longer in use
-        gap = _gap(newest, before, delta, min_executions, min_z)
+        gap = rate_gap(newest, before, delta, min_executions, min_z)
         if not gap:
             return []
         metric = gap["metric"]

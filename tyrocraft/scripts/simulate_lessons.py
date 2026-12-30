@@ -17,10 +17,10 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from tyrocraft.core.agent_memory import DEFAULT_CONTROL_SHARE, _trial_over
+from tyrocraft.core.agent_memory import DEFAULT_CONTROL_SHARE, trial_over
 from tyrocraft.core.analytics import DEFAULT_CERTAINTY, DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS
 from tyrocraft.core.lessons_effect import TRIAL_SHARE, z_score
-from tyrocraft.core.recommendations import _gap, lessons_gap
+from tyrocraft.core.recommendations import lessons_gap, rate_gap
 
 #: First-pass rates without and with lessons
 CASES = ((0.8, 0.8), (0.9, 0.9), (0.8, 0.7), (0.9, 0.8), (0.9, 0.7))
@@ -46,7 +46,7 @@ def noticed_after(
     for execution in range(1, limit + 1):
         current = share
         if current is None:
-            current = DEFAULT_CONTROL_SHARE if _trial_over(trial) else TRIAL_SHARE
+            current = DEFAULT_CONTROL_SHARE if trial_over(trial) else TRIAL_SHARE
         side = 3 if draw.random() < current else 0
         chance = draw.random()
         rate = control if side else taught
@@ -89,7 +89,7 @@ def _before(counts: List[List[int]]) -> bool:
         if n
     ]
     thresholds = (DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS, z_score(DEFAULT_CERTAINTY))
-    return len(groups) == 2 and _gap(groups[0], groups[1], *thresholds) is not None
+    return len(groups) == 2 and rate_gap(groups[0], groups[1], *thresholds) is not None
 
 
 def noticed(rule: str, case: Tuple[float, float], nodes: int, limit: int = LATE) -> List[int]:

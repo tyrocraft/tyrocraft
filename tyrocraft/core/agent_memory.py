@@ -333,7 +333,7 @@ def in_control_group(node_run_id: str, share: float) -> bool:
     return int(content_hash(node_run_id)[:8], 16) < share * 16**8
 
 
-def _trial_over(trial: Sequence[int]) -> bool:
+def trial_over(trial: Sequence[int]) -> bool:
     """Whether a node's first executions, as a stratum of :mod:`.lessons_effect`, are enough:
     all there should be, or lessons clearly help. If they do harm, it goes on: the control
     group is better off."""
@@ -865,7 +865,7 @@ class NodeMemory:
         lessons clearly help, then :data:`DEFAULT_CONTROL_SHARE`."""
         node = {"workflow_id": workflow_id, "node_id": node_id, "fingerprint": fingerprint}
         trial = (self.store.find_one(self.nodes_collection, node) or {}).get("trial")
-        return DEFAULT_CONTROL_SHARE if trial and _trial_over(trial) else TRIAL_SHARE
+        return DEFAULT_CONTROL_SHARE if trial and trial_over(trial) else TRIAL_SHARE
 
     def count_trial(
         self, workflow_id: str, node_id: str, fingerprint: str, group: str, first_pass: bool
@@ -877,7 +877,7 @@ class NodeMemory:
         with self.store.transaction():
             state = self.store.find_one(self.nodes_collection, node)
             trial = list((state or {}).get("trial") or (0, 0, 0, 0))
-            if state is None or _trial_over(trial):
+            if state is None or trial_over(trial):
                 return
             first = 0 if group == LESSONS_GROUP else 2
             trial[first] += first_pass
