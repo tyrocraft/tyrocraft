@@ -371,12 +371,13 @@ def test_app_bar_has_the_sections_a_more_menu_and_the_inbox() -> None:
         "workflows",
         "schedules",
         "analytics",
+        "learning",
         "logs",
         "schemas",
         "inbox",
     ]
     [more] = re.findall(r'<details class="more">(.*?)</details>', nav.group(1), re.S)
-    assert re.findall(r'data-section="([a-z]+)"', more) == ["logs", "schemas"]
+    assert re.findall(r'data-section="([a-z]+)"', more) == ["learning", "logs", "schemas"]
     side = index.split('<div class="bar-side">')[1].split("</header>")[0]
     assert re.findall(r'(?:id|data-section)="([a-z]+)"', side) == [
         "live",
