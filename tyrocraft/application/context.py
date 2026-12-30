@@ -45,7 +45,7 @@ from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
-from . import workflows
+from . import token_limits, workflows
 from .access import Access
 from .access import location as access_location
 from .errors import NotFound
@@ -242,7 +242,10 @@ class AppContext:
         #: Whether the server asks for a login (:class:`~..interfaces.guard.LoginGuard`)
         self.login = False
         #: The users, their roles and tokens
-        self.access = Access(access_location(settings_path, store))
+        self.access = Access(
+            access_location(settings_path, store),
+            lambda users: token_limits.share(self, users),
+        )
         #: Whether the terminal shows the log from the level stored up (else warnings)
         self.terminal_logs = False
         self._logs: Optional[ProjectLogs] = None

@@ -41,7 +41,7 @@ from ..core.nosql_engine import (
 )
 from ..core.nosql_engine import copy_store as copy_documents
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
-from . import models
+from . import models, token_limits
 from .access import _bury, now
 from .access import location as access_location
 from .errors import (
@@ -64,6 +64,7 @@ from .project_settings import (
     save_settings,
 )
 from .roles import DEFAULT_GROUP, TokenLimited, acting_as, caller
+from .token_limits import SETTINGS_FILES
 from .uses import USES
 
 if TYPE_CHECKING:
@@ -269,6 +270,8 @@ class Groups:
             for group_id in [g for g in self._open if g not in names]:
                 self._close(group_id)
         store = self.default.access.store()
+        if store:  # what was edited in the file, or a machine with the same path has lifted
+            token_limits.share(self.default, store, again=True)
         for left in store.find("groups") if store else []:  # by a process that ended meanwhile
             if left.get("deleting") and left["deleting"] < (now() - DELETING).isoformat():
                 self._remove(left["group_id"])
@@ -659,9 +662,9 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
     )
 
 
-#: In the store of the users: logins of browsers, and where logins were used, stay with the old
-#: server
-_NOT_MOVED = ("sessions", "links", USES, FORMAT_COLLECTION)
+#: In the store of the users: logins of browsers, where logins were used, and which settings files
+#: share the users, stay with the old server
+_NOT_MOVED = ("sessions", "links", USES, SETTINGS_FILES, FORMAT_COLLECTION)
 
 
 def _place_beside(place: str, group_id: str) -> str:
@@ -694,7 +697,7 @@ def _copy_users(users: Any, place: str) -> Dict[str, int]:
         os.close(os.open(store_file(place), os.O_CREAT | os.O_EXCL, 0o600))
     with open_store(place, auto_create_dir=False) as there, there.transaction():
         counts = copy_documents(users, there)
-        for collection in ("sessions", "links", USES):
+        for collection in ("sessions", "links", USES, SETTINGS_FILES):
             there.delete(collection, {})
         local = there.delete("tokens", {"local": True})  # for the commands on this machine
         counts["tokens"] = counts.get("tokens", 0) - local

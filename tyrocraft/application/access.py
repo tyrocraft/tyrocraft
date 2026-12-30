@@ -20,7 +20,19 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from ..core.escalations import EscalationStore
 from ..core.nosql_engine import (
@@ -47,7 +59,6 @@ from .errors import (
     Unavailable,
 )
 from .logs import logged_for
-from .project_settings import SETTINGS_FILE, SettingsError, StudioSettings, latest_limits
 from .roles import (
     ADMIN,
     GROUP_ROLES,
@@ -60,6 +71,7 @@ from .roles import (
     confirm,
     confirm_login,
 )
+from .token_limits import max_days, why
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -193,10 +205,13 @@ class Access:
     """The store of users and tokens at ``location`` (None: this server has no place for one).
 
     It is created with the first user, so nothing changes for a project without users.
+    ``on_opening`` is called with the store each time it was opened.
     """
 
-    def __init__(self, location: Optional[str]) -> None:
-        self.location = location
+    def __init__(
+        self, location: Optional[str], on_opening: Optional[Callable[[NoSQLEngine], None]] = None
+    ) -> None:
+        self.location, self._on_opening = location, on_opening
         self._guard = threading.Lock()
         self._opened: Optional[Tuple[Any, NoSQLEngine]] = None
         #: Where the logins are used
@@ -223,6 +238,7 @@ class Access:
                 raise Unavailable("Users need a project with a settings file or a store in a file")
             return None
         outdated: Optional[NoSQLEngine] = None
+        opened: Optional[NoSQLEngine] = None
         try:
             with self._guard:
                 found = self._file()
@@ -240,16 +256,17 @@ class Access:
                 if self._opened is None:
                     if _encrypt(self.location):
                         found = self._file()
-                    self._opened = (
-                        found,
-                        open_store(_as_it_is(self.location), auto_create_dir=False),
-                    )
-                return self._opened[1]
+                    opened = open_store(_as_it_is(self.location), auto_create_dir=False)
+                    self._opened = (found, opened)
+                store = self._opened[1]
         finally:
             if (
                 outdated is not None
             ):  # without the guard: it waits for a transaction that may need it
                 outdated.close()
+        if opened is not None and self._on_opening is not None:  # without the guard, too
+            self._on_opening(opened)
+        return store
 
     def close(self) -> None:
         with self._guard:
@@ -669,7 +686,7 @@ def add_user(
             "A user's name has up to 100 letters, digits and . _ @ + - and starts with a letter "
             "or digit"
         )
-    role, expires_at = role if role is None else _role(role), _expiry(expires, _max_days(ctx))
+    role, expires_at = role if role is None else _role(role), _expiry(ctx, expires)
     if ctx.settings.assets != "store" and len(ctx.access.users()) >= FILE_PROJECT_USERS:
         raise Conflict(
             "A project with files is for one person. For several, move it to a served one: see "
@@ -988,36 +1005,13 @@ def whoami(ctx: "AppContext") -> models.Session:
 # ---------------------------------------------------------------------- use cases: tokens
 
 
-def _max_days(ctx: "AppContext") -> Optional[int]:
-    """The setting ``max_token_days``: that of the server's own project counts, for every group,
-    as it is kept now. Another settings file beside ``studio.json`` has the same users
-    (:func:`location`): the lower limit of the two counts. Raises ``Unavailable`` if it can't be read."""
-    project = ctx.groups.default
-    path, here = project.settings_path, (project.store, project.run_store)
-    read = path  # the file that is to blame if that fails
-    try:
-        project.refresh_settings(at_once=True)
-        limits = [latest_limits(project.settings, path, *here)]
-        if path is not None and not is_database(project.store):
-            main = path.resolve().parent / SETTINGS_FILE
-            if main != path.resolve():
-                read = main
-                limits.append(latest_limits(StudioSettings(), main, *here))
-        return min((s.max_token_days for s in limits if s.max_token_days), default=None)
-    except SettingsError as e:
-        # Not why: that names a path, which not everybody may see, nor in the log
-        raise Unavailable(
-            f"The server's settings can't be read: is {read.name if read else 'its file'} valid, "
-            "and is the store that it names there?"
-        ) from e
-
-
-def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[datetime]:
+def _expiry(ctx: "AppContext", expires: Union[str, int, None]) -> Optional[datetime]:
     """When a token of ``expires`` days ends (None: the default); None for ``never``.
 
     Raises:
-        BadRequest: That is no number of days, or more than ``most``
+        BadRequest: That is no number of days, or more than the server allows (:func:`.max_days`)
     """
+    most = max_days(ctx)
     if expires is None:
         expires = min(TOKEN_DAYS, most or TOKEN_DAYS)
     try:
@@ -1029,7 +1023,7 @@ def _expiry(expires: Union[str, int, None], most: Optional[int]) -> Optional[dat
         raise BadRequest(f"expires: a number of days from 1, or {NEVER}, not {expires!r}") from None
     if most is not None and (days is None or days > most):
         raise BadRequest(
-            f"expires: at most {most} days on this server (its setting max_token_days), not {expires}"
+            f"expires: at most {most} days on this server ({why(ctx, most)}), not {expires}"
         )
     return ends
 
@@ -1141,7 +1135,7 @@ def list_tokens(ctx: "AppContext", user: Optional[str] = None) -> models.TokenLi
         query, login = {"user_id": owner["user_id"]}, _own_login(store, owner)
     found = store.find("tokens", query) if store else []
     try:
-        most = _max_days(ctx)
+        most = max_days(ctx)
     except Unavailable:  # they must be able to revoke one all the same
         most = None
     return models.TokenList(
@@ -1182,7 +1176,7 @@ def create_token(
         name.strip() and len(name) <= 100 and name.strip().isprintable()
     ):
         raise BadRequest("Give the token a name of up to 100 characters, such as what it is for")
-    expires_at = _expiry(expires, _max_days(ctx))
+    expires_at = _expiry(ctx, expires)
     only_from = addresses.networks(only_from)
     group_id = None
     if only_group is not None:
