@@ -244,6 +244,8 @@ class AppContext:
         self._groups: Optional[Groups] = None
         #: Whether the server asks for a login (:class:`~..interfaces.guard.LoginGuard`)
         self.login = False
+        #: Hashes of the tokens that work now for the list of MCP servers (:mod:`.run_tokens`)
+        self.listing_tokens: Set[str] = set()
         #: The users, their roles and tokens
         self.access = Access(
             access_location(settings_path, store),

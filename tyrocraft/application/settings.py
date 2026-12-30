@@ -203,7 +203,8 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
         ThreadPoolExecutor(max_workers=8) as pool,
     ):
         if token:
-            configs = ctx.mcp_config(token)
+            headers = {"Authorization": f"Bearer {token}"}
+            configs[OWN_MCP_SERVER] = replace(configs[OWN_MCP_SERVER], headers=headers)
         return McpServerList(servers=list(pool.map(listed, configs.values())), error=None)
 
 

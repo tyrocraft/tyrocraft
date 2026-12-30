@@ -8,28 +8,21 @@ may have lost their role meanwhile.
 The list of MCP servers asks that server for its tools too, without a run: :func:`for_listing`.
 """
 
-import logging
 import secrets
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
 
 from ..core.escalations import EscalationStore
-from ..core.nosql_engine import RUN_TOKENS_COLLECTION, store_exists
+from ..core.nosql_engine import RUN_TOKENS_COLLECTION
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
-from .access import digest, now
+from .access import digest
 from .errors import Unauthorized
 from .roles import CREATOR, VIEWER, Caller
 
 if TYPE_CHECKING:
     from .context import AppContext
-
-logger = logging.getLogger(__name__)
-
-#: How long a token :func:`for_listing` works at most, should its process end before it does
-LISTING_TIME = timedelta(minutes=2)
 
 #: How every run's token starts
 RUN_TOKEN_PREFIX = "tyrorun_"
@@ -70,26 +63,18 @@ def revoke(ctx: "AppContext", token: str) -> None:
 
 @contextmanager
 def for_listing(ctx: "AppContext") -> Iterator[Optional[str]]:
-    """A token to ask the server for its tools: it may only read, in this group, and ends with the
-    block. None if it can't be stored; there is no store to share with a Studio then, or it fails."""
-    token = None
-    try:
-        if store_exists(ctx.store):  # don't make one only to look
-            new = RUN_TOKEN_PREFIX + secrets.token_urlsafe(32)
-            until = (now() + LISTING_TIME).isoformat()
-            row = {"run_id": None, "hash": digest(new), "listing_until": until}
-            ctx.run_store().insert(RUN_TOKENS_COLLECTION, row)
-            token = new
-    except Exception as e:  # the other servers can be listed all the same
-        logger.warning("No token to list the tools of the framework's MCP server: %s", e)
+    """A token to ask the Studio's own server for its tools: it may only read, in this group, and
+    ends with the block. Kept in memory, as the Studio asks itself: looking writes nothing to the
+    store. None in a process that serves no Studio with a login, whose token nobody would know."""
+    if not ctx.login:
+        yield None
+        return
+    token = RUN_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    ctx.listing_tokens.add(digest(token))
     try:
         yield token
     finally:
-        if token:
-            try:
-                revoke(ctx, token)
-            except Exception as e:  # it expires soon
-                logger.warning("The token to list MCP tools wasn't deleted: %s", e)
+        ctx.listing_tokens.discard(digest(token))
 
 
 def run_caller(ctx: "AppContext", token: str) -> Caller:
@@ -100,13 +85,11 @@ def run_caller(ctx: "AppContext", token: str) -> Caller:
     Raises:
         Unauthorized: No such token, or the run has ended
     """
+    if digest(token) in ctx.listing_tokens:
+        return Caller("the list of MCP servers", only_group=ctx.group, groups={ctx.group: VIEWER})
     store = ctx.run_store()
     store.refresh()
     found = store.find_one(RUN_TOKENS_COLLECTION, {"hash": digest(token)})
-    if found and (until := found.get("listing_until")):
-        if datetime.fromisoformat(until) <= now():
-            raise Unauthorized(NO_RUN_TOKEN)
-        return Caller("the list of MCP servers", only_group=ctx.group, groups={ctx.group: VIEWER})
     run = found and WorkflowStatusLogger(store=store).get_run(found["run_id"], include_nodes=False)
     ended = not run or run.status not in (QUEUED, RUNNING, SUSPENDED)
     # Nor one that was told to stop: until it notices, it could start others that nobody stops
