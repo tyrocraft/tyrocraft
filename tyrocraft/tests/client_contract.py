@@ -486,6 +486,20 @@ class ClientContract:
         assert "No step has run with agent memory yet" in report.markdown
         assert client.learning_report(names=True).workflows == []
 
+    def test_evaluations(self, client: Client) -> None:
+        listed = client.list_evaluations()
+        assert listed.evaluations == [] and {c.name for c in listed.cases} >= {"support_ticket"}
+        with self.raises(ApplicationError):  # not confirmed, or no model
+            client.start_evaluation(1, ["support_ticket"], "m", 1)
+        for call in (
+            client.get_evaluation,
+            lambda one: client.continue_evaluation(one, 1),
+            client.cancel_evaluation,
+            client.delete_evaluation,
+        ):
+            with self.raises(NotFound):
+                call("other")
+
     def test_proposed_recommendations(self, client: Client) -> None:
         what = ("Say that `answer` is required", "Missing in 8 of 20 runs", "mcp")
         item = client.propose_recommendation("flow", "a", "prompt", *what, "Answer yes or no.")

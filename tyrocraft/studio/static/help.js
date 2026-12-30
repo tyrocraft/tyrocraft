@@ -22,6 +22,7 @@ const HELP_FOR = [
   [/^\/create\/bpmn/, "create-workflows#import-a-bpmn-process"],
   [/^\/create/, "create-workflows"],
   [/^\/analytics/, "track-quality"],
+  [/^\/learning/, "track-quality#see-whether-learning-works"],
   [/^\/schedules/, "run-workflows#run-on-a-schedule"],
   [/^\/workflows/, "run-workflows#start-a-run"],
   [/^\/runs\//, "run-workflows#read-the-result"],

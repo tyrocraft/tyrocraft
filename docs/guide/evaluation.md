@@ -19,9 +19,11 @@ python -m tyrocraft.scripts.check_lessons --base-url http://localhost:8000/v1 --
 
 The three bundled workflows take up to 240 runs, so mind the cost. `--only support_ticket` evaluates one of them, `--repeat` sets how often each test case runs with and without lessons (default 3). The API key comes from the variable `OPENAI_API_KEY`.
 
-**Going on.** After an interruption the same command goes on where it stopped; a run that got no answer from the model is tried again. With another model, version, server, number of repeats or other cases, it refuses: take another `--out`.
+**Going on.** After an interruption the same command goes on where it stopped; a test case that got no answer from the model is tried again. A training case isn't once the comparison has begun, as the lessons have to stay the same; the report names it. With another model, version, server, number of repeats or other cases, it refuses: take another `--out`.
 
 **Comparing two evaluations.** `--compare other/report.json` adds what differs between the two reports, their settings included.
+
+**In the Studio**, admins start and read evaluations of the bundled cases under [Learning](studio.md#does-learning-work).
 
 The exit code is 0 when the report is complete, whatever its answer, else 1.
 

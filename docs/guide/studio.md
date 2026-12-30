@@ -245,6 +245,20 @@ Its JSON API:
 It serves only listed files: those in the workflows directory and the prebuilt ones.
 Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
 
+## Does learning work?
+
+The page **Learning** (`#/learning`, for admins) shows the project's [learning report](learning.md#your-projects-evidence) and, apart from it, [evaluations](evaluation.md) of the bundled cases with the project's model.
+
+| | |
+|---|---|
+| `GET /api/analytics/evaluations` | The evaluations, and the cases to choose from |
+| `POST /api/analytics/evaluations` | Starts one. `runs` has to be the most runs that it takes, as a confirmation of the cost: another number is refused, with the right one in the error |
+| `GET /api/analytics/evaluations/{id}` | How far it is, then its report; `?compare=` another one |
+| `POST …/{id}/cancel`, `POST …/{id}/continue` | Stops it after the run in progress; goes on with what is missing, once `runs` confirms how many runs are left at most (`total` - `done`) |
+| `DELETE /api/analytics/evaluations/{id}` | Deletes it, once it has ended |
+
+An evaluation is a job of the project's [workers](deployment.md#workers-on-several-machines), one at a time, and counts as one towards `max_jobs`. If its worker stops, another goes on with it, and repeats the run in progress at most. Its runs, lessons and results are in the project's store in collections of their own (`evaluation-<id>/…`), which nothing else reads. They stay until it is deleted. After an update of Tyrocraft, or with another `base_url`, an unfinished one can't go on.
+
 ## Project settings
 
 The **Project** part of the Settings page is kept in `studio.json` beside `--store`

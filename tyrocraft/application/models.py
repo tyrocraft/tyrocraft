@@ -992,6 +992,76 @@ class LearningReport(Model):
     markdown: str = Field(description="The report as text, to share")
 
 
+class StartEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    runs: int = Field(description="Confirms the most runs that it takes: another number is refused")
+    cases: Optional[List[str]] = Field(None, description="Names of bundled cases; default: all")
+    model: Optional[str] = Field(None, description="Default: the project's")
+    repeat: int = Field(3, description="How often each test case runs with and without lessons")
+
+
+class ContinueEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/continue``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    runs: int = Field(description="Confirms the most runs that are left (total - done)")
+
+
+class CancelEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/cancel``: an empty object."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EvaluationItem(Model):
+    """An evaluation and how far it is."""
+
+    evaluation_id: str
+    status: str = Field(description="queued, running, succeeded, failed or cancelled")
+    cancelling: bool = Field(description="It stops after the run in progress")
+    created_at: str
+    finished_at: Optional[str]
+    started_by: str
+    model: str
+    cases: List[str]
+    repeat: int
+    done: int = Field(description="Runs with an answer of the model")
+    total: int = Field(description="The most runs that it takes")
+    doing: Optional[str]
+    error: Optional[str]
+    title: Optional[str] = Field(description="The answer in words, once there is a report")
+
+
+class EvaluationDetail(EvaluationItem):
+    """``GET /api/analytics/evaluations/{evaluation_id}``."""
+
+    report: Optional[Object]
+    markdown: Optional[str] = Field(description="The report as text")
+
+
+class EvaluationCases(Model):
+    """A bundled workflow with its cases."""
+
+    name: str
+    title: str
+    training: int
+    test: int
+
+
+class EvaluationList(Model):
+    """``GET /api/analytics/evaluations``."""
+
+    evaluations: List[EvaluationItem]
+    cases: List[EvaluationCases]
+    model: Optional[str] = Field(description="The project's; null: none is configured")
+    repeat: int = Field(description="The default")
+    max_repeat: int
+
+
 # Improvement
 
 

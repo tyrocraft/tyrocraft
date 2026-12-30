@@ -57,6 +57,7 @@ from tyrocraft.application import analytics as analytics_uc
 from tyrocraft.application import assets as assets_uc
 from tyrocraft.application import bpmn as bpmn_uc
 from tyrocraft.application import escalations as escalations_uc
+from tyrocraft.application import evaluations as evaluations_uc
 from tyrocraft.application import events as events_uc
 from tyrocraft.application import groups as groups_uc
 from tyrocraft.application import improvement as improvement_uc
@@ -1003,6 +1004,91 @@ class Operations:
             models.Deleted,
             "DELETE",
             f"/api/schedules/{_segment(schedule_id)}",
+        )
+
+    # Evaluations of the bundled cases (application/evaluations.py)
+
+    @operation
+    @staticmethod
+    def list_evaluations() -> Call[models.EvaluationList]:
+        """``GET /api/analytics/evaluations``: newest first, with the cases to choose from."""
+        return Call(
+            evaluations_uc.list_evaluations,
+            models.EvaluationList,
+            "GET",
+            "/api/analytics/evaluations",
+        )
+
+    @operation
+    @staticmethod
+    def get_evaluation(
+        evaluation_id: str, compare: Optional[str] = None
+    ) -> Call[models.EvaluationDetail]:
+        """``GET /api/analytics/evaluations/{id}``, with its report, once it has ended.
+        Raises ``NotFound``."""
+        return Call(
+            lambda ctx: evaluations_uc.get_evaluation(ctx, evaluation_id, compare),
+            models.EvaluationDetail,
+            "GET",
+            f"/api/analytics/evaluations/{_segment(evaluation_id)}",
+            {"compare": compare},
+        )
+
+    @operation
+    @staticmethod
+    def start_evaluation(
+        runs: int,
+        cases: Optional[List[str]] = None,
+        model: Optional[str] = None,
+        repeat: int = 3,
+    ) -> Call[models.EvaluationItem]:
+        """``POST /api/analytics/evaluations``; ``runs`` confirms the most runs that it takes.
+        Raises ``Unavailable``, ``NotFound``, ``Invalid``, ``Conflict``."""
+        return Call(
+            lambda ctx: evaluations_uc.start_evaluation(ctx, runs, cases, model, repeat),
+            models.EvaluationItem,
+            "POST",
+            "/api/analytics/evaluations",
+            body={"runs": runs, "cases": cases, "model": model, "repeat": repeat},
+        )
+
+    @operation
+    @staticmethod
+    def continue_evaluation(evaluation_id: str, runs: int) -> Call[models.EvaluationItem]:
+        """``POST /api/analytics/evaluations/{id}/continue``: what is missing of a failed or
+        cancelled one; ``runs`` confirms how many are left at most.
+        Raises ``NotFound``, ``Invalid``, ``Unavailable``, ``Conflict``."""
+        return Call(
+            lambda ctx: evaluations_uc.continue_evaluation(ctx, evaluation_id, runs),
+            models.EvaluationItem,
+            "POST",
+            f"/api/analytics/evaluations/{_segment(evaluation_id)}/continue",
+            body={"runs": runs},
+        )
+
+    @operation
+    @staticmethod
+    def cancel_evaluation(evaluation_id: str) -> Call[models.EvaluationItem]:
+        """``POST /api/analytics/evaluations/{id}/cancel``: stop after the run in
+        progress.
+        Raises ``NotFound``, ``Conflict``."""
+        return Call(
+            lambda ctx: evaluations_uc.cancel_evaluation(ctx, evaluation_id),
+            models.EvaluationItem,
+            "POST",
+            f"/api/analytics/evaluations/{_segment(evaluation_id)}/cancel",
+            body={},
+        )
+
+    @operation
+    @staticmethod
+    def delete_evaluation(evaluation_id: str) -> Call[models.Deleted]:
+        """``DELETE /api/analytics/evaluations/{id}``. Raises ``NotFound``, ``Conflict``."""
+        return Call(
+            lambda ctx: evaluations_uc.delete_evaluation(ctx, evaluation_id),
+            models.Deleted,
+            "DELETE",
+            f"/api/analytics/evaluations/{_segment(evaluation_id)}",
         )
 
     # Lessons of the agent memory (application/lessons.py)
