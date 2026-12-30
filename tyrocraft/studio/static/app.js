@@ -4470,7 +4470,7 @@ async function route() {
   const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
     : hash.startsWith("/schemas") ? "schemas" : hash.startsWith("/settings") ? "settings"
-    : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs"
+    : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs" : hash.startsWith("/learning") ? "learning"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : /^\/(users|members)/.test(hash) ? "me" : "runs";
   const help = document.getElementById("help");
   help.href = helpFor(hash);
@@ -4555,6 +4555,8 @@ async function route() {
   } else if (scheduleMatch) {
     const id = scheduleMatch[1] === "new" ? null : decodeURIComponent(scheduleMatch[1]);
     page = { url: "api/schedules", render: (data) => renderSchedule(data, id), interval: () => null }; // a form: rendered once
+  } else if (/^\/learning(\/|\?|$)/.test(hash)) {
+    page = learningPage(hash);
   } else if (hash === "/schedules") {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {

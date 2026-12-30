@@ -73,6 +73,7 @@ from . import run_tokens
 from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
+from .evaluations import JOB_KIND, execute_evaluation
 from .models import (
     LastDay,
     Lessons,
@@ -406,6 +407,8 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     """
     project = current_project.set(ctx)  # the run's log records are this project's
     try:
+        if job["kind"] == JOB_KIND:
+            return await execute_evaluation(ctx, job)
         await _execute_job(ctx, job)
     except Exception as e:  # e.g. no model any more
         await asyncio.to_thread(_fail_unfinished, ctx.run_store(), job, str(e))

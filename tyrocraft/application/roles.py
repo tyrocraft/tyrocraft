@@ -42,7 +42,10 @@ _BY_ROLE: Dict[str, str] = {
         acknowledge dismiss mark_applied apply_prompt propose_recommendation
         recommendation_action show_again record_improvement_review
         logs list_mcp_servers take_over_claim""",
-    ADMIN: "save_settings list_members set_role",
+    ADMIN: """
+        save_settings list_members set_role
+        list_evaluations get_evaluation start_evaluation continue_evaluation cancel_evaluation
+        delete_evaluation""",
     SUPER_ADMIN: """
         list_users add_user disable_user enable_user remove_user login_link access_changes
         browse copy_assets copy_store export_settings import_settings

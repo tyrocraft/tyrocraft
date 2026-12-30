@@ -161,6 +161,11 @@ def _load(folder: Path) -> CaseSet:
     return CaseSet(folder.name, definition, cases[TRAINING], cases["test"])
 
 
+def most_runs(case_sets: Sequence[CaseSet], repeat: int) -> int:
+    """The most runs that an evaluation of these cases takes."""
+    return sum(len(s.training) + 2 * repeat * len(s.test) for s in case_sets)
+
+
 def problems(case_set: CaseSet, engine: WorkflowEngine) -> List[str]:
     """What speaks against evaluating these cases, found without asking a model."""
     found = []
@@ -286,7 +291,7 @@ class Evaluation:
     @property
     def total(self) -> int:
         """The most runs that it takes; fewer if a workflow has nothing to learn."""
-        return sum(len(s.training) + 2 * self.repeat * len(s.test) for s in self.case_sets)
+        return most_runs(self.case_sets, self.repeat)
 
     def run(self) -> Iterator[Progress]:
         """Do the runs that are missing, one per step; to stop, take no more steps.
@@ -310,7 +315,7 @@ class Evaluation:
                 self._run(key, case, case_set.definition, self.memory)
                 yield self._progress(f"{case_set.name}: learning")
         # From now on the lessons stay as they are, also if a case got no answer
-        self.store.insert(RESULTS, {"key": trained})
+        self._keep({"key": trained})
 
     def _compare(self, case_set: CaseSet) -> Iterator[Progress]:
         variants = self._variants(case_set)
@@ -372,8 +377,7 @@ class Evaluation:
         self._unanswered = 0
         tasks = [n for n in nodes if n.get("llm_attempts") is not None]
         name, variant, case_name, repeat = key
-        self.store.insert(
-            RESULTS,
+        self._keep(
             {
                 "key": json.dumps(key),
                 "run_id": run_id,
@@ -392,6 +396,13 @@ class Evaluation:
                 "models": sorted({n["model"] for n in tasks if n.get("model")}),
             },
         )
+
+    def _keep(self, result: Record) -> None:
+        """Store what came out of a case once, also if another worker did the same run."""
+        with self.store.transaction():
+            self.store.refresh()
+            if self.store.find_one(RESULTS, {"key": result["key"]}) is None:
+                self.store.insert(RESULTS, result)
 
     def report(self) -> Record:
         """What came out so far."""
@@ -502,7 +513,7 @@ def _number(name: str, value: Optional[float], signed: bool = False) -> str:
 
 def _table(numbers: Record) -> List[str]:
     lines = [
-        "| | Cases | Without | With | Difference | 95% interval |",
+        "| Measure | Cases | Without | With | Difference | 95% interval |",
         "|---|---|---|---|---|---|",
     ]
     for name, title in {**RATES, **AMOUNTS}.items():
@@ -536,7 +547,7 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
         "",
         "## Workflows",
         "",
-        "| | Answer | Valid at first try: without | With | Lessons learned |",
+        "| Workflow | Answer | Valid at first try: without | With | Lessons learned |",
         "|---|---|---|---|---|",
     ]
     for name, found in report["sets"].items():
@@ -576,7 +587,7 @@ def _differences(report: Record, earlier: Record) -> List[str]:
         lines += [f"- now {line}" for line in sorted(now - then)]
     else:
         lines.append("Both have the same settings.")
-    lines += ["", "| | Earlier | Now |", "|---|---|---|"]
+    lines += ["", "| Measure | Earlier | Now |", "|---|---|---|"]
     lines.append(f"| Answer | {earlier['title']} | {report['title']} |")
     for name, title in {**RATES, **AMOUNTS}.items():
         cells = [_number(name, r["numbers"][name]["difference"], True) for r in (earlier, report)]
