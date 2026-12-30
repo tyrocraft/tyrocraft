@@ -243,7 +243,9 @@ def test_a_viewer_reads_a_chat_and_a_proposed_lesson_without_a_box_to_type_in(
         found = in_browser(
             url,
             f"""
-            await open({_login(ctx, "viewer")}); await page.locator("#me summary").waitFor();
+            await open({_login(ctx, "viewer")});
+            await page.waitForURL(/group=/); // the login leads on to the group, on a new page
+            await page.locator("#me summary").waitFor();
             return page.evaluate(() => {{
               const drawn = () => {{
                 const open = {{ escalation_id: "e1", title: "Chat", message: "What?", status: "open", presentation: "chat", created_at: "2026-01-01T00:00:00Z", context: {{}},
