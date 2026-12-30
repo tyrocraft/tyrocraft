@@ -109,6 +109,17 @@ SWITCHABLE_SETTINGS = (
 )
 
 
+#: What the settings that are lists of strings hold (``unattended_tools`` is checked further)
+_LISTS = {
+    "schemas": "paths",
+    "prompts": "paths",
+    "mcp_disabled": "<server> or <server>/<tool> names",
+    "mcp_tools": "tool sets",
+    "builder_workflows": "workflow files",
+    "mcp_workflows": "workflow files",
+}
+
+
 #: What the server needs to open a project: always in its settings file. The others are kept
 #: in the store of a project with ``assets: store`` (:func:`stored_settings`)
 SERVER_SETTINGS = ("store", "assets", "workflows", "schemas", "prompts")
@@ -479,18 +490,9 @@ class StudioSettings:
             if name not in known
         }
         for name, value in document.items():
-            if name in ("schemas", "prompts"):
+            if name in _LISTS:
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of paths"
-            elif name == "mcp_disabled":
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of <server> or <server>/<tool> names"
-            elif name == "mcp_tools":
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of tool sets"
-            elif name in ("builder_workflows", "mcp_workflows"):
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of workflow files"
+                    errors[name] = f"must be a list of {_LISTS[name]}"
             elif name == "unattended_tools":
                 if not (
                     isinstance(value, list)
