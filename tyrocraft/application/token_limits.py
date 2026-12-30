@@ -12,7 +12,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from ..core.nosql_engine import NoSQLEngine, is_database, same_store, store_file
+from ..core.nosql_engine import (
+    SETTINGS_COLLECTION,
+    NoSQLEngine,
+    is_database,
+    same_store,
+    store_file,
+)
 from .errors import Unavailable
 from .project_settings import (
     SETTINGS_FILE,
@@ -32,8 +38,6 @@ logger = logging.getLogger(__name__)
 #: The collection in the store of the users: ``{"file": name}`` for a file beside it; for users in a
 #: database ``{"file": path, "host": machine, "days": limit}``, only of files that have a limit
 SETTINGS_FILES = "settings_files"
-#: Of the copy of a limit that was in the store, whose file isn't known
-_NOBODY = {"file": "", "host": ""}
 
 
 def max_days(ctx: "AppContext") -> Optional[int]:
@@ -161,26 +165,21 @@ def after_save(
             elif saved != before:  # so a super admin did it, who confirmed it
                 file = _own(ctx.settings_path)["file"]
                 users.delete(SETTINGS_FILES, {"file": file, "days": before})
-                if ctx.settings.assets == "store":  # the one that was in the store
-                    users.delete(SETTINGS_FILES, _NOBODY)
         note_file(ctx, users)
     except Exception as e:  # the settings are saved: this is done again with the next token
         logger.warning("The limit for new tokens isn't noted with the users: %s", type(e).__name__)
 
 
-def before_leaving_store(ctx: "AppContext") -> None:
-    """Copy the limit in the store before a save ends the settings there, if they aren't those of
-    this process's file but of another one's. Raises ``SettingsError`` if they are damaged."""
-    if not is_database(ctx.store) or ctx.settings_seen_in_file.assets == "store":
-        return
-    days = _limit_in_store(ctx)
-    if days is None:
-        return
-    users = ctx.access.store(create=True)  # also for those who are added later
-    assert users is not None
-    with users.transaction():
-        users.delete(SETTINGS_FILES, _NOBODY)
-        users.insert(SETTINGS_FILES, {**_NOBODY, "days": days})
+def lift_in_store(ctx: "AppContext") -> None:
+    """Take the limit out of the settings in the store, also if they are another project's: the
+    rest of them stays."""
+    store = ctx.run_store()
+    with store.transaction():
+        store.refresh()
+        stored = stored_settings(store)
+        if stored is not None and limit_of(stored) is not None:
+            left = {**json.loads(stored["settings"]), "max_token_days": None}
+            store.update(SETTINGS_COLLECTION, {}, {"settings": json.dumps(left)})
 
 
 def before_joining_store(ctx: "AppContext", days: Optional[int]) -> None:
@@ -188,10 +187,7 @@ def before_joining_store(ctx: "AppContext", days: Optional[int]) -> None:
     didn't show, by a higher one or none. Raises ``SettingsError``."""
     if ctx.settings_seen_in_file.assets == "store":
         return
-    # That of the server's store, not of a group's
-    noted = _copies(ctx.access.store()) if ctx.group == DEFAULT_GROUP else []
-    copies = [copy["days"] for copy in noted if copy["file"] == _NOBODY["file"]]
-    refuse_higher(ctx, days, [_limit_in_store(ctx), *copies])
+    refuse_higher(ctx, days, [_limit_in_store(ctx)])
 
 
 def refuse_higher(ctx: "AppContext", days: Optional[int], there: List[Optional[int]]) -> None:

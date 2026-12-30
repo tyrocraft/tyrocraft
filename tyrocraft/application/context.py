@@ -213,6 +213,9 @@ class AppContext:
         self.settings = StudioSettings()
         #: What the settings file had when this process last read or wrote it, without the flags
         self.settings_seen_in_file = settings
+        #: The store that has the settings of this file; None if it is the file, or not known to be
+        #: one: those in the store in use may be another project's
+        self.settings_kept_in: Optional[str] = None
         #: The servers the API key may go to: what was set on this machine
         self.key_servers: Set[Tuple[str, str]] = set()
         #: The base URL, key variable and whether the key is sent, of ``llm_client``
@@ -329,6 +332,7 @@ class AppContext:
         inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
         ctx = cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
         ctx.settings_seen_in_file = file
+        ctx.settings_kept_in = store if ctx.keeps_here(file) else None
         ctx.flags = {k: v for k, v in overrides.items() if v not in (None, []) and k != "store"}
         if (
             settings_path
@@ -338,6 +342,8 @@ class AppContext:
             # It doesn't use the settings in the store, but a save has to know if they change
             with suppress(SettingsError):  # the save says so
                 ctx.settings_seen_in_file = kept_settings(settings_path, store, ctx.run_store)[0]
+                if ctx.settings_kept_in is None:
+                    ctx.settings_kept_in = file.resolve_store(root, file.store)
         return ctx
 
     @classmethod
@@ -348,6 +354,10 @@ class AppContext:
         store = cast(str, StudioSettings().resolve_store(root, str(location)))
         _check_store(store)
         return cls(root, StudioSettings(store=store), store)
+
+    def keeps_here(self, file: StudioSettings) -> bool:
+        """Whether the settings ``file`` says that its settings are in the store in use."""
+        return file.assets == "store" and _names(file, self.root, self.store)
 
     def key_withheld(self) -> bool:
         """Whether the server of the base URL doesn't get the API key, because it was
@@ -461,6 +471,7 @@ class AppContext:
             self._settings_seen = found
             if found.get("in_file"):
                 self.settings_seen_in_file = kept
+                self.settings_kept_in = self.store if kept.assets == "store" else None
 
     def _moved_to_file(self, file: StudioSettings) -> Tuple[StudioSettings, StudioSettings]:
         """What the ``file`` has that another process moved the settings to, and the settings to

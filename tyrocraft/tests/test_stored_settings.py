@@ -332,3 +332,172 @@ def test_others_follow_back_to_files(project: Path) -> None:
     ctx = _open(project)
     assert ctx.settings.max_jobs == 6
     ctx.close()
+
+
+def _file(folder: Path, **settings: Any) -> Path:
+    folder.mkdir(exist_ok=True)
+    path = folder / "studio.json"
+    path.write_text(json.dumps(settings))
+    return path
+
+
+def _limit_of_jobs(path: Path) -> Any:
+    """As a process started now sees it."""
+    ctx = _open(path)
+    try:
+        return ctx.settings.max_jobs
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("flags", [{}, {"assets": "store"}])
+def test_a_project_with_files_leaves_the_settings_of_another_in_the_store(
+    project: Path, tmp_path: Path, flags: Dict[str, Any]
+) -> None:
+    first = _open(project)
+    file = _file(tmp_path / "b", store=str(tmp_path / "s.sqlite"))
+    second = _open(file, **flags)
+    for days in (1, 2):
+        document = {**second.settings.to_dict(), "assets": "files", "mcp": None, "max_jobs": days}
+        uc.save_settings(second, document)
+    first.refresh_settings(at_once=True)
+    assert first.settings.max_jobs == 3 and first.settings.base_url == "http://llm/v1"
+    for each in (first, second):
+        each.close()
+    assert (_limit_of_jobs(project), _limit_of_jobs(file)) == (3, 2)
+
+
+@pytest.mark.parametrize("flags", [{}, {"workflows_dir": "."}])
+def test_a_store_that_only_a_flag_names_keeps_its_settings(
+    project: Path, tmp_path: Path, flags: Dict[str, Any]
+) -> None:
+    _open(project).close()
+    file = _file(tmp_path / "b", store="own.sqlite", assets="store")
+    assert _limit_of_jobs(file) is None  # its settings are in its own store
+    second = _open(file, store_path=tmp_path / "s.sqlite", **flags)
+    document = {**second.settings.to_dict(), "assets": "files", "mcp": None, "max_jobs": 1}
+    uc.save_settings(second, document)
+    second.close()
+    assert _limit_of_jobs(project) == 3
+
+
+def test_settings_that_went_to_the_file_dont_end_those_that_came_after(
+    project: Path, tmp_path: Path
+) -> None:
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": None, "mcp": "mcp.json"})
+    ctx.close()
+    other = _file(tmp_path / "b", store=str(tmp_path / "s.sqlite"), assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    with pytest.raises(Conflict, match="Saving again"):
+        uc.import_settings(own, {"max_jobs": 4})
+    uc.import_settings(own, {"max_jobs": 4})
+    own.close()
+    assert (_limit_of_jobs(project), _limit_of_jobs(other)) == (4, 8)
+
+
+@pytest.mark.parametrize("starts", [{}, {"workflows_dir": "."}])
+def test_a_projects_own_settings_still_move_to_its_file(
+    project: Path, starts: Dict[str, Any]
+) -> None:
+    ctx = _open(project)
+    ctx.close()
+    ctx, other = _open(project, **starts), _open(project)
+    uc.import_settings(other, {"mcp": None})
+    document = {**ctx.settings.to_dict(), "assets": "files", "mcp": None, "max_jobs": 5}
+    if starts:
+        uc.import_settings(ctx, {"max_jobs": 5})
+    else:
+        uc.save_settings(ctx, document)
+    other.refresh_settings(at_once=True)
+    assert (other.settings.assets, other.settings.max_jobs) == ("files", 5)
+    record = ctx.run_store().find_one("project_settings", {})
+    assert record is not None and record["in_file"]
+    ctx.close()
+    other.close()
+
+
+def test_own_settings_move_to_the_file_also_before_the_restart_with_a_new_store(
+    project: Path,
+) -> None:
+    ctx, other = _open(project), _open(project)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "store": "new.sqlite", "mcp": None})
+    restarted = _open(project)
+    assert restarted.store.endswith("new.sqlite")
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": "files", "max_jobs": 5})
+    for each in (other, restarted):
+        each.refresh_settings(at_once=True)
+        assert each.settings.assets != "store" and each.settings.max_jobs == 5
+    for each in (ctx, other, restarted):
+        each.close()
+
+
+@pytest.mark.parametrize("flags", [{}, {"store_path": "used.sqlite"}])
+def test_a_process_with_folders_of_its_own_follows_a_store_named_by_hand(
+    project: Path, tmp_path: Path, flags: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends the settings where they were, not those of the project that has the other store."""
+    other = _file(tmp_path / "b", store="b.sqlite", assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    monkeypatch.chdir(tmp_path)
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path, **flags)
+    kept = json.loads(project.read_text())
+    project.write_text(json.dumps({**kept, "store": str(tmp_path / "b" / "b.sqlite")}))
+    if flags:  # the store of the file isn't the one in use
+        with pytest.raises(Conflict, match="Saving again"):
+            uc.import_settings(own, {"max_jobs": 5, "mcp": None})
+    uc.import_settings(own, {"max_jobs": 5, "mcp": None})
+    ctx.refresh_settings(at_once=True)
+    assert ctx.settings.assets != "store" and ctx.settings.max_jobs == 5
+    ctx.close()
+    own.close()
+    assert _limit_of_jobs(other) == 8
+
+
+def test_a_store_that_the_file_names_by_hand_keeps_another_projects_settings(
+    project: Path, tmp_path: Path
+) -> None:
+    other = _file(tmp_path / "b", store="b.sqlite", assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    ctx = _open(project)
+    kept = json.loads(project.read_text())
+    project.write_text(json.dumps({**kept, "store": str(tmp_path / "b" / "b.sqlite")}))
+    document = {**ctx.settings.to_dict(), "assets": "files", "mcp": None}
+    with pytest.raises(Conflict):
+        uc.save_settings(ctx, document)
+    uc.save_settings(ctx, document)
+    ctx.close()
+    assert _limit_of_jobs(other) == 8
+
+
+@pytest.mark.parametrize("broken", [True, False])
+def test_a_file_that_cant_be_read_ends_no_settings_in_the_store(
+    project: Path, tmp_path: Path, broken: bool
+) -> None:
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "assets": None, "mcp": "mcp.json"})
+    ctx.close()
+    other = _file(tmp_path / "b", store=str(tmp_path / "s.sqlite"), assets="store", max_jobs=8)
+    assert _limit_of_jobs(other) == 8
+    if broken:
+        project.write_text("{")
+    else:
+        project.unlink()
+    uc.save_settings(own, {**own.settings.to_dict(), "max_jobs": 4})
+    own.close()
+    assert (_limit_of_jobs(project), _limit_of_jobs(other)) == (4, 8)
+
+
+def test_own_settings_move_to_the_file_after_another_process_chose_a_new_store(
+    project: Path, tmp_path: Path
+) -> None:
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    uc.save_settings(ctx, {**ctx.settings.to_dict(), "store": "new.sqlite", "mcp": None})
+    restarted = _open(project)
+    uc.import_settings(own, {"max_jobs": 5})
+    assert load_settings(project).max_jobs == 5 and load_settings(project).assets != "store"
+    for each in (ctx, restarted):
+        each.refresh_settings(at_once=True)
+        assert each.settings.assets != "store" and each.settings.max_jobs == 5
+    for each in (ctx, own, restarted):
+        each.close()
