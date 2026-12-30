@@ -432,15 +432,20 @@ def test_own_settings_move_to_the_file_also_before_the_restart_with_a_new_store(
         each.close()
 
 
+@pytest.mark.parametrize("flags", [{}, {"store_path": "used.sqlite"}])
 def test_a_process_with_folders_of_its_own_follows_a_store_named_by_hand(
-    project: Path, tmp_path: Path
+    project: Path, tmp_path: Path, flags: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It ends the settings where they were, not those of the project that has the other store."""
     other = _file(tmp_path / "b", store="b.sqlite", assets="store", max_jobs=8)
     assert _limit_of_jobs(other) == 8
-    ctx, own = _open(project), _open(project, workflows_dir=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    ctx, own = _open(project), _open(project, workflows_dir=tmp_path, **flags)
     kept = json.loads(project.read_text())
     project.write_text(json.dumps({**kept, "store": str(tmp_path / "b" / "b.sqlite")}))
+    if flags:  # the store of the file isn't the one in use
+        with pytest.raises(Conflict, match="Saving again"):
+            uc.import_settings(own, {"max_jobs": 5, "mcp": None})
     uc.import_settings(own, {"max_jobs": 5, "mcp": None})
     ctx.refresh_settings(at_once=True)
     assert ctx.settings.assets != "store" and ctx.settings.max_jobs == 5

@@ -342,6 +342,8 @@ class AppContext:
             # It doesn't use the settings in the store, but a save has to know if they change
             with suppress(SettingsError):  # the save says so
                 ctx.settings_seen_in_file = kept_settings(settings_path, store, ctx.run_store)[0]
+                if ctx.settings_kept_in is None:
+                    ctx.settings_kept_in = file.resolve_store(root, file.store)
         return ctx
 
     @classmethod
