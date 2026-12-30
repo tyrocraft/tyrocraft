@@ -228,6 +228,33 @@ def test_cancelled_while_queued_it_goes_on_once(ctx: AppContext) -> None:
     assert store.count(f"{evaluation_id}/workflow_runs", {}) == RUNS
 
 
+def test_a_worker_that_lost_its_lease_unnoticed_writes_nothing_more(tmp_path: Path) -> None:
+    model, second = Slow(before=20), Slow(before=0)
+    first, again = _context(tmp_path, model), _context(tmp_path, second)
+    evaluation_id = _start(first)
+    try:
+        assert model.waits.wait(20)
+        store = again.run_store()
+        past = {"expires_at": "2000-01-01T00:00:00+00:00"}
+        assert store.update("jobs", {"run_id": evaluation_id}, past) == 1
+        again.worker().wake()
+        assert second.waits.wait(20)
+        asked, results = len(model.prompts), f"{evaluation_id}/evaluation_results"
+        kept = store.count(results, {})
+        model.go.set()
+        time.sleep(1)
+        assert store.count(results, {}) == kept
+        assert len(model.prompts) - asked <= 3  # at most the run in progress
+        second.go.set()
+        found = _until(again, evaluation_id, *ENDED)
+        assert (found.status, found.done) == ("succeeded", RUNS)
+    finally:
+        model.go.set()
+        second.go.set()
+        first.close()
+        again.close()
+
+
 def test_a_late_run_writes_nothing_once_the_evaluation_is_deleted(tmp_path: Path) -> None:
     model = Slow(before=4)
     first = _context(tmp_path, model)

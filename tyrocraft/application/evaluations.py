@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.nosql_engine import NoSQLEngine
+from ..runtime.leases import HOLDER, TOKEN
 from ..runtime.worker import CLAIMED, JOBS_COLLECTION, JobQueue
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .evaluation import (
@@ -270,7 +271,12 @@ def _work(ctx: "AppContext", job: Record, stop: threading.Event) -> None:
         found = store.find_one(EVALUATIONS_COLLECTION, key)
         if stop.is_set() or found is None or found["status"] not in ACTIVE:
             return None
-        return found if found["job_id"] == job["job_id"] else None
+        if found["job_id"] != job["job_id"]:
+            return None
+        # Nor once the lease was over and another worker claimed the same job
+        claim = store.find_one(JOBS_COLLECTION, {"job_id": job["job_id"]}) or {}
+        same = all(claim.get(k) == job.get(k) for k in ("status", HOLDER, TOKEN))
+        return found if same else None
 
     def check() -> None:
         if own() is None:
