@@ -306,8 +306,7 @@ class Evaluation:
             yield from self._compare(case_set)
 
     def _train(self, case_set: CaseSet) -> Iterator[Progress]:
-        trained = f"trained {case_set.name}"
-        if self.store.find_one(RESULTS, {"key": trained}):
+        if self._trained(case_set):
             return
         for case in case_set.training:
             key = [case_set.name, TRAINING, case["name"], 0]
@@ -315,7 +314,10 @@ class Evaluation:
                 self._run(key, case, case_set.definition, self.memory)
                 yield self._progress(f"{case_set.name}: learning")
         # From now on the lessons stay as they are, also if a case got no answer
-        self._keep({"key": trained})
+        self._keep({"key": f"trained {case_set.name}"})
+
+    def _trained(self, case_set: CaseSet) -> bool:
+        return self.store.find_one(RESULTS, {"key": f"trained {case_set.name}"}) is not None
 
     def _compare(self, case_set: CaseSet) -> Iterator[Progress]:
         variants = self._variants(case_set)
@@ -417,6 +419,14 @@ class Evaluation:
         expected = self.total - sum(
             2 * self.repeat * len(s.test) for s in self.case_sets if s.name in skipped
         )
+        # Not learned from: they got no answer before the comparison began
+        left_out = [
+            f"{each.name}: {case['name']}"
+            for each in self.case_sets
+            if self._trained(each)
+            for case in each.training
+            if self._missing([each.name, TRAINING, case["name"], 0])
+        ]
         state = self.store.find_one(STATE, {}) or {}
         return {
             **self._judged(cases),
@@ -424,10 +434,11 @@ class Evaluation:
             "started_at": state.get("started_at"),
             "reported_at": datetime.now(UTC).isoformat(),
             "models": sorted({model for r in results for model in r["models"]}),
-            "runs": {"done": len(results), "expected": expected},
+            "runs": {"done": len(results), "expected": expected - len(left_out)},
             "margin": DEFAULT_DELTA,
             "certainty": DEFAULT_CERTAINTY,
             "nothing_learned": skipped,
+            "left_out": left_out,
             "sets": sets,
             "cases": cases,
             "never_correct": [
@@ -535,6 +546,9 @@ def as_markdown(report: Record, earlier: Optional[Record] = None) -> str:
     if report["nothing_learned"]:
         names = ", ".join(report["nothing_learned"])
         lines += [f"**Nothing was learned**, so there is nothing to compare: {names}.", ""]
+    if report["left_out"]:
+        names = ", ".join(report["left_out"])
+        lines += [f"**No answer** in these training cases, so they taught nothing: {names}.", ""]
     if report["cases"]:
         lines += [*_table(report["numbers"]), ""]
     lines += [

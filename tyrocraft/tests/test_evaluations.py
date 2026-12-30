@@ -4,13 +4,23 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List
 
 import pytest
 
-from tyrocraft.application import analytics, escalations, evaluations, learning, lessons, runs
+from tyrocraft.application import (
+    analytics,
+    escalations,
+    evaluations,
+    groups,
+    learning,
+    lessons,
+    runs,
+)
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict, Invalid, NotFound, Unavailable
+from tyrocraft.application.evaluation import BUNDLED_CASES, load_case_sets
+from tyrocraft.application.roles import Caller, acting_as
 from tyrocraft.core.nosql_engine import open_store
 from tyrocraft.runtime.worker import JobQueue
 from tyrocraft.studio import create_app
@@ -62,6 +72,13 @@ def _start(ctx: AppContext, **options: Any) -> str:
     return evaluations.start_evaluation(ctx, RUNS, TICKETS, repeat=1, **options).evaluation_id
 
 
+def _logged(ctx: AppContext) -> Any:
+    ctx.start_logs()
+    assert ctx._logs is not None
+    ctx._logs.flush()
+    return ctx.run_store().find("log_records", {})
+
+
 def _project(ctx: AppContext) -> Dict[str, Any]:
     """What the project shows of its runs."""
     report = learning.learning_report(ctx, names=True).model_dump()
@@ -72,6 +89,7 @@ def _project(ctx: AppContext) -> Dict[str, Any]:
         "lessons": lessons.list_lessons(ctx).model_dump(),
         "inbox": escalations.list_escalations(ctx).model_dump(),
         "decisions": analytics.list_decisions(ctx).model_dump(),
+        "logs": [e for e in _logged(ctx) if e.get("run_id")],
     }
 
 
@@ -169,6 +187,95 @@ def test_a_model_that_doesnt_answer_fails_it_and_it_can_go_on(tmp_path: Path) ->
         assert _until(ctx, evaluation_id, "succeeded").model == "m"
     finally:
         ctx.close()
+
+
+def test_cancelled_while_queued_it_goes_on_once(ctx: AppContext) -> None:
+    ctx.run_worker = False
+    evaluation_id = _start(ctx)
+    evaluations.cancel_evaluation(ctx, evaluation_id)
+    evaluations.continue_evaluation(ctx, evaluation_id, RUNS)
+    ctx.run_worker = True
+    ctx.worker().wake()
+    assert _until(ctx, evaluation_id, *ENDED).status == "succeeded"
+    store = ctx.run_store()
+    deadline = time.monotonic() + 10
+    while store.count("jobs", {"status": {"$ne": "done"}}):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert store.count(f"{evaluation_id}/workflow_runs", {}) == RUNS
+
+
+def test_a_late_run_writes_nothing_once_the_evaluation_is_deleted(tmp_path: Path) -> None:
+    model = Slow(before=4)
+    first = _context(tmp_path, model)
+    evaluation_id = _start(first)
+    assert model.waits.wait(20)
+    first.hand_back()
+    again = _context(tmp_path, Model())
+    again.run_worker = False
+    try:
+        evaluations.cancel_evaluation(again, evaluation_id)
+        evaluations.delete_evaluation(again, evaluation_id)
+        model.go.set()
+        time.sleep(1)
+        left = again.run_store().list_collections()
+        assert not [c for c in left if c.startswith("evaluation-")]
+    finally:
+        model.go.set()
+        first.close()
+        again.close()
+
+
+def test_a_training_case_without_an_answer_is_named_and_left_out(ctx: AppContext) -> None:
+    [tickets] = load_case_sets(BUNDLED_CASES, TICKETS)
+    lost = json.dumps(tickets.training[1]["input"]["ticket"])[1:30]
+
+    class Lossy(Model):
+        def _create(self, **request: Any) -> Any:
+            if lost in request["messages"][-1]["content"]:
+                raise RuntimeError("timed out")
+            return super()._create(**request)
+
+    ctx.llm_client = Lossy()
+    found = _until(ctx, _start(ctx), *ENDED)
+    assert (found.status, found.done) == ("succeeded", RUNS - 1)
+    assert "**No answer** in these training cases" in found.markdown
+
+
+def test_who_revokes_a_token_or_deletes_a_group_stops_it_too(tmp_path: Path) -> None:
+    ctx = _context(tmp_path, Model())
+    ctx.run_worker = False
+    try:
+        with acting_as(Caller("ann", "u1", groups={"default": "admin"}, token_id="t1")):
+            evaluation_id = _start(ctx)
+        assert runs._started_with(ctx, ["other"]) == []
+        [found] = runs._started_with(ctx, ["t1"])
+        assert (found["run_id"], found["workflow_name"]) == (evaluation_id, "Evaluation")
+        assert runs._stop_run(ctx, evaluation_id, "ann")
+        assert runs._started_with(ctx, ["t1"]) == []
+        assert evaluations.get_evaluation(ctx, evaluation_id).status == "cancelled"
+        other = _start(ctx)
+        groups._stop_runs(ctx)
+        assert evaluations.get_evaluation(ctx, other).status == "cancelled"
+    finally:
+        ctx.close()
+
+
+def test_a_login_that_ends_meanwhile_starts_nothing(ctx: AppContext) -> None:
+    ctx.run_worker = False
+    calls: List[int] = []
+
+    def again() -> Caller:
+        calls.append(1)
+        if len(calls) > 1:
+            raise NotFound("gone")
+        return person
+
+    person = Caller("ann", "u1", groups={"default": "admin"}, again=again)
+    with acting_as(person), pytest.raises(NotFound, match="gone"):
+        _start(ctx)
+    [left] = evaluations.list_evaluations(ctx).evaluations
+    assert left.status == "cancelled"
 
 
 def test_one_that_no_worker_works_on_can_be_cancelled(ctx: AppContext) -> None:
