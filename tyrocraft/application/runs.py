@@ -406,7 +406,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     """
     project = current_project.set(ctx)  # the run's log records are this project's
     try:
-        if job["kind"] == evaluations.JOB_KIND:
+        if job.get("kind") == evaluations.JOB_KIND:
             return await evaluations.execute_evaluation(ctx, job)
         await _execute_job(ctx, job)
     except Exception as e:  # e.g. no model any more
