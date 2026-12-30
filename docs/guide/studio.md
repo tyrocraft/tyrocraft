@@ -188,7 +188,7 @@ By default a worker takes any number of runs at a time, which can be too many fo
 - **Prompt templates.** In a workflow's Nodes table (and on the Create page), *Prompt* opens what a task node's first attempt sends: its resolved system prompt, the workflow's inherited constraints and the output schema guidance, with a placeholder for its input. It is built by the engine's own code (`task_prompt_template`), so it matches what a run sends; at run time memory may add "Lessons from previous runs", and retries send fuller schema guidance. A prompt that can't be built shows why.
 - **Memory.**
   - Real runs started in the Studio use [agent memory](running-workflows.md#agent-memory): lessons are kept in the store's `agent_memories` collection, beside the runs. Dry runs record none.
-  - On the Create page, the *Memory* card in the inspector, shown when no node is selected (its summary shows the settings, e.g. *on · 5 lessons per node*), switches it on or off for the workflow and sets `max_injected`, `workflow_scope`, `retire_after`, `control_share` (in percent), `learn_from_people` and `improve` (written into `global_config.memory`; on unless the workflow says otherwise).
+  - On the Create page, the *Memory* card in the inspector, shown when no node is selected (its summary shows the settings, e.g. *on · 5 lessons per node*), switches it on or off for the workflow and sets `max_injected`, `workflow_scope`, `retire_after`, `control_share` (in percent), `learn_from_people` and `improve`; the three numbers have a [switch](#project-settings) each, and 0 in the JSON means off (written into `global_config.memory`; on unless the workflow says otherwise).
   - On a run's page, *2 used · 1 learned* opens the lessons a node execution's prompt got, exactly as sent and with how many runs had seen each then (a lesson of another node, with `workflow_scope`, is marked `[node_id]`), and the lessons it learned.
     A retried node builds its prompt anew, so its later attempts may get the lessons its first attempt learned: each lesson names the attempt that first got it.
   - A workflow's analytics page lists its lessons with their effect, to reword, pin or delete, and offers to delete those of the first format (`GET /api/lessons?workflow_id=`, `PUT` and `DELETE /api/lessons/{id}`, `DELETE /api/lessons/old`).
@@ -263,6 +263,8 @@ A setting with a flag in the table below has a command-line flag too; a flag ove
 What another process or an editor changed in the settings file since the Studio last read it isn't lost: a save on the page is refused (409) and says so, and **Discard** shows the changed settings; `tyrocraft settings import` keeps them. A changed value that can't be used, or that a flag overrides, is named and takes no effect; saving again replaces it. With `--workflows` and the like on a project with its settings in the store, an import moves them to the file; an MCP configuration kept in the store has to become a file first (`"mcp": "mcp.json"` in the import, or `null` to drop it). If the file says `assets: store` now, or no longer, the Studio saves nothing until you restart it. A file that can't be read is replaced. A new `base_url` from the file gets no API key until a restart or a save that confirms it, and the server and `api_key_env` only change together.
 The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 
+A number that can be off or without a limit, such as `max_jobs`, has a switch on the page. While it is off, its field can't be edited and shows the last value, which `switched_off` keeps (for a workflow's memory, `global_config.memory.switched_off`); switched on, it needs a number from 1. In the file and the API, off is `null`, or 0 for `recommendation_extra_check_share`.
+
 <!-- BEGIN GENERATED: studio-settings -->
 | Setting | Meaning | Default | Flag |
 |---|---|---|---|
@@ -295,7 +297,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `recommendation_limit_cases` | Recommendations from people's decisions ([decision limits](analytics.md#decision-limits)): how many decisions a new limit needs, or the recommendation to stop asking about a [category](analytics.md#categories) | 10 | none |
 | `recommendation_limit_share` | Recommendations from people's decisions: the percentage of these decisions that must be approvals | 90 | none |
 | `recommendation_check_share` | Recommendations from people's decisions: the percentage of the cases that a recommended change spares people (beyond a new limit, of a category that nobody is asked about, or rejected without asking) which still goes to a person, as random checks. A recommended change sets it; workflows changed before keep theirs | 20 | none |
-| `recommendation_extra_check_share` | Recommendations from people's decisions: the percentage of the cases that a limit asks nobody about today which goes to a person all the same, picked at random, to learn whether the limit should be [stricter](analytics.md#stricter-limits); 0 (unset): none. Applies to all workflows, from their next run; the run waits for the answer | 0 | none |
+| `recommendation_extra_check_share` | Recommendations from people's decisions: the percentage of the cases that a limit asks nobody about today which goes to a person all the same, picked at random, to learn whether the limit should be [stricter](analytics.md#stricter-limits); unset or 0: none. Applies to all workflows, from their next run; the run waits for the answer | 0 | none |
 | `recommendation_extra_checks_per_week` | The most of these extra questions in seven days, in all workflows together | 10 | none |
 | `recommendation_reason_cases` | Recommendations from people's decisions ([reasons for rejection](analytics.md#reasons-for-rejection)): how many rejections must have the same reason | 10 | none |
 | `recommendation_reason_share` | Recommendations from people's decisions: the percentage of all decisions at the step that these rejections must be | 20 | none |
@@ -312,6 +314,7 @@ The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
 | `default_token_budget` | Token budget of a run, where the workflow sets none | no limit | none |
 | `token_budget_override` | Replaces the token budget that workflows set, prebuilt workflows included | not set | none |
 | `max_token_days` | The most days for which a new [personal token](access.md#tokens) can be valid, in all groups; `never` is refused then. Those that exist keep their end. Set in the group `default` only, by super admins | no limit | none |
+| `switched_off` | The last value of each setting that is switched off on the Settings page, which shows it there: `{"max_jobs": 4}`. It has no effect; that of a setting that is on is left out | none | none |
 <!-- END GENERATED: studio-settings -->
 
 The time and token limits apply to runs started in the studio (how limits work: [Failure Semantics](running-workflows.md#failure-semantics)).

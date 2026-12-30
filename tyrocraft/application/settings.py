@@ -76,7 +76,10 @@ def get_settings(ctx: "AppContext") -> SettingsView:
             root=None,
             store=None,
             store_after_restart=None,
-            settings=StudioSettings(assets=settings.assets, **seen),
+            settings=StudioSettings(
+                assets=settings.assets,
+                **{**seen, "switched_off": _last_values(settings, seen=True)},
+            ),
             overridden=[name for name in ctx.overridden if name in seen],
             problems={name: why for name, why in problems.items() if name in seen},
             warnings={},
@@ -315,6 +318,8 @@ def _save(
             return view
         base, names_server = base or ctx.settings, "base_url" in document
         names_both = names_server and "api_key_env" in document and sees_all()
+        if isinstance(last := document.get("switched_off"), dict):
+            document = {**document, "switched_off": {**base.switched_off, **last}}
         document = {**base.to_dict(), **document}
         view = _save_settings(ctx, document, send_key, replaces, base, names_server)
         ctx.server_changed = ctx.server_changed and not names_both
@@ -498,6 +503,12 @@ def sees_all() -> bool:
     return person.super_admin and not person.limited
 
 
+def _last_values(settings: StudioSettings, seen: bool) -> Dict[str, int]:
+    """The last values of the settings that are off: of those that an admin sees, or the others."""
+    last = settings.switched_off.items()
+    return {name: value for name, value in last if (name in ADMIN_SETTINGS) is seen}
+
+
 def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str, Any]:
     """What an admin sends, with the settings that they don't see as they are.
 
@@ -511,7 +522,14 @@ def _with_unseen(settings: StudioSettings, document: Dict[str, Any]) -> Dict[str
         errors = {name: "only a super admin can change this" for name in refused}
         refusal = f"Only a super admin can change {', '.join(refused)}"
         raise Forbidden(refusal, errors, {"limited": True} if caller().limited else None)
-    return {**document, **{name: now[name] for name in unseen}}
+    document = {**document, **{name: now[name] for name in unseen}}
+    last = document.get("switched_off") or {}
+    if isinstance(last, dict):  # else it is refused as it is
+        document["switched_off"] = {
+            **{name: value for name, value in last.items() if name not in unseen},
+            **_last_values(settings, seen=False),
+        }
+    return document
 
 
 def export_settings(ctx: "AppContext") -> SettingsExport:
@@ -520,6 +538,7 @@ def export_settings(ctx: "AppContext") -> SettingsExport:
     settings = ctx.settings.with_mcp_document(ctx.root)
     left = (*SERVER_SETTINGS, *SERVER_WIDE_SETTINGS)
     kept = {k: v for k, v in settings.to_dict().items() if k not in left}
+    kept["switched_off"] = {k: v for k, v in settings.switched_off.items() if k not in left}
     return SettingsExport(settings=kept)
 
 

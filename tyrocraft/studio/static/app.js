@@ -2345,6 +2345,18 @@ let nodeTemplates = null; // node_templates.json, fetched on first use
 const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "tool", "workflow"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
+// A number that can be off: a switch before its field, which stays disabled with its last value
+// while the switch is off. onchange gets whether it is on
+function switchedNumber(label, input, on, onchange) {
+  const box = toggle(on, `Switch: ${label}`, () => {
+    input.disabled = !box.checked;
+    onchange(box.checked);
+  });
+  input.disabled = !on;
+  input.setAttribute("aria-label", label);
+  return { box, row: el("div", { class: "switched-number" }, box, input) };
+}
+
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
 // A card like the node cards, collapsed unless state.open; its summary shows the settings.
 function memoryForm(definition, commit, state) {
@@ -2352,39 +2364,53 @@ function memoryForm(definition, commit, state) {
   const status = el("span", { class: "muted" });
   const describe = ({ enabled, max_injected: max, workflow_scope: scope }) => {
     status.textContent = !enabled ? "off"
-      : `on · ${max} ${max === 1 ? "lesson" : "lessons"} per step${scope ? " · workflow scope" : ""}`;
+      : `on · ${max || "no"} ${max === 1 ? "lesson" : "lessons"} per step${scope ? " · workflow scope" : ""}`;
   };
   const set = (changes) => {
     WorkflowEdit.setMemory(definition, changes);
     describe(WorkflowEdit.memoryOf(definition));
     commit();
   };
-  // A whole number from 0 to max, stored divided by scale (a percentage as a share)
-  const number = (key, max, scale = 1) => {
-    const input = el("input", { type: "number", min: "0", max: String(max), step: "1", onchange: () => {
+  // A whole number from 1 to max with its switch, stored divided by scale (a percentage as a
+  // share), or as 0 while it is off
+  const number = (label, key, max, scale = 1) => {
+    const input = el("input", { type: "number", min: "1", max: String(max), step: "1", onchange: () => {
       const value = Number(input.value);
-      if (input.value === "" || !Number.isInteger(value) || value < 0 || value > max) {
-        input.value = Math.round(WorkflowEdit.memoryOf(definition)[key] * scale);
-        return;
-      }
+      if (!Number.isInteger(value) || value < 1 || value > max) return draw();
       set({ [key]: value / scale });
     } });
-    input.value = Math.round(memory[key] * scale);
-    return input;
+    const draw = () => {
+      const { [key]: value, switched_off: last } = WorkflowEdit.memoryOf(definition);
+      const shown = value || last?.[key];
+      input.value = shown ? Number((shown * scale).toFixed(2)) : "";
+    };
+    const { box, row } = switchedNumber(label, input, Boolean(memory[key]), (on) => {
+      WorkflowEdit.switchMemory(definition, key, on);
+      set({});
+      draw();
+    });
+    draw();
+    const enable = (enabled) => { box.disabled = !enabled; input.disabled = !enabled || !box.checked; };
+    return { enable, field: el("div", { class: "field" }, el("span", {}, label), row) };
   };
   const check = (key) => {
     const input = el("input", { type: "checkbox", onchange: () => set({ [key]: input.checked }) });
     input.checked = memory[key] === true;
     return input;
   };
-  const max = number("max_injected", 50);
-  const retire = number("retire_after", 100000);
-  const control = number("control_share", 50, 100);
+  const numbers = [
+    number("Lessons per step (max_injected, 1–50)", "max_injected", 50),
+    number("Stop using a lesson after so many runs without the mistake (retire_after)", "retire_after", 100000),
+    number("Executions without lessons, to measure whether they help, in % (control_share, 1–50)", "control_share", 50, 100),
+  ];
   const scope = check("workflow_scope");
   const people = check("learn_from_people");
   const improve = check("improve");
   const enabled = check("enabled");
-  const enable = () => { for (const input of [max, retire, control, scope, people, improve]) input.disabled = !enabled.checked; };
+  const enable = () => {
+    for (const input of [scope, people, improve]) input.disabled = !enabled.checked;
+    for (const each of numbers) each.enable(enabled.checked);
+  };
   enabled.addEventListener("change", enable);
   enable();
   describe(memory);
@@ -2394,10 +2420,10 @@ function memoryForm(definition, commit, state) {
       "Task steps learn from real runs (not dry runs): lessons are kept in the run store per " +
       "workflow and step, and the most relevant are added to the step's system prompt."),
     el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
-    el("label", { class: "field" }, el("span", {}, "Lessons per step (max_injected, 0–50)"), max),
+    numbers[0].field,
     el("label", { class: "check field" }, scope, " Also the lessons of the other steps (workflow_scope)"),
-    el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
-    el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
+    numbers[1].field,
+    numbers[2].field,
     el("label", { class: "check field" }, people, " Propose lessons from what people do for failed steps, and from their reasons and edits at human steps; a person approves each (learn_from_people)"),
     el("label", { class: "check field" }, improve, " Review this workflow on a schedule and suggest improvements; a person decides on each (improve)"));
   details.addEventListener("toggle", () => { state.open = details.open; });

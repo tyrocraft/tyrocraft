@@ -797,6 +797,16 @@
               "type": "boolean",
               "default": true,
               "description": "Whether the prebuilt improvement workflows review this workflow and suggest changes of its lessons, prompts and output schemas, for a person to decide on"
+            },
+            "switched_off": {
+              "type": "object",
+              "description": "The last values of the settings that are 0, thus off. They have no effect: the Studio shows them, and takes them when someone switches the setting on again.",
+              "properties": {
+                "max_injected": {"type": "integer", "minimum": 1, "maximum": 50},
+                "retire_after": {"type": "integer", "minimum": 1},
+                "control_share": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.5}
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

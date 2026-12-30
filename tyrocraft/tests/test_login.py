@@ -486,6 +486,7 @@ def test_risky_settings_ask_for_the_token_again(tmp_path: Path) -> None:
             await page.keyboard.press("Enter");
             await until(async () => (await message.innerText()).includes("Saved."));
             await until(async () => !(await message.innerText()).includes("Saved")); // drawn anew
+            await page.getByLabel("Switch: Runs at a time").check();
             await page.getByLabel(/^Runs at a time/).fill("3");
             await save.click();
             await until(async () => (await message.innerText()).includes("Saved."));

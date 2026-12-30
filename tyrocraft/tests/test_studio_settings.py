@@ -17,7 +17,7 @@ pytest.importorskip("httpx")
 from starlette.testclient import TestClient  # noqa: E402
 
 from tyrocraft import cli  # noqa: E402
-from tyrocraft.application.project_settings import INT_SETTINGS  # noqa: E402
+from tyrocraft.application.project_settings import INT_SETTINGS, SWITCHABLE_SETTINGS  # noqa: E402
 from tyrocraft.core.recommendations import recommendations  # noqa: E402
 from tyrocraft.studio import STATIC_DIR, create_app  # noqa: E402
 from tyrocraft.studio.settings import (  # noqa: E402
@@ -454,6 +454,7 @@ def test_settings_of_recommendations_are_in_sync() -> None:
     """The same defaults and names in the rules, the settings, their help and the page."""
     page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
     shown = re.findall(r'group: "([^"]+)", name: "(\w+)", number: true, placeholder: "(\d+)"', page)
+    shown.append(("Recommendations", "recommendation_extra_check_share", "0"))  # has a switch
     help_defaults = {f.name: f.metadata.get("default_text") for f in fields(StudioSettings)}
     assert {name: default for _, name, default in shown} == {
         name: help_defaults[name] for _, name, _ in shown
@@ -468,6 +469,26 @@ def test_settings_of_recommendations_are_in_sync() -> None:
             default = options[name.removeprefix("recommendation_")].default
             percent = INT_SETTINGS[name] in (99, 100)
             assert help_defaults[name] == f"{default * (100 if percent else 1):.0f}"
+
+
+def test_the_last_values_of_settings_that_are_off() -> None:
+    page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
+    assert set(re.findall(r'name: "(\w+)", number: true, off: "', page)) == set(SWITCHABLE_SETTINGS)
+    read = StudioSettings.from_dict
+    last = {"max_jobs": 4, "recommendation_extra_check_share": 5, "max_token_days": 30}
+    off = read({"switched_off": last, "recommendation_extra_check_share": 0})
+    assert off.switched_off == last and off.max_jobs is None  # no effect
+    assert off.run_limits() == StudioSettings().run_limits()
+    on = read({"switched_off": last, "max_jobs": 2})  # as an older client sends it
+    assert on.max_jobs == 2 and "max_jobs" not in on.switched_off
+    assert read({}).switched_off == read({"switched_off": None}).switched_off == {}
+    for wrong in (
+        *([], 4, {"max_jobs": 0}, {"max_jobs": "4"}, {"max_jobs": True}, {"max_job": 4}),
+        *({"recommendation_extra_check_share": 101}, {"log_retention_days": 30}),
+    ):
+        with pytest.raises(SettingsError) as error:
+            read({"switched_off": wrong})
+        assert set(error.value.errors) == {"switched_off"}
 
 
 def test_analytics_use_the_settings(client: TestClient) -> None:
@@ -542,7 +563,8 @@ def test_settings_page_shows_every_project_setting() -> None:
     # Saving replaces the whole object, so a field the page left out would be reset
     page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
     for field in fields(StudioSettings):
-        assert f'name: "{field.name}"' in page, field.name
+        shown = "switched_off: {}" if field.name == "switched_off" else f'name: "{field.name}"'
+        assert shown in page, field.name
 
 
 def test_log_level_is_a_logging_level_or_off(tmp_path: Path) -> None:

@@ -2531,11 +2531,23 @@ const [url, shots] = process.argv.slice(1);
   const out = { errors: [], says: [] };
   page.on("pageerror", (error) => out.errors.push(error.message));
   await page.goto(`${url}/#/settings/project`);
-  const share = page.getByLabel(/Extra checks \(% of/), most = page.getByLabel(/Extra checks a week/);
+  const share = page.getByRole("spinbutton", { name: /Extra checks \(% of/ }), most = page.getByLabel(/Extra checks a week/);
   const estimate = page.locator(".setting-estimate");
   await estimate.locator("p").waitFor();
   const says = async () => out.says.push(await estimate.locator("p").textContent());
   await says();
+  const on = page.getByRole("switch", { name: /Extra checks \(% of/ });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  const state = async () => [await on.isChecked(), await share.isEnabled(), await share.inputValue()];
+  out.states = [await state()];
+  await on.check();
+  await says();
+  out.refused = [];
+  for (const wrong of ["", "0", "101"]) {
+    await share.fill(wrong);
+    await save.click();
+    out.refused.push(await page.locator(".setting-error:not(:empty)").allTextContents());
+  }
   await share.fill("5");
   await says();
   await share.fill("50");
@@ -2549,10 +2561,51 @@ const [url, shots] = process.argv.slice(1);
   await says();
   await share.fill("50");
   await most.fill("");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const settings = async () => {
+    const { settings: now } = await (await page.request.get(`${url}/api/settings`)).json();
+    return [now.recommendation_extra_check_share, now.recommendation_extra_checks_per_week, now.switched_off];
+  };
+  await save.click();
   await page.getByText("Saved to").waitFor();
-  const { settings } = await (await page.request.get(`${url}/api/settings`)).json();
-  out.saved = [settings.recommendation_extra_check_share, settings.recommendation_extra_checks_per_week];
+  out.saved = [await settings()];
+  // Off: the field still shows the value, also after a reload, and on takes it again
+  await page.reload();
+  await share.fill("101");  // no value: the saved one is the last
+  await on.uncheck();
+  await says();
+  await save.click();
+  await page.getByText("Saved to").waitFor();
+  out.saved.push(await settings());
+  await page.reload();
+  await on.waitFor();
+  out.states.push(await state());
+  if (shots) { await share.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${shots}/switched-off.png` }); }
+  await on.check();
+  out.states.push(await state());
+  // The memory of a workflow
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(`${url}/#/create?start`);
+  await page.getByText("Blank canvas").click();
+  await page.locator(".memory-card summary").click();
+  const retire = page.getByRole("spinbutton", { name: /retire_after/ });
+  const retires = page.getByRole("switch", { name: /retire_after/ });
+  const memory = async () => out.memory.push([await retires.isChecked(), await retire.isEnabled(), await retire.inputValue()]);
+  out.memory = [];
+  await memory();
+  await retire.fill("9");
+  await retire.blur();
+  await retires.uncheck();
+  await memory();
+  if (shots) { await retire.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${shots}/memory.png` }); }
+  await page.getByLabel(/Memory on/).uncheck();
+  out.locked = await retires.isDisabled();
+  await page.getByLabel(/Memory on/).check();
+  await memory();
+  await retires.check();
+  await memory();
+  await retire.fill("0");
+  await retire.blur();
+  await memory();
   await browser.close();
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
@@ -2587,13 +2640,23 @@ def test_the_settings_say_how_many_more_questions_to_expect(tmp_path: Path) -> N
     out = json.loads(done.stdout)
     assert out["says"] == [
         "Off. In the last 7 days, there were about 40 cases a week to pick from.",
+        "",  # on, without a number yet
         "At 5%: about 2 more questions a week, going by the last 7 days.",
         "At 50%: about 20 more questions a week, but at most 10, going by the last 7 days.",
         "At 50%: about 20 more questions a week, going by the last 7 days.",
         "",
+        "Off. In the last 7 days, there were about 40 cases a week to pick from.",
     ]
+    assert out["refused"] == [["Enter a whole number from 1 to 100, or switch it off."]] * 3
+    assert out["states"] == [[False, False, ""], [False, False, "50"], [True, True, "50"]]
     assert out["steps"] == ["Expenses: check, about 40 cases a week"]
-    assert out["saved"] == [50, None]
+    last = {"recommendation_extra_check_share": 50}
+    assert out["saved"] == [[50, None, {}], [None, None, last]]
+    assert out["memory"] == [
+        *([True, True, "30"], [False, False, "9"], [False, False, "9"]),
+        *([True, True, "9"], [True, True, "9"]),  # 0 isn't taken
+    ]
+    assert out["locked"]
     assert out["errors"] == []
 
 

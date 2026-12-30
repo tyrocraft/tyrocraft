@@ -95,6 +95,30 @@ INT_SETTINGS = {
     "max_token_days": None,
 }
 
+#: Those of them that can be off, which is how they are when they are unset (or 0)
+SWITCHABLE_SETTINGS = (
+    "max_jobs",
+    "recommendation_extra_check_share",
+    "node_timeout_seconds",
+    "workflow_timeout_override_seconds",
+    "node_timeout_override_seconds",
+    "max_tokens_override",
+    "default_token_budget",
+    "token_budget_override",
+    "max_token_days",
+)
+
+
+#: What the settings that are lists of strings hold (``unattended_tools`` is checked further)
+_LISTS = {
+    "schemas": "paths",
+    "prompts": "paths",
+    "mcp_disabled": "<server> or <server>/<tool> names",
+    "mcp_tools": "tool sets",
+    "builder_workflows": "workflow files",
+    "mcp_workflows": "workflow files",
+}
+
 
 #: What the server needs to open a project: always in its settings file. The others are kept
 #: in the store of a project with ``assets: store`` (:func:`stored_settings`)
@@ -105,7 +129,7 @@ ADMIN_SETTINGS = frozenset(
     {
         *(set(INT_SETTINGS) - {"max_token_days"}),
         *("model", "log_level", "mcp_server", "mcp_tools", "mcp_workflows", "mcp_disabled"),
-        *("builder_workflows", "runs_of_others"),
+        *("builder_workflows", "runs_of_others", "switched_off"),
     }
 )
 #: What counts for the whole server, thus only in its own project, the group ``default``. It
@@ -307,7 +331,7 @@ class StudioSettings:
     recommendation_extra_check_share: Optional[int] = field(
         default=None,
         metadata={
-            "help": "Recommendations from people's decisions: the percentage of the cases that a limit asks nobody about today which goes to a person all the same, picked at random, to learn whether the limit should be [stricter](analytics.md#stricter-limits); 0 (unset): none. Applies to all workflows, from their next run; the run waits for the answer",
+            "help": "Recommendations from people's decisions: the percentage of the cases that a limit asks nobody about today which goes to a person all the same, picked at random, to learn whether the limit should be [stricter](analytics.md#stricter-limits); unset or 0: none. Applies to all workflows, from their next run; the run waits for the answer",
             "default_text": "0",
         },
     )
@@ -421,6 +445,13 @@ class StudioSettings:
             "default_text": "no limit",
         },
     )
+    switched_off: Dict[str, int] = field(
+        default_factory=dict,
+        metadata={
+            "help": 'The last value of each setting that is switched off on the Settings page, which shows it there: `{"max_jobs": 4}`. It has no effect; that of a setting that is on is left out',
+            "default_text": "none",
+        },
+    )
 
     @property
     def serves_mcp(self) -> bool:
@@ -459,18 +490,9 @@ class StudioSettings:
             if name not in known
         }
         for name, value in document.items():
-            if name in ("schemas", "prompts"):
+            if name in _LISTS:
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of paths"
-            elif name == "mcp_disabled":
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of <server> or <server>/<tool> names"
-            elif name == "mcp_tools":
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of tool sets"
-            elif name in ("builder_workflows", "mcp_workflows"):
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of workflow files"
+                    errors[name] = f"must be a list of {_LISTS[name]}"
             elif name == "unattended_tools":
                 if not (
                     isinstance(value, list)
@@ -490,6 +512,9 @@ class StudioSettings:
                 ):
                     upper = f" up to {limit}" if limit is not None else ""
                     errors[name] = f"must be a whole number from {least}{upper}, or null"
+            elif name == "switched_off":
+                if why := _switched_off_problem(value):
+                    errors[name] = why
             elif name in known and value is not None and not isinstance(value, str):
                 errors[name] = "must be a string or null"
         if errors:
@@ -507,6 +532,8 @@ class StudioSettings:
         }
         if not cleaned.get("api_key_env"):
             cleaned.pop("api_key_env", None)
+        last = cleaned.get("switched_off") or {}
+        cleaned["switched_off"] = {k: v for k, v in last.items() if not cleaned.get(k)}
         return cls(**cleaned)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -663,6 +690,22 @@ class StudioSettings:
             if not valid:
                 errors["base_url"] = "must be an address that starts with http:// or https://"
         return errors
+
+
+def _switched_off_problem(value: Any) -> Optional[str]:
+    """Why ``value`` can't be the last values of settings that are off, None if it can."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return "must be an object with the last value of each setting that is off"
+    for name, last in value.items():
+        if name not in SWITCHABLE_SETTINGS:
+            return f"{name} can't be switched off"
+        limit = INT_SETTINGS[name]
+        if type(last) is not int or last < 1 or (limit is not None and last > limit):
+            upper = f" up to {limit}" if limit is not None else ""
+            return f"{name} must be a whole number from 1{upper}"
+    return None
 
 
 def _holds(check: Callable[[Path], bool], path: Path) -> bool:

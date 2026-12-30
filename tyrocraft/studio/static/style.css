@@ -835,6 +835,11 @@ tr.degrading > td:first-child { box-shadow: inset var(--line-mark) 0 0 var(--bad
 .toggle:checked { background: var(--accent); }
 .toggle:checked::before { transform: translateX(var(--icon)); }
 .toggle:focus-visible { outline: none; box-shadow: 0 0 0 var(--line-mark) var(--accent-ring); }
+.toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+/* A number that can be off: its switch, then its field */
+.switched-number { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
+.switched-number > input[type="number"] { flex: 1; min-width: 0; }
+.switched-number > input[type="number"]:disabled { opacity: 0.5; cursor: not-allowed; }
 .toggle-label { display: inline-flex; vertical-align: middle; align-items: center; gap: var(--space-3); cursor: pointer; white-space: nowrap; }
 /* Buttons under a .setting form, in its control column */
 .setting-actions { margin-left: calc(var(--w-s) + var(--space-5)); }
