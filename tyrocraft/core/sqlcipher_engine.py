@@ -37,6 +37,12 @@ def key_place() -> str:
     return KEY_VARIABLE if given else str(key_file())
 
 
+def kept_for_user() -> bool:
+    """Whether this account keeps the key, made by :func:`ensure_key`, so that its user may not
+    know about it. Whoever sets :data:`KEY_VARIABLE` does."""
+    return not os.environ.get(KEY_VARIABLE, "").strip()
+
+
 def store_key() -> str:
     """The key of encrypted stores: from :data:`KEY_VARIABLE`, else from :func:`key_file`.
 
@@ -83,7 +89,7 @@ def ensure_key() -> bool:
         StoreKeyError: Without ``sqlcipher3``, or if the key there is can't be used
     """
     _driver()
-    made = not os.environ.get(KEY_VARIABLE, "").strip() and write_private(
+    made = kept_for_user() and write_private(
         key_file(), secrets.token_hex(32) + "\n", replace=False
     )
     store_key()

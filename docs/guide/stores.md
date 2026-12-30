@@ -41,7 +41,7 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 | Workflows, prompts, settings | files, for Git | in the store |
 | Runs | SQLite, not encrypted | encrypted SQLite |
 
-**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. The key of a store can't be changed: copy the store to one with another key.
+**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. While the account keeps the key, the Studio reminds each super admin to make a copy, until they say that they have one. The key of a store can't be changed: copy the store to one with another key.
 
 `access.sqlite`, with the users, is encrypted with the same key. When a project moves to an encrypted store, its users are encrypted with the next start.
 

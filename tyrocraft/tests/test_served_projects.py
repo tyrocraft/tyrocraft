@@ -23,6 +23,8 @@ from tyrocraft.application.errors import Conflict, Unavailable  # noqa: E402
 from tyrocraft.application.project_settings import load_settings  # noqa: E402
 from tyrocraft.core.nosql_engine import open_store  # noqa: E402
 from tyrocraft.core.sqlcipher_engine import KEY_VARIABLE, key_file  # noqa: E402
+from tyrocraft.tests.helpers import in_browser, needs_browser  # noqa: E402
+from tyrocraft.tests.test_studio_ui import _serving  # noqa: E402
 
 SECRET = "ACME pays 4711 euros"
 
@@ -76,6 +78,76 @@ def test_a_new_computer_gets_an_encrypted_project(
     assert "key" not in capsys.readouterr().err
     assert _ctx(http).run_store().find("runs")[0]["input"] == SECRET
     _ctx(http).close()
+
+
+def _browser(http: TestClient, name: str) -> TestClient:
+    """A browser in which ``name`` is logged in."""
+    browser = TestClient(http.app, headers={"origin": "http://127.0.0.1"})
+    code = access.login_link(_ctx(http), name).path.rpartition("/")[2]
+    assert browser.post("/api/session", json={"code": code}).status_code == 200
+    return browser
+
+
+def test_a_super_admin_is_told_to_back_up_the_key_until_they_did(
+    home: Path, monkeypatch: Any
+) -> None:
+    http = _studio(monkeypatch)
+    ctx = _ctx(http)
+    access.add_user(ctx, "boss", "super_admin")
+    access.add_user(ctx, "other", "super_admin")
+    access.add_user(ctx, "alex", "admin")
+    boss, other, alex = (_browser(http, name) for name in ("boss", "other", "alex"))
+
+    def told(browser: TestClient) -> Any:
+        return browser.get("/api/session").json()["back_up_key"]
+
+    assert told(boss) == told(other) == str(key_file())
+    assert told(alex) is None and told(TestClient(http.app)) is None
+    assert boss.put("/api/session", json={"claim_requests": True}).json()["back_up_key"]
+    assert boss.put("/api/session", json={}).status_code == 400
+    assert boss.put("/api/session", json={"key_backed_up": "x"}).status_code in (400, 422)
+    answer = boss.put("/api/session", json={"key_backed_up": True}).json()
+    assert answer["back_up_key"] is None and answer["claim_requests"] is True
+    assert told(boss) is None and told(other)
+    monkeypatch.setenv(KEY_VARIABLE, key_file().read_text().strip())
+    assert told(other) is None  # who sets it knows it
+    ctx.close()
+
+
+def test_a_store_without_encryption_has_no_key_to_back_up(home: Path, monkeypatch: Any) -> None:
+    http = _studio(monkeypatch, "--store", "plain.sqlite")
+    access.add_user(_ctx(http), "boss", "super_admin")
+    assert _browser(http, "boss").get("/api/session").json()["back_up_key"] is None
+    _ctx(http).close()
+
+
+@needs_browser
+def test_the_notice_about_the_key(home: Path, monkeypatch: Any) -> None:
+    http = _studio(monkeypatch)
+    ctx = _ctx(http)
+    access.add_user(ctx, "boss", "super_admin")
+    link = access.login_link(ctx, "boss").path
+    with _serving(http.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open({json.dumps(link)});
+            const notice = page.locator("#key-notice .notice");
+            await notice.waitFor();
+            const text = await notice.innerText();
+            if ({json.dumps(os.environ.get("STUDIO_SHOTS", ""))}) await page.screenshot({{ path: {json.dumps(os.environ.get("STUDIO_SHOTS", "") + "/key.png")} }});
+            await open("#/settings");
+            await notice.waitFor();
+            await notice.getByRole("button", {{ name: "I have a copy" }}).click();
+            await notice.waitFor({{ state: "detached" }});
+            await page.reload();
+            await until(async () => (await page.locator("#me").innerHTML()).includes("boss"));
+            return {{ text, left: await notice.count() }};
+            """,
+        )
+    assert str(key_file()) in found["text"] and "store key --show" in found["text"]
+    assert key_file().read_text().strip() not in found["text"]
+    assert found["left"] == 0
 
 
 def test_a_missing_key_is_named_and_never_replaced(
