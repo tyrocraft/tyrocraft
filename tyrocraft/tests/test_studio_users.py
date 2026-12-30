@@ -107,14 +107,15 @@ def runs_input(ctx: AppContext, file: str) -> Any:
 @needs_browser
 @pytest.mark.parametrize("role", ["viewer", "runner", "creator", "admin"])
 def test_nothing_is_offered_that_the_role_may_not_do(ctx: AppContext, role: str) -> None:
-    """Opens every page and presses everything on it: the server refuses none of it."""
+    """Opens every page and presses everything on it: the server refuses none of it, and each can
+    be shown."""
     pages = _pages(ctx)
     link = _login(ctx, role)
     with _serving(ctx.app) as url:  # type: ignore[attr-defined]
         found = in_browser(
             url,
             f"""
-            const refused = [], pressed = [];
+            const refused = [], pressed = [], broken = [];
             let doing = "";
             context.on("response", (r) => {{ if (r.status() === 403) refused.push(`${{doing}}: ${{r.request().method()}} ${{r.url()}}`); }});
             await open({link}); await page.locator("#me summary").waitFor();
@@ -129,11 +130,13 @@ def test_nothing_is_offered_that_the_role_may_not_do(ctx: AppContext, role: str)
               await tab.goto(`${{url}}/?group=sales#${{hash}}`);
               await tab.locator("main h1, main .draft-name").first().waitFor();
             }};
-            const things = "main button:not([aria-disabled]):not([disabled]):visible, main input[type=checkbox]:not([disabled]):visible";
+            const things = "main button:not([aria-disabled]):not([disabled]):visible, main input[type=checkbox]:not([aria-disabled]):not([disabled]):visible";
             for (const hash of {json.dumps(pages)}) {{
               doing = hash;
               await visit(hash);
               await settled();
+              const text = await tab.locator("main").textContent(); // the schedule was deleted by pressing Delete before
+              if (text.includes("can't be shown") && !text.includes("may have been deleted")) broken.push(hash);
               const names = await tab.locator(things).evaluateAll((all) => all.map((e) => e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label")?.textContent.trim() || e.title));
               for (const [i, name] of names.entries()) {{
                 // Not what only ends the test's own login, and the same thing of each row once
@@ -148,34 +151,116 @@ def test_nothing_is_offered_that_the_role_may_not_do(ctx: AppContext, role: str)
               }}
               await settled();
             }}
-            return {{ refused, pressed }};
+            return {{ refused, pressed, broken }};
             """,
         )
-    assert found["refused"] == []
+    assert found["refused"] == [] and found["broken"] == []
     assert len(found["pressed"]) > 25
 
 
 @needs_browser
-def test_a_viewer_is_told_what_it_takes(ctx: AppContext) -> None:
+def test_a_viewer_is_told_what_it_takes_before_they_begin(ctx: AppContext) -> None:
     pages = _pages(ctx)
+    asked, workflow, request = pages[2], pages[4], pages[11]
     with _serving(ctx.app) as url:  # type: ignore[attr-defined]
         said = in_browser(
             url,
             f"""
             await open({_login(ctx, "viewer")}); await page.locator("#me summary").waitFor();
             const group = async (hash) => {{ await page.goto("about:blank"); await page.goto(`${{url}}/?group=sales#${{hash}}`); await page.locator("main h1").waitFor(); }};
-            await group({json.dumps(pages[4])});
-            const start = page.locator(".run-cta");
-            await start.focus(); await page.keyboard.press("Enter");
-            const answer = [await start.getAttribute("title"), await page.locator("#announce").textContent(), await page.evaluate(() => location.hash)];
-            await group("/schedules/new"); answer.push(await page.locator("main").textContent());
-            answer.push(await page.locator('header [data-section="logs"]').evaluate((e) => e.hidden));
-            return answer;
+            const hint = page.locator("#denied-hint");
+            const at = () => page.evaluate(() => location.hash);
+            const said = {{}};
+            await group({json.dumps(workflow)});
+            said.panel = await page.locator(".run-panel").textContent();
+            said.fields = await page.locator(".run-panel :is(input, textarea, select, button)").count();
+            const edit = page.getByRole("button", {{ name: "Edit a copy" }});
+            await edit.focus(); await page.keyboard.press("Enter"); await hint.waitFor();
+            said.edit = [await edit.getAttribute("title"), await page.locator("#announce").textContent(), await hint.textContent(), await at()];
+            // A link in a row that opens the workflow when it is clicked
+            await group("/workflows");
+            const run = page.locator("main tbody").getByRole("link", {{ name: "Run", exact: true }}).first();
+            await run.click({{ force: true }}); await hint.waitFor();
+            said.run = [await hint.textContent(), await at()];
+            await page.reload(); await run.focus(); await page.keyboard.press("Enter"); await hint.waitFor();
+            said.key = await at();
+            await group("/schedules");
+            const on = page.getByRole("switch").first(), before = await on.isChecked();
+            await on.click({{ force: true }}); await hint.waitFor();
+            said.toggle = [await hint.textContent(), (await on.isChecked()) === before];
+            await group("/"); said.start = await page.getByRole("link", {{ name: "Start a run" }}).getAttribute("title");
+            await group({json.dumps(asked)}); said.again = await page.getByRole("link", {{ name: "Re-run" }}).getAttribute("title");
+            await group({json.dumps(request)}); said.claim = await page.getByRole("button", {{ name: "Claim" }}).getAttribute("title");
+            await group("/settings"); said.tab = await page.locator(".subtabs").getByText("Project").getAttribute("title");
+            for (const hash of ["/schedules/new", "/settings/project", "/create", "/create/json"]) {{ await group(hash); said[hash] = await page.locator("main").textContent(); }}
+            said.logs = await page.locator('header [data-section="logs"]').evaluate((e) => e.hidden);
+            return said;
             """,
         )
-    needs = "This needs the role runner; yours is viewer"
-    assert said[0] == said[1] == needs and said[2].startswith("#/workflows/")
-    assert "This needs the role creator; yours is viewer" in said[3] and said[4] is True
+    runner, creator, admin = (
+        f"This needs the role {role}; yours is viewer" for role in ("runner", "creator", "admin")
+    )
+    assert runner in said["panel"] and said["fields"] == 0
+    assert said["edit"][:3] == [creator] * 3 and said["edit"][3].startswith("#/workflows/")
+    assert said["run"] == [runner, "#/workflows"] and said["key"] == "#/workflows"
+    assert said["toggle"] == [creator, True]
+    assert said["start"] == said["again"] == said["claim"] == runner and said["tab"] == admin
+    assert creator in said["/schedules/new"] and admin in said["/settings/project"]
+    assert creator in said["/create"] and creator in said["/create/json"]
+    assert said["logs"] is True
+
+
+@needs_browser
+def test_a_runner_runs_workflows_but_does_not_begin_one(ctx: AppContext) -> None:
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        said = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "runner")}); await page.locator("#me summary").waitFor();
+            const group = async (hash) => {{ await page.goto("about:blank"); await page.goto(`${{url}}/?group=sales#${{hash}}`); await page.locator("main h1").waitFor(); }};
+            const needs = "This needs the role creator; yours is runner";
+            await group("/workflows/{SUMMARY}");
+            const cta = await page.locator(".run-cta").isEnabled();
+            const edit = await page.getByRole("button", {{ name: "Edit a copy" }}).getAttribute("title");
+            await group("/workflows/prebuilt:clarify_and_build.json");
+            const builder = await page.locator(".run-panel").textContent();
+            await group("/workflows"); const fresh = await page.getByRole("link", {{ name: "New workflow" }}).getAttribute("title");
+            await group("/create?start"); const create = await page.locator("main").textContent();
+            return [cta, edit === needs, builder.includes(needs), fresh === needs, create.includes(needs)];
+            """,
+        )
+    assert said == [True] * 5
+
+
+@needs_browser
+def test_a_viewer_reads_a_chat_and_a_proposed_lesson_without_a_box_to_type_in(
+    ctx: AppContext,
+) -> None:
+    with _serving(ctx.app) as url:  # type: ignore[attr-defined]
+        found = in_browser(
+            url,
+            f"""
+            await open({_login(ctx, "viewer")}); await page.locator("#me summary").waitFor();
+            return page.evaluate(() => {{
+              const drawn = () => {{
+                const open = {{ escalation_id: "e1", title: "Chat", message: "What?", status: "open", presentation: "chat", created_at: "2026-01-01T00:00:00Z", context: {{}},
+                  actions: [{{ id: "send", label: "Send", response_schema: {{ required: ["text"], properties: {{ text: {{ type: "string" }} }} }} }}] }};
+                const run = {{ run_id: "r1", status: "suspended", escalations: [open] }};
+                const lesson = {{ lesson_id: "l1", status: "proposed", lesson: "Be brief", text: "Be brief", workflow_id: "w", node_id: "n",
+                  proposed_change: {{ status: "open", change_id: "c1", action: "reword", text: "Be short", reason: "why", duplicates: [], proposed_at: "2026-01-01T00:00:00Z" }} }};
+                const [chat, card] = [chatPanel(run, [open], open), lessonCard(lesson, () => {{}})];
+                return [chat, card].map((e) => [e.querySelectorAll("textarea").length, e.textContent]);
+              }};
+              const viewer = drawn();
+              session.role = "creator";
+              return [viewer, drawn()];
+            }});
+            """,
+        )
+    (chat, lesson), (chat_box, lesson_boxes) = found
+    assert chat[0] == lesson[0] == 0 and "This needs the role runner; yours is viewer" in chat[1]
+    assert "Be brief" in lesson[1] and "Be short" in lesson[1]
+    assert chat_box[0] == 1 and lesson_boxes[0] == 2
 
 
 @needs_browser

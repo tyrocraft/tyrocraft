@@ -155,7 +155,7 @@ function renderAnalyticsOverview(data) {
         el("p", {}, el("strong", {}, "No finished runs to analyse yet.")),
         el("p", { class: "muted" }, "Success rates, durations, tokens, degrading steps and recommendations show up here " +
           "once a workflow has finished real runs (dry runs don't count)."),
-        el("p", {}, linkButton("#/workflows", "Run a workflow", { primary: true, iconName: "play" }))));
+        el("p", {}, linkButton("#/workflows", "Run a workflow", { needs: "runner", primary: true, iconName: "play" }))));
 }
 
 // The Analytics list's KPI cards: workflows, finished runs, workflows getting worse, recommendations
@@ -556,18 +556,18 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.kind === "tool" && recommendation.evidence.error === "timeout"
-      ? el("p", {}, "To change the limit, set ", el("code", {}, "timeout_seconds"), " of the server in your mcp.json: see ", el("a", { href: "#/settings/project" }, "Settings"), " → MCP servers.") : null,
+      ? el("p", {}, "To change the limit, set ", el("code", {}, "timeout_seconds"), " of the server in your mcp.json: see ", el("a", { needs: "super_admin", href: "#/settings/project" }, "Settings"), " → MCP servers.") : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
-    recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
+    recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { needs: "admin", href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
     recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `${recommendation.kind !== "reason" ? "Not simply approved" : recommendation.id.split(":")[2] === "ask" ? "Not rejected" : "Rejected"}: ${recommendation.evidence.exceptions.length}`),
       requests(recommendation.evidence.exceptions)) : null,
     examples?.length ? el("details", {}, el("summary", {}, examples.length < categories
       ? `The latest request of ${examples.length} of the ${categories} categories, the most frequent first` : "The latest request of each category"),
       requests(examples)) : null,
     el("div", { class: "recommendation-actions" },
-      choice && file ? el("label", {}, recommendation.kind === "tool" ? "Change it to " : "Send them to ", choice) : null,
+      choice && file && mayDo("creator") ? el("label", {}, recommendation.kind === "tool" ? "Change it to " : "Send them to ", choice) : null,
       action && file
-        ? el("button", { needs: "runner", class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
+        ? el("button", { needs: "creator", class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
           onclick: prepare }, icon("edit"), action.label)
         : null,
       el("button", { needs: "creator", title: "You made this change: hide it unless later runs show the same", onclick: () => decide("mark-applied") }, icon("check"), "Mark as applied"),

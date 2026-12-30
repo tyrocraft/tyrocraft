@@ -10,11 +10,11 @@ You have one role in each group. Each role may do everything that the ones above
 |---|---|
 | **Viewer** | See workflows, runs, requests and analytics |
 | **Runner** | Start, resume and cancel runs, and answer requests |
-| **Creator** | Change workflows, schedules and lessons, and read the logs |
+| **Creator** | Make and change workflows, schedules and lessons, and read the logs |
 | **Admin** | Manage the group's members and settings |
 | **Super admin** | Manage the server, all users and all groups |
 
-Your role is in the menu behind the person icon. What it doesn't allow is greyed out: point at it, or press it, and the Studio says which role it takes. An admin of your group can change your role. The Studio takes that over within seconds, and what you are typing stays.
+Your role is in the menu behind the person icon. What it doesn't allow is greyed out: point at it, or press it, and the Studio says which role it takes. A form or page that you can't use says so instead of opening. An admin of your group can change your role. The Studio takes that over within seconds, and what you are typing stays.
 
 A group can also limit what viewers and runners do with [runs that others started](run-workflows.md#follow-a-run).
 

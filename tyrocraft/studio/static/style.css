@@ -427,6 +427,10 @@ details.menu { position: relative; }
 .mark-dot { position: absolute; top: var(--space-1); right: var(--space-1); width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--bad-line); }
 /* What the role doesn't allow: it can be reached, and says why */
 .denied, .denied:hover { opacity: .55; cursor: not-allowed; }
+#denied-hint {
+  position: fixed; inset: auto 0 calc(var(--tabbar-h) + var(--space-5)); margin: 0 auto; width: fit-content; max-width: 90vw; padding: var(--space-3) var(--space-5);
+  border: var(--line) solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-float);
+}
 #notice > .notice { margin: var(--space-4) auto 0; max-width: var(--page-w); }
 .access-form { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: end; margin: var(--space-4) 0; }
 .access-form label { max-width: 100%; display: grid; gap: var(--space-1); font-weight: var(--medium); min-width: 0; }

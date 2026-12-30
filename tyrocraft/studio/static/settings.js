@@ -558,9 +558,9 @@ function settingsSections(data, project) {
       type: "button", class: sub ? "link sub" : "link",
       onclick: () => { if (target.localName === "details") target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); },
     }, label)));
-  const tab = (href, label, on) => el("a", { href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
+  const tab = (href, label, on, needs = null) => el("a", { ...(needs ? { needs } : {}), href, class: on ? "tab active" : "tab", ...(on ? { "aria-current": "page" } : {}) }, label);
   return [pageHead(project ? "Project settings" : "Your settings", project ? "Shared by everyone who uses this Studio." : session.name ? "Your preferences, roles and tokens." : "Your preferences, kept in this browser."),
-    el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project)),
+    el("nav", { class: "subtabs", "aria-label": "Settings" }, tab("#/settings", "You", !project), tab("#/settings/project", "Project", project, "admin")),
     el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }
 

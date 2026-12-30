@@ -51,14 +51,16 @@ let runTab = "graph"; // the run page's open tab, kept across runs and in the UR
 let createJsonOpen = false; // whether the Create page shows the JSON drawer
 
 // A DOM element; string and number children become text, never HTML.
-// needs: the role it takes. Without it, a button or link says so instead of acting
+// needs: the role it takes. Without it, a button, link or switch says so instead of acting
 function el(tag, { needs, ...attrs } = {}, ...children) {
   const node = document.createElement(tag);
   if (needs && !mayDo(needs)) {
     const { href, disabled, onclick, class: name, ...others } = attrs;
     attrs = { ...others, class: `${name ?? ""} denied`.trim(), title: needsRole(needs), "aria-disabled": "true",
-      ...(tag === "a" ? { role: "link", tabindex: "0" } : tag === "button" ? { type: "button" } : { disabled: "" }) };
-    node.addEventListener("click", (event) => { event.preventDefault(); announce(needsRole(needs)); });
+      ...(tag === "a" ? { role: "link", tabindex: "0" } : tag === "button" ? { type: "button" } : {}) };
+    const refuse = (event) => { event.preventDefault(); event.stopPropagation(); sayDenied(needs); }; // not what its row does, either
+    node.addEventListener("click", refuse);
+    if (tag === "a") node.addEventListener("keydown", (event) => { if (event.key === "Enter") refuse(event); }); // without an address, Enter doesn't click
   }
   for (const [key, value] of Object.entries(attrs)) {
     if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
@@ -988,7 +990,7 @@ function renderList(data, params) {
   period.setAttribute("aria-label", "Started");
   show(
     pageHead("Runs", "Everything your workflows did, newest first.",
-      linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
+      linkButton("#/workflows", "Start a run", { needs: "runner", primary: true, iconName: "play" })),
     (counts.all || filtered ? null : firstSteps()) ?? el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
       tile("Runs", day.runs, { note: `${span}, dry runs left out` }),
       tile("Success rate", judged ? percent(day.succeeded / judged) : "–",
@@ -1014,8 +1016,8 @@ function renderList(data, params) {
         : null]
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
-          : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
-            el("a", { needs: "runner", href: "#/create?start" }, "create a workflow"), "."]),
+          : ["No runs yet. ", el("a", { needs: "runner", href: "#/workflows" }, "Start one from a workflow"), " or ",
+            el("a", { needs: "creator", href: "#/create?start" }, "create a workflow"), "."]),
     onlyMine());
 }
 
@@ -1424,7 +1426,7 @@ async function renderRun(run) {
         actions.buttons,
         run.workflow_file
           ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
-            { primary: run.status === "failed" && !run.resumable, iconName: "retry", title: "Open the workflow's Run form with this run's input" })
+            { needs: "runner", primary: run.status === "failed" && !run.resumable, iconName: "retry", title: "Open the workflow's Run form with this run's input" })
           : null)),
     actions.details,
     answerPanel(run),
@@ -1582,8 +1584,8 @@ function renderWorkflows(data) {
       : el("span", { title: `${stat.finished} finished runs` }, `${Math.round(stat.success_rate * 100)}%`)),
     el("td", { class: "num", "data-label": "Steps" }, workflow.node_count ?? ""),
     el("td", { class: "row-action" }, workflow.valid
-      ? linkButton(`${href}`, "Run", { iconName: "play", title: "Open it to run it" })
-      : linkButton(`${href}`, "Fix", { iconName: "edit", title: "Open it to see what to fix" })));
+      ? linkButton(`${href}`, "Run", { needs: "runner", iconName: "play", title: "Open it to run it" })
+      : linkButton(`${href}`, "Fix", { needs: "creator", iconName: "edit", title: "Open it to see what to fix" })));
   };
 
   function draw() {
@@ -1607,7 +1609,7 @@ function renderWorkflows(data) {
           workflowFilter.kind = "all";
           draw();
         } }, "Clear filters"))
-        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { needs: "runner", href: "#/create?start" }, "Create one"), "."));
+        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { needs: "creator", href: "#/create?start" }, "Create one"), "."));
     restore();
     watchTables(body);
   }
@@ -1619,7 +1621,7 @@ function renderWorkflows(data) {
         : data.directory
           ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows and examples come with the package.`
           : "Prebuilt workflows and examples only: start the studio with --workflows DIR to see your own.",
-      linkButton("#/create?start", "New workflow", { needs: "runner", primary: true, iconName: "create" })),
+      linkButton("#/create?start", "New workflow", { needs: "creator", primary: true, iconName: "create" })),
     el("div", { class: "toolbar" }, search, chips),
     body);
   draw();
@@ -1663,12 +1665,12 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
-          ? el("button", { needs: "runner", title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+          ? el("button", { needs: "creator", title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
             detail.prebuilt ? "Edit a copy" : "Edit")
           : null,
         actionMenu("More", [
           ...(Object.keys(definition).length
-            ? [{ iconName: "duplicate", needs: "runner", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
+            ? [{ iconName: "duplicate", needs: "creator", label: "Duplicate", text: "Start a new workflow from a copy", run: () => duplicate(detail) }] : []),
           ...workflowDownloads(detail.file, downloadMessage)]))),
   ];
 }
@@ -1711,7 +1713,8 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
       detail.valid
         ? runPanel(detail, params)
         : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
-          el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page.")))],
+          el("p", { class: "muted" }, mayDo("creator") ? "Fix the validation errors to run it: Edit opens a copy to fix on the Create page."
+            : `It can't run until its validation errors are fixed. ${needsRole("creator")}.`)))],
     nodes: nodesSection || el("p", { class: "empty" }, "No steps."),
     plan: planSection,
     definition: definitionSection,
@@ -1777,6 +1780,10 @@ function inputEditor({ schema, key, text, set, filename }) {
 
 const prefilled = new Set(); // "<file>:<run_id>": a past run's input loaded once, not again on redraws
 function runPanel(detail, params) {
+  if (!mayDo("runner")) { // said first, not after the input is filled in
+    return el("aside", { class: "run-panel", "aria-label": "Run this workflow" },
+      el("h3", {}, "Run this workflow"), el("p", { class: "muted" }, `${needsRole("runner")}.`));
+  }
   const run = detail.run;
   const file = detail.file ?? null; // none: the Create page's draft, which runs only as a dry run
   const key = file ?? "draft";
@@ -1866,7 +1873,7 @@ function runPanel(detail, params) {
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it for a real run."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "This workflow needs a model and none is set up, so only dry runs can start. ",
-        el("a", { href: "#/settings/project" }, "Set up a model in Settings"))
+        el("a", { needs: "super_admin", href: "#/settings/project" }, "Set up a model in Settings"))
       : real
         ? el("p", { class: "muted small" }, run.needs_model
           ? `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`
@@ -1876,6 +1883,8 @@ function runPanel(detail, params) {
           : "Tools answer with placeholders, except those allowed in dry runs, such as the basic tools; questions to people take their first action: check which steps run and where data routing fails.")
           + " Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
+    file === BUILDER && !mayDo("creator")
+      ? el("p", { class: "notice warning" }, `You can't save the workflow that it builds. ${needsRole("creator")}.`) : null,
     inputEditor({
       schema: detail.input_schema, key, text,
       set: (value) => runInputs.set(key, value),
@@ -3297,7 +3306,7 @@ function renderImportBpmn() {
         body.steps.map((step) => [el("strong", {}, step.id), el("span", { class: "muted" }, studioLib.stepType(step.type)), el("span", {}, step.description)])),
       body.calls.length ? [rows("Calls of other processes", body.calls.map((call) => callRow(call, body.workflows)), { class: "bpmn-calls" }),
         el("p", { class: "muted small" }, "A call can run any workflow that is switched on under ",
-          el("a", { href: "#/settings/project" }, "Settings → Workflow builder"), ".")] : null,
+          el("a", { needs: "admin", href: "#/settings/project" }, "Settings → Workflow builder"), ".")] : null,
       list("The workflow will not have", body.unsupported, { class: "rows warnings" }),
       list("Good to know", body.warnings),
       list("Left open", body.questions),
@@ -3368,7 +3377,7 @@ const modelAvailable = () => fetchJson(`api/workflows/${workflowPath(BUILDER)}`)
 
 // The first steps in a Studio without runs, which tick themselves off; null once dismissed
 function firstSteps() {
-  if (prefs().firstStepsDone) return null;
+  if (prefs().firstStepsDone || !mayDo("runner")) return null;
   const step = (done, title, text) => el("li", { class: done ? "done" : "" },
     el("span", { class: "step-mark" }, done ? icon("check") : null, el("span", { class: "sr-only" }, done ? "Done:" : "To do:")),
     el("div", {}, el("strong", {}, title), el("p", { class: "muted" }, text)));
@@ -3376,7 +3385,7 @@ function firstSteps() {
   const run = step(false, "Start a first run", "Checking…");
   const text = (item, ...children) => fill(item.querySelector("p"), ...children);
   Promise.all([modelAvailable(), listedModels().catch((error) => ({ models: [], discovery_error: error.message }))]).then(([available, listed]) => {
-    const settings = el("a", { href: "#/settings/project" }, "Settings");
+    const settings = el("a", { needs: "super_admin", href: "#/settings/project" }, "Settings");
     if (!available) return text(model, "Steps done by an AI need one. Give the address of its server in ", settings, ".");
     if (listed.discovery_error) return text(model, el("span", { class: "error" }, `The server doesn't answer as expected: ${listed.discovery_error} `), "Check its address in ", settings, ".");
     model.replaceWith(step(true, "Set up a model", `${listed.models.length} listed${listed.discovered_from ? ` by ${listed.discovered_from}` : ""}.`));
@@ -3431,8 +3440,8 @@ function renderCreateStart(data) {
     "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.");
   if (builder) modelAvailable().then((available) => {
     if (available !== false) return;
-    describe.href = "#/settings/project";
-    describe.querySelector(".start-text").textContent = "The workflow builder needs a model, and none is set up yet: set one up in Settings first.";
+    describe.replaceWith(card({ needs: "super_admin", href: "#/settings/project", recommended: true }, "sparkles", "Describe it",
+      "The workflow builder needs a model, and none is set up yet: set one up in Settings first."));
   });
   show(
     pageHead("New workflow", "Every change is checked with the engine's validation as you go; you can switch to the JSON at any time."),
@@ -3446,7 +3455,7 @@ function renderCreateStart(data) {
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task step to build on, with its input and output schemas set up."),
       card({ href: "#/create/json" }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
-      card({ needs: "creator", href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
+      card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
 }
 
 // ------------------------------------------------------------ Inbox (escalations, #173)
@@ -4116,6 +4125,7 @@ function runActions(run) {
       onclick: (event) => resumeRun(run, {}, event.currentTarget, message),
     }, icon("play"), "Resume"),
     el("button", {
+      needs: "runner",
       title: "Choose an earlier step or a changed version of the workflow; see first which steps run again",
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
     }, icon("play"), "Resume from…")]
@@ -4319,7 +4329,7 @@ function chatPanel(run, chat, open) {
       approvedCalls(open),
       responder() ? null : nameForm(),
       run.may_act === false ? notMine() : heldByOther ? heldNote(open, act) : null,
-      send ? box : null,
+      !mayDo("runner") ? el("p", { class: "muted" }, `${needsRole("runner")}.`) : send ? box : null,
       el("div", { class: "create-actions" },
         send ? el("button", { needs: "runner", ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,
         others.map((action) => el("button", {
@@ -4412,7 +4422,7 @@ function buildPanel(run) {
     drawing,
     el("div", { class: "create-actions" },
       el("button", {
-        needs: "runner",
+        needs: "creator",
         class: "primary",
         title: "Open it on the Create page, to review and save it as a new file",
         onclick: () => openDraft(definition, `${definition.workflow_id}.json`),
