@@ -225,13 +225,14 @@ def last_runs(
     if last is not None:
         found = status.store.find_latest(status.runs_collection, query, "started_at", last)
         return status.with_rejections(found)
-    found = status.with_rejections(status.store.find(status.runs_collection, query))
-    return sorted(found, key=lambda r: r["started_at"], reverse=True)
+    found = [r for r in status.store.find(status.runs_collection, query) if r.get("run_id")]
+    found = status.with_rejections(found)
+    return sorted(found, key=lambda r: str(r.get("started_at") or ""), reverse=True)
 
 
 def _node_records(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
     """All node execution records of some runs, whatever their status."""
-    run_ids = [r["run_id"] for r in runs]
+    run_ids = [r["run_id"] for r in runs if r.get("run_id")]
     return list(status.store.find(status.nodes_collection, {"run_id": {"$in": run_ids}}))
 
 
