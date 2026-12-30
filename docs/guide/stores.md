@@ -41,12 +41,21 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 | Workflows, prompts, settings | files, for Git | in the store |
 | Runs | SQLite, not encrypted | encrypted SQLite |
 
-**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. The key of a store can't be changed: copy the store to one with another key.
+**The key** is made with the first served project and kept in `~/.config/tyrocraft/store.key` (`$XDG_CONFIG_HOME`), which only your account can read. All served projects of the account use it. `tyrocraft store key` says where it is, and with `--show` prints it. `TYROCRAFT_STORE_KEY` wins: the key itself (64 hexadecimal digits, `openssl rand -hex 32` makes one), or `file:PATH`. A missing key is never replaced by a new one. While the account keeps the key, the Studio reminds each super admin to make a copy, until they say that they have one. The key of a store can't be changed: copy the store to one with another key.
+
+**In the system's keychain.** `tyrocraft store key --to-keychain` moves the key from its file to the keychain of the operating system: macOS Keychain, Windows Credential Manager, or on Linux the Secret Service of a desktop (GNOME Keyring, KWallet). It needs the `keychain` extra (`uv sync --extra studio --extra keychain` in a checkout). `store.key` stays, with the name of the entry instead of the key, and `--to-file` moves the key back. Make a copy of the key first: deleting the entry loses it, and backups made before may still have the file. A Studio or worker that runs goes on; from its next start, it needs the unlocked keychain, as do commands; on a server without a desktop there is none, use `TYROCRAFT_STORE_KEY`.
+
+**In a password manager.** If yours has a command that prints a secret, set the variable with it at each start, then delete `store.key`:
+
+```bash
+TYROCRAFT_STORE_KEY="$(op read 'op://Private/tyrocraft/key')" tyrocraft studio   # 1Password, for example
+```
 
 `access.sqlite`, with the users, is encrypted with the same key. When a project moves to an encrypted store, its users are encrypted with the next start.
 
 - **A lost key means lost data.** Nobody can restore it. Keep a copy of the key, but not with the store or its backups.
-- **It protects copies of the file**: backups, synced folders, a stolen disk. It doesn't protect from whoever has the key or reaches the running server, and other files of the project stay readable: `studio.json`, workflows in folders.
+- **It protects copies of the store without the key**: a backup or a synced folder of the project. In its file, the key is on the same disk as the store: whoever has a stolen disk, or a backup of your whole home folder, can read both. Against that, encrypt the disk, or keep the key in the keychain or a password manager.
+- **It doesn't protect** from programs that run as you, whoever has the key or reaches the running server. Other files of the project stay readable: `studio.json`, workflows in folders.
 - Without the key, or with a wrong one, the store doesn't open. It is never opened or created unencrypted instead. An unencrypted file isn't converted: use `store copy`, both ways.
 - Writes take about twice as long as without encryption, reads about the same.
 - `sqlcipher3` has the zlib licence, SQLCipher in it a BSD one: whoever passes on an image or bundle with it includes its notice.

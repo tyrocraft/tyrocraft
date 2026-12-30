@@ -55,11 +55,16 @@ studio = [
     # Encrypted stores (core/sqlcipher_engine.py); no wheels for 32 bit
     "sqlcipher3>=0.6.2,<1.0.0",
 ]
+# The key of encrypted stores in the system's keychain (core/sqlcipher_engine.py)
+keychain = [
+    "keyring>=25.0.0,<26.0.0",
+]
 # PostgreSQL as the store (core/postgres_engine.py)
 postgres = [
     "psycopg[binary]>=3.2.0,<4.0.0",
 ]
 dev = [
+    "keyring>=25.0.0,<26.0.0",
     "psycopg[binary]>=3.2.0,<4.0.0",
     "sqlcipher3>=0.6.2,<1.0.0",
     "mcp-openapi-proxy>=0.4.0,<0.5.0",

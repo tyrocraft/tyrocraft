@@ -247,7 +247,14 @@ def build_parser() -> argparse.ArgumentParser:
     showing = store_actions.add_parser(
         "key", help="Say where the key of this account's encrypted stores is"
     )
-    showing.add_argument("--show", action="store_true", help="Print the key itself")
+    what = showing.add_mutually_exclusive_group()
+    what.add_argument("--show", action="store_true", help="Print the key itself")
+    what.add_argument(
+        "--to-keychain",
+        action="store_true",
+        help="Move it from its file to the keychain of the operating system (extra: keychain)",
+    )
+    what.add_argument("--to-file", action="store_true", help="Move it from there to its file")
     init = commands.add_parser(
         "init", help="Start a project: a folder with a workflow, an example input and settings"
     )
@@ -1118,13 +1125,17 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
 
 
 def _show_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """``store key``: where the key is, or the key."""
+    """``store key``: where the key is, or the key; or move it."""
     from .core.nosql_engine import StoreKeyError
-    from .core.sqlcipher_engine import key_place, store_key
+    from .core.sqlcipher_engine import key_place, move_to_file, move_to_keychain, store_key
 
     try:
+        if args.to_keychain:
+            move_to_keychain()
+        elif args.to_file:
+            move_to_file()
         key = store_key()
-    except StoreKeyError as e:
+    except (StoreKeyError, OSError) as e:
         parser.error(str(e))
     print(key if args.show else f"The key of your encrypted stores is in {key_place()}")
 

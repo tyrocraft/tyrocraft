@@ -53,7 +53,31 @@ function ownGroup() {
   return true;
 }
 
+// Whoever loses the key of the encrypted store loses the data: a super admin sees this until they have a copy
+let keyShown = null; // the place that the notice names: it isn't drawn again while somebody uses it
+function showKeyNotice() {
+  const place = session.name ? session.back_up_key ?? null : null;
+  if (place === keyShown) return;
+  keyShown = place;
+  const notice = document.getElementById("key-notice");
+  if (!place) return void fill(notice);
+  const error = el("p", { class: "error", role: "alert" });
+  fill(notice, el("div", { class: "notice warning" },
+    el("p", {}, el("strong", {}, "Keep a copy of the key to your data. "), "This project is encrypted, and its key is in ", el("code", {}, place),
+      ". Without the key, nobody can read the data any more or restore it. ", el("code", {}, "tyrocraft store key --show"),
+      " prints it in a terminal: put it into a password manager, not next to the project."),
+    el("p", {}, "The key isn't for logging in. For that, from another browser or a program, make a ", el("a", { href: "#/settings" }, "personal token"), "."),
+    error,
+    el("button", { type: "button", onclick: async () => {
+      try {
+        await sendSession("PUT", { key_backed_up: true });
+        document.getElementById("view").focus();
+      } catch (problem) { fill(error, problem.message); }
+    } }, "I have a copy")));
+}
+
 function showSession() {
+  showKeyNotice();
   const me = document.getElementById("me");
   me.hidden = !session.name;
   document.querySelector('header [data-section="logs"]').hidden = Boolean(session.name) && !mayDo("creator");

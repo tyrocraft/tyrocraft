@@ -34,7 +34,7 @@ The commands, with their own arguments (`tyrocraft COMMAND --help` prints the sa
 | `tyrocraft assets export` | `[store]` `directory` `--dry-run` | `--store`, `--settings`, `--server`, `--group` | Write the latest version of every stored asset to DIR/workflows, DIR/schemas and DIR/prompts (replacing files of the same path) |
 | `tyrocraft store copy` | `[source]` `target` `--dry-run` `--with-groups` | `--store`, `--settings`, `--server`, `--group` | Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an empty store, e.g. from TinyDB to SQLite; the source is left as it is |
 | `tyrocraft store backup` | `[source]` `target` | `--store`, `--settings`, `--group` | Copy a SQLite store to a new file while it is in use, encrypted with the same key if it is |
-| `tyrocraft store key` | `--show` | none | Say where the key of this account's encrypted stores is |
+| `tyrocraft store key` | `--show` `--to-keychain` `--to-file` | none | Say where the key of this account's encrypted stores is |
 | `tyrocraft init` | `[directory]` `--served` | `--base-url`, `--model` | Start a project: a folder with a workflow, an example input and settings |
 | `tyrocraft run` | `file` `--input JSON` `--dry-run` `--wait` `--output-only` | all | Run a workflow file, wait for it and print the result |
 | `tyrocraft workflows list` |  | all | List the workflows: yours, and those of the package |

@@ -158,7 +158,9 @@ def _team_studio(folder: Path) -> Iterator[Tuple[str, Callable[[], str]]]:
     from fastapi.testclient import TestClient
 
     from tyrocraft.application import access, groups, runs
+    from tyrocraft.application.models import PreferencesRequest
     from tyrocraft.application.project_settings import create_served_project
+    from tyrocraft.application.roles import acting_as
     from tyrocraft.studio import create_app
 
     settings = folder / "team" / "studio.json"
@@ -169,6 +171,9 @@ def _team_studio(folder: Path) -> Iterator[Tuple[str, Callable[[], str]]]:
         ctx = app.state.ctx
         with TestClient(app):
             access.add_user(ctx, "alex", "super_admin")
+            with acting_as(ctx.access.person(ctx.access.user("alex")["user_id"])):
+                # Else every page has the notice about the key, with a path that changes
+                access.set_preferences(ctx, PreferencesRequest(key_backed_up=True))
             people = {"sales": ("dana", "sam", "kim"), "support": ("lee", "noor")}
             for group, names in people.items():
                 groups.create_group(ctx, group)
