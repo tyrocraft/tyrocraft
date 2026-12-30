@@ -91,6 +91,44 @@ def newcombe_interval(
     )
 
 
+def t_score(certainty: float, freedom: int) -> float:
+    """As :func:`z_score`, for a spread estimated from few values (Student's t)."""
+
+    def within(t: float) -> float:
+        angle = math.atan(t / math.sqrt(freedom))
+        cosine = math.cos(angle)
+        odd = freedom % 2
+        term, total = (cosine, cosine) if odd else (1.0, 1.0)
+        for k in range(2 + odd, freedom - 1, 2):
+            term *= cosine * cosine * (k - 1) / k
+            total += term
+        if odd:
+            total = total if freedom > 1 else 0.0
+            return 2 / math.pi * (angle + math.sin(angle) * total)
+        return math.sin(angle) * total
+
+    low, high = 0.0, 1.0
+    while within(high) < certainty:
+        high *= 2
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if within(middle) < certainty else (low, middle)
+    return high
+
+
+def paired_interval(differences: Sequence[float], certainty: float) -> Tuple[float, float]:
+    """The interval of the mean of at least two differences between -1 and 1, each from a
+    case of its own. If all are equal, their spread says nothing: then it leaves room for the
+    share of other cases that could have been missed by chance."""
+    count, mean = len(differences), sum(differences) / len(differences)
+    spread = math.sqrt(sum((d - mean) ** 2 for d in differences) / (count - 1))
+    if spread > _EPSILON:
+        room = t_score(certainty, count - 1) * spread / math.sqrt(count)
+    else:
+        room = 1 - (1 - certainty) ** (1 / count)
+    return max(-1.0, mean - room), min(1.0, mean + room)
+
+
 def _combined(
     strata: Sequence[Tuple[float, float, float, float]],
 ) -> Tuple[float, float, float, float]:
@@ -152,7 +190,8 @@ def repeated_z(strata: Sequence[Tuple[float, float, float, float]]) -> Tuple[flo
     return total / evidence, total / math.sqrt(variance) * min(progress, 1 / progress)
 
 
-def _verdict(low: float, high: float, margin: float) -> str:
+def verdict(low: float, high: float, margin: float) -> str:
+    """The answer that an interval of the difference gives."""
     if low > _EPSILON:
         return HELP
     if high < -_EPSILON:
@@ -191,7 +230,7 @@ def lessons_effect(
         if smaller * growth < min_executions - _EPSILON:
             return NOT_ENOUGH
         grown = [(a * growth, n * growth, b * growth, m * growth) for a, n, b, m in strata]
-        return _verdict(*newcombe_interval(*_combined(grown), z), margin)
+        return verdict(*newcombe_interval(*_combined(grown), z), margin)
 
     answer = judged(1)
     more = _missing(judged, with_lessons + without) if answer == NOT_ENOUGH else None

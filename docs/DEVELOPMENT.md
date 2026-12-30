@@ -123,6 +123,8 @@ python -m tyrocraft.scripts.check_prompts --base-url http://localhost:8000/v1 --
 
 It has five typical workflows built, judges them with code (valid, dry run, the steps the task needs) and prints a table with the number of answers and tokens they took. Models vary, so run it twice before you conclude something from a small difference. It isn't part of CI.
 
+**After changing how lessons are made or worded**, [evaluate them](guide/evaluation.md) with a real model, before and after the change. The bundled cases are in `tyrocraft/evaluations/`.
+
 ## Documentation
 
 The documentation describes what the code does today, and changes in the same pull request as the code.

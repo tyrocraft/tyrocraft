@@ -1,0 +1,111 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "evaluation_sort_ticket",
+  "workflow_name": "Sort a support ticket",
+  "description": "Evaluation: sorts a support ticket, with rules for the subject and the tags that a model breaks at times.",
+  "version": "1.0.0",
+  "execution_strategy": "single_task",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "ticket"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "sort_ticket",
+      "node_type": "task",
+      "name": "Sort a support ticket",
+      "dependencies": [],
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "ticket"
+            ],
+            "properties": {
+              "ticket": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "category",
+              "subject",
+              "tags"
+            ],
+            "properties": {
+              "category": {
+                "enum": [
+                  "billing",
+                  "technical",
+                  "account"
+                ]
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 40
+              },
+              "tags": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z]+(-[a-z]+)*$",
+                  "maxLength": 20
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Sort the support ticket. category: billing for payments, invoices and refunds, technical for errors and things that don't work, account for logins, names and addresses of the customer. subject: a short subject line. tags: keywords for the search. Return JSON only."
+        },
+        "execution_config": {
+          "temperature": 0,
+          "max_tokens": 400
+        }
+      }
+    }
+  ]
+}

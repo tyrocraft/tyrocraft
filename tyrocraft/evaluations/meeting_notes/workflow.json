@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "evaluation_summarize_notes",
+  "workflow_name": "Summarize meeting notes",
+  "description": "Evaluation: summarizes the notes of a meeting, with lengths that a model breaks at times. What a good summary is can't be checked with code, so its cases have no expected values.",
+  "version": "1.0.0",
+  "execution_strategy": "single_task",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "notes"
+        ],
+        "properties": {
+          "notes": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "summarize_notes",
+      "node_type": "task",
+      "name": "Summarize meeting notes",
+      "dependencies": [],
+      "input_mapping": {
+        "notes": {
+          "from": "workflow_input.notes"
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "notes"
+            ],
+            "properties": {
+              "notes": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "headline",
+              "key_points",
+              "next_step"
+            ],
+            "properties": {
+              "headline": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 50
+              },
+              "key_points": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "string",
+                  "minLength": 10,
+                  "maxLength": 70
+                }
+              },
+              "next_step": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 60
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Summarize the notes of the meeting for people who weren't there. headline: the main result. key_points: the most important points. next_step: what happens next and who does it. Return JSON only."
+        },
+        "execution_config": {
+          "temperature": 0,
+          "max_tokens": 500
+        }
+      }
+    }
+  ]
+}
