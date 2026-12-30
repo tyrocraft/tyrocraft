@@ -63,6 +63,21 @@ This works [without a model](running-workflows.md#without-a-model) too.
 
 These numbers mostly say whether answers were [valid, not whether they were good](analytics.md#valid-and-good). That is for people to judge.
 
+## Your project's evidence
+
+`tyrocraft learning report` answers from your real runs whether learning works for you, as Markdown to share or with `--json`:
+
+| Question | From | Mind |
+|---|---|---|
+| Do lessons help? | The [control group](analytics.md#do-lessons-help), over all workflows | Valid isn't correct |
+| Do improvements help? | First answers before and after each [applied recommendation](analytics.md#recommendations) | Weaker evidence: other things may have changed too |
+| Do people agree? | The decision log, by who suggested | The scheduled improvement counts as such under its own name, `improvement` |
+| How long has it been in use? | Calendar weeks with real runs with memory | Dry runs and the framework's own workflows don't count |
+
+It also says which goals are met: at least 8 weeks of use, and at least 50% of the scheduled improvement's suggestions accepted over at least 20 decisions. What a project can't tell is marked "–".
+
+The report has no names, prompts, lessons or data. `--names` adds the answers for each workflow, with its ID. It only knows what is still in the store. Also `GET /api/analytics/learning?names=` and `client.learning_report()`.
+
 ## How to start
 
 **In the Studio, on the command line and through the MCP server** it is on: run your workflows, then look at the [Inbox and the Analytics page](../../tyrocraft/studio/static/guide/track-quality.md). The weekly review also needs a model and a running Studio.

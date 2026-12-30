@@ -60,6 +60,7 @@ from tyrocraft.application import escalations as escalations_uc
 from tyrocraft.application import events as events_uc
 from tyrocraft.application import groups as groups_uc
 from tyrocraft.application import improvement as improvement_uc
+from tyrocraft.application import learning as learning_uc
 from tyrocraft.application import lessons as lessons_uc
 from tyrocraft.application import logs as logs_uc
 from tyrocraft.application import models
@@ -754,6 +755,19 @@ class Operations:
                 "proposed_by": proposed_by,
                 "system_prompt": system_prompt,
             },
+        )
+
+    @operation
+    @staticmethod
+    def learning_report(names: bool = False) -> Call[models.LearningReport]:
+        """``GET /api/analytics/learning``: whether learning works in this project, without
+        names unless asked for."""
+        return Call(
+            lambda ctx: learning_uc.learning_report(ctx, names),
+            models.LearningReport,
+            "GET",
+            "/api/analytics/learning",
+            {"names": names},
         )
 
     @operation

@@ -926,6 +926,69 @@ class DecisionList(Model):
     rates: List[AcceptanceRate]
 
 
+class LearningUsage(Model):
+    """How long and how much a project has used agent memory."""
+
+    weeks: int = Field(description="Calendar weeks (UTC) in which steps ran with memory")
+    first: Optional[str] = Field(description="The first day")
+    last: Optional[str] = Field(description="The latest day")
+    executions: int = Field(description="Of steps with memory, in real runs")
+    runs: int
+    workflows: int
+
+
+class ImprovementEffects(Model):
+    """What came of the applied recommendations: first answers valid more often, or less."""
+
+    applied: int
+    better: int
+    worse: int
+    similar: int
+    too_early: int = Field(description="Too few runs before or after")
+    other: int = Field(description="About something else, such as speed or limits")
+
+
+class SourceAcceptance(Model):
+    """How many suggestions of one kind of source people accepted."""
+
+    source: str = Field(description="rules, mcp:improvement, mcp (any other client) or person")
+    title: str
+    decisions: int
+    accepted: int
+    rate: Optional[Number]
+
+
+class LearningCriterion(Model):
+    """One criterion for calling learning proven."""
+
+    text: str
+    value: str
+    met: Optional[bool] = Field(description="null: a project's store can't tell")
+
+
+class WorkflowLearning(Model):
+    """The answers for one workflow."""
+
+    workflow_id: str
+    weeks: int
+    lessons: LessonsEffect
+    decisions: int
+
+
+class LearningReport(Model):
+    """``GET /api/analytics/learning``: does learning work in this project?"""
+
+    reported_at: str
+    version: str
+    usage: LearningUsage
+    lessons: LessonsEffect
+    improvements: ImprovementEffects
+    decisions: List[SourceAcceptance]
+    criteria: List[LearningCriterion]
+    workflows: Optional[List[WorkflowLearning]] = Field(description="Only if asked for (names)")
+    markdown: str = Field(description="The report as text, to share")
+
+
 # Improvement
 
 

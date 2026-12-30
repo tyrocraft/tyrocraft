@@ -82,6 +82,7 @@ ACTIVE = ("queued", "running")
 READS = (
     *("list_", "get_", "validate_", "export_", "check_", "read_", "resume_plan", "asset_history"),
     *("run_events", "events", "logs", "improvement_evidence", "browse", "extra_checks"),
+    *("learning_report",),
     *("login_activity", "access_changes", "token_changes", "token_runs", "export_settings"),
 )
 
@@ -239,6 +240,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "mark-applied", "mark_applied"),
     Command("recommendations", "dismiss", "dismiss"),
     Command("recommendations", "apply", "apply_prompt"),
+    Command("learning", "report", "learning_report"),
     Command("decisions", None, "list_decisions"),
     Command("show-again", None, "show_again"),
     Command("improvement", "targets", "list_improvement_targets"),
@@ -595,6 +597,7 @@ def _render_export(exported: Dict[str, Any]) -> str:
 
 RENDER: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "validate_workflow": _render_validation,
+    "learning_report": lambda report: str(report["markdown"]).rstrip(),
     "list_users": _render_users,
     "add_user": _render_new_user,
     "create_token": _render_new_token,

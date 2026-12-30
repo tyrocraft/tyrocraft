@@ -480,6 +480,12 @@ class ClientContract:
         with self.raises(NotFound):
             client.mark_applied("other", RECOMMENDATION, "ann")
 
+    def test_learning_report(self, client: Client) -> None:
+        report = client.learning_report()
+        assert (report.usage.executions, report.workflows) == (0, None)
+        assert "No step has run with agent memory yet" in report.markdown
+        assert client.learning_report(names=True).workflows == []
+
     def test_proposed_recommendations(self, client: Client) -> None:
         what = ("Say that `answer` is required", "Missing in 8 of 20 runs", "mcp")
         item = client.propose_recommendation("flow", "a", "prompt", *what, "Answer yes or no.")

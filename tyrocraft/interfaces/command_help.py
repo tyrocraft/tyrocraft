@@ -15,6 +15,7 @@ SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "recommendations",
             "lessons",
             "improvement",
+            "learning",
             "decisions",
             "show-again",
             "extra-checks",
@@ -44,6 +45,7 @@ GROUP_HELP: Dict[str, str] = {
     "logins": "Where tokens and logins are used, and by which browsers",
     "tokens": "Personal tokens, with which people and programs log in",
     "recommendations": "Suggestions to change workflows, from their analytics",
+    "learning": "Whether learning works in this project",
     "improvement": "What the scheduled improvement works with",
     "lessons": "What the steps of workflows learned from earlier runs",
 }
@@ -94,6 +96,8 @@ COMMAND_HELP: Dict[str, str] = {
     "recommendations mark-applied": "Record that you made the recommended change",
     "recommendations dismiss": "Hide a recommendation until its evidence changes",
     "recommendations apply": "Use a recommended prompt in the steps you choose",
+    "learning report": "Show whether lessons and improvements help and people agree, to share: "
+    "without names, prompts or data",
     "decisions": "List what was decided about recommendations and lessons, and what came of it",
     "show-again": "Show a source's suggestions again that are held back because they kept being refused",
     "improvement targets": "List the workflows or steps most worth improving",
@@ -145,6 +149,7 @@ COMMAND_HELP: Dict[str, str] = {
 
 #: What each argument is, by parameter name; "<command>.<parameter>" where it differs
 PARAM_HELP: Dict[str, str] = {
+    "names": "also show the answers for each workflow, with its ID",
     "about": "what the held back suggestions are about, as decisions shows it",
     "action": "the answer: one of the request's actions, e.g. approve",
     "after": "only events after this number",

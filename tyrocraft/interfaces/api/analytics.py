@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from ...application import analytics as analytics_uc
+from ...application import learning as learning_uc
 from ...application.errors import BadRequest, Invalid, NotFound
 from ...application.models import (
     AcknowledgeRequest,
@@ -14,6 +15,7 @@ from ...application.models import (
     DecisionList,
     DismissRequest,
     ExtraCheckEstimate,
+    LearningReport,
     NodeAnalysis,
     PromptApplied,
     ProposeRecommendationRequest,
@@ -123,6 +125,12 @@ async def propose_recommendation(
         new.proposed_by,
         new.system_prompt,
     )
+
+
+@router.get("/analytics/learning", **returns(LearningReport))
+async def learning_report(ctx: Ctx, names: bool = False) -> LearningReport:
+    """Does learning work in this project? To share: ``names`` adds the workflows' IDs."""
+    return await run_in_threadpool(learning_uc.learning_report, ctx, names)
 
 
 @router.get("/decisions", **returns(DecisionList))
