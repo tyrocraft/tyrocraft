@@ -1084,6 +1084,66 @@ def test_another_settings_file_beside_it_keeps_to_the_limit(ctx: AppContext) -> 
             access.create_token(other, "x", "alex", expires=6)
 
 
+@pytest.fixture
+def prod(tmp_path: Path) -> Iterator[AppContext]:
+    """A project whose settings file isn't called studio.json, with a user and no limit yet."""
+    path = tmp_path / "prod.json"
+    path.write_text(json.dumps({"store": "prod.sqlite", "assets": "store"}))
+    with _opened(path) as ctx:
+        access.add_user(ctx, "alex", "runner")
+        yield ctx
+
+
+@pytest.mark.parametrize("name", ["studio.json", "third.json"])
+def test_a_limit_counts_whatever_the_files_are_called(prod: AppContext, name: str) -> None:
+    assert prod.settings_path is not None
+    file = prod.settings_path.with_name(name)
+    file.write_text(json.dumps({"store": "other.sqlite", "assets": "store"}))
+    with _opened(file) as other:
+        assert access.create_token(other, "x", "alex", expires="never")
+        _limit(prod, 5)
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.create_token(other, "x", "alex", expires="never")
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            access.add_user(other, "nina", "runner", 6)
+        assert access.list_tokens(other, "alex").max_days == 5
+        _limit(prod, None)
+        _limit(other, 3)  # the other way round
+        with pytest.raises(BadRequest, match="at most 3 days"):
+            access.create_token(prod, "x", "alex", expires="never")
+
+
+def test_a_server_that_only_checks_logins_is_known_too(prod: AppContext) -> None:
+    """As with users that an earlier version made, which noted no files."""
+    assert prod.settings_path is not None
+    token = access.create_token(prod, "x", "alex").token
+    _limit(prod, 5)
+    store = prod.access.store()
+    assert store is not None
+    store.delete("settings_files", {})
+    with _opened(prod.settings_path) as again:
+        assert _works(again, token)
+    file = prod.settings_path.with_name("third.json")
+    file.write_text(json.dumps({"store": "other.sqlite", "assets": "store"}))
+    with _opened(file) as other, pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(other, "x", "alex", expires="never")
+
+
+def test_a_deleted_settings_file_blocks_no_tokens(prod: AppContext) -> None:
+    assert prod.settings_path is not None
+    file = prod.settings_path.with_name("third.json")
+    file.write_text(json.dumps({"store": "prod.sqlite", "max_token_days": 5}))
+    with _opened(file) as other:
+        assert access.list_tokens(other, "alex").max_days == 5
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        access.create_token(prod, "x", "alex", expires="never")
+    file.write_text("{")
+    with pytest.raises(Unavailable, match="third.json"):  # nobody knows its limit
+        access.create_token(prod, "x", "alex")
+    file.unlink()
+    assert access.create_token(prod, "x", "alex", expires="never")
+
+
 def test_who_is_refused_learns_which_file_to_put_right(ctx: AppContext) -> None:
     path = ctx.settings_path
     assert path is not None

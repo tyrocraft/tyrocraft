@@ -64,6 +64,7 @@ from .project_settings import (
     save_settings,
 )
 from .roles import DEFAULT_GROUP, TokenLimited, acting_as, caller
+from .token_limits import SETTINGS_FILES
 from .uses import USES
 
 if TYPE_CHECKING:
@@ -659,9 +660,9 @@ def copy_server(ctx: "AppContext", target: Any, dry_run: bool = False) -> models
     )
 
 
-#: In the store of the users: logins of browsers, and where logins were used, stay with the old
-#: server
-_NOT_MOVED = ("sessions", "links", USES, FORMAT_COLLECTION)
+#: In the store of the users: logins of browsers, where logins were used, and which settings files
+#: share the users, stay with the old server
+_NOT_MOVED = ("sessions", "links", USES, SETTINGS_FILES, FORMAT_COLLECTION)
 
 
 def _place_beside(place: str, group_id: str) -> str:
@@ -694,7 +695,7 @@ def _copy_users(users: Any, place: str) -> Dict[str, int]:
         os.close(os.open(store_file(place), os.O_CREAT | os.O_EXCL, 0o600))
     with open_store(place, auto_create_dir=False) as there, there.transaction():
         counts = copy_documents(users, there)
-        for collection in ("sessions", "links", USES):
+        for collection in ("sessions", "links", USES, SETTINGS_FILES):
             there.delete(collection, {})
         local = there.delete("tokens", {"local": True})  # for the commands on this machine
         counts["tokens"] = counts.get("tokens", 0) - local

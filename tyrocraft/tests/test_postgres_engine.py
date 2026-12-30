@@ -8,8 +8,9 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pytest
 
@@ -17,9 +18,11 @@ psycopg = pytest.importorskip("psycopg")
 
 from tyrocraft import cli  # noqa: E402
 from tyrocraft.application import access, assets, groups, runs, workflows  # noqa: E402
+from tyrocraft.application import settings as settings_uc  # noqa: E402
 from tyrocraft.application.context import AppContext  # noqa: E402
-from tyrocraft.application.errors import Invalid, NotFound  # noqa: E402
+from tyrocraft.application.errors import BadRequest, Invalid, NotFound  # noqa: E402
 from tyrocraft.application.project_settings import SettingsError  # noqa: E402
+from tyrocraft.application.roles import ConfirmationNeeded, acting_as  # noqa: E402
 from tyrocraft.core import postgres_engine  # noqa: E402
 from tyrocraft.core.nosql_engine import (  # noqa: E402
     StoreFormatError,
@@ -487,6 +490,136 @@ def _finished(ctx: AppContext, run_id: str, seconds: float = 60) -> str:
 
 def _given(ctx: AppContext, file: str) -> Any:
     return workflows.get_workflow(ctx, file).model_dump()["run"]["input"]
+
+
+def _with_file(folder: Path, location: str, **settings: Any) -> AppContext:
+    """Another machine's project that keeps its settings in the file."""
+    folder.mkdir()
+    file = {"store": location, "workflows": str(folder), **settings}
+    (folder / "studio.json").write_text(json.dumps(file))
+    return AppContext.from_settings(settings_path=folder / "studio.json")
+
+
+def _never(ctx: AppContext) -> Any:
+    return access.create_token(ctx, "x", "boss", expires="never")
+
+
+@pytest.fixture
+def two(tmp_path: Path, new: Callable[..., str]) -> Iterator[Tuple[AppContext, AppContext]]:
+    """Two machines with files of their own and the same users."""
+    place = new()
+    one = _with_file(tmp_path / "one", place)
+    access.add_user(one, "boss", "super_admin")
+    other = _with_file(tmp_path / "other", place)
+    yield one, other
+    one.close()
+    other.close()
+
+
+def test_a_limit_in_a_file_counts_for_all_who_share_the_users(
+    two: Tuple[AppContext, AppContext],
+) -> None:
+    one, other = two
+    assert _never(other)
+    for days in (5, 30):  # raised, too
+        settings_uc.import_settings(one, {"max_token_days": days})
+        with pytest.raises(BadRequest, match=f"at most {days} days"):
+            _never(other)
+    settings_uc.import_settings(other, {"max_jobs": 3, "max_token_days": 7})
+    with pytest.raises(BadRequest, match="at most 7 days"):
+        _never(one)
+    document = settings_uc.get_settings(other).settings.to_dict()
+    settings_uc.save_settings(other, {**document, "max_token_days": None})
+    with pytest.raises(BadRequest, match="at most 30 days"):  # that of the first one stays
+        _never(other)
+    document = settings_uc.get_settings(one).settings.to_dict()
+    settings_uc.save_settings(one, {**document, "max_token_days": None})
+    assert _never(other) and _never(one)
+
+
+def test_a_limit_written_into_a_file_counts_once_it_is_opened(
+    two: Tuple[AppContext, AppContext],
+) -> None:
+    one, other = two
+    path = one.settings_path
+    assert path is not None
+    before = path.read_text()
+    token = access.create_token(one, "t", "boss").token
+    for text, limited in (
+        (json.dumps({**json.loads(before), "max_token_days": 5}), True),
+        (before, False),
+    ):
+        path.write_text(text)
+        again = AppContext.from_settings(settings_path=path)
+        assert again.access.authenticate(token)  # it makes no tokens itself
+        again.close()
+        assert access.list_tokens(other, "boss").max_days == (5 if limited else None)
+
+
+def test_the_limit_of_a_container_that_was_replaced(
+    two: Tuple[AppContext, AppContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one, other = two
+    settings_uc.import_settings(one, {"max_token_days": 5})
+    monkeypatch.setattr("socket.gethostname", lambda: "new")
+    document = settings_uc.get_settings(one).settings.to_dict()
+    settings_uc.save_settings(one, {**document, "max_token_days": None})
+    assert _never(other)
+
+
+def test_the_limit_of_a_machine_that_is_gone_can_be_lifted(
+    two: Tuple[AppContext, AppContext],
+) -> None:
+    one, other = two
+    settings_uc.import_settings(one, {"max_token_days": 5})
+    settings_uc.import_settings(other, {"max_jobs": 3})  # says nothing about it
+    document = settings_uc.get_settings(other).settings.to_dict()
+    settings_uc.save_settings(other, {**document, "max_jobs": 4})  # nor does the page
+    boss = replace(other.access.person(other.access.user("boss")["user_id"]), confirmed=False)
+    with acting_as(boss), pytest.raises(ConfirmationNeeded):
+        settings_uc.import_settings(other, {"max_token_days": None})
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        _never(other)
+    settings_uc.import_settings(other, {"max_token_days": None})
+    assert _never(other)
+    with pytest.raises(BadRequest, match="at most 5 days"):  # it wasn't gone
+        _never(one)
+    with pytest.raises(BadRequest, match="at most 5 days"):
+        _never(other)
+
+
+def test_a_limit_in_the_shared_store_counts_with_a_file_too(
+    project: AppContext, tmp_path: Path
+) -> None:
+    other = _with_file(tmp_path / "other", project.store)
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            _never(other)
+        settings_uc.import_settings(project, {"max_token_days": None})
+        assert _never(other)
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        settings_uc.import_settings(other, {"max_jobs": 3})  # ends the settings in the store
+        with pytest.raises(BadRequest, match="at most 5 days"):
+            _never(other)
+        settings_uc.import_settings(other, {"max_token_days": None})
+        assert _never(other)
+    finally:
+        other.close()
+
+
+def test_a_copied_server_has_no_limits_of_the_old_files(
+    two: Tuple[AppContext, AppContext], tmp_path: Path, new: Callable[..., str]
+) -> None:
+    settings_uc.import_settings(two[0], {"max_token_days": 5})
+    place = new()
+    copied = groups.copy_server(two[0], place)
+    assert "settings_files" not in copied.users
+    there = _with_file(tmp_path / "there", place)
+    try:
+        assert _never(there)
+    finally:
+        there.close()
 
 
 def test_reading_does_not_bring_a_deleted_group_back(project: AppContext) -> None:

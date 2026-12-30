@@ -19,7 +19,7 @@ from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, lo
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
 from ..core.nosql_engine import open_store, same_store
-from . import project_settings
+from . import project_settings, token_limits
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
     Browse,
@@ -262,7 +262,11 @@ def save_settings(
         Invalid: The settings can't be used (``errors`` maps each field to why)
         Forbidden: Only a super admin may change one of them, or has to confirm it
     """
-    return _save(ctx, document, send_key, replaces)
+    before = ctx.settings.max_token_days
+    view = _save(ctx, document, send_key, replaces)
+    if ctx.group == DEFAULT_GROUP:
+        token_limits.after_save(ctx, before, everywhere=False)
+    return view
 
 
 def _save(
@@ -485,6 +489,10 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
     assert ctx.settings_path is not None
     make_folder = ctx.group == DEFAULT_GROUP
     if settings.assets != "store":
+        try:
+            token_limits.before_leaving_store(ctx)
+        except SettingsError as e:
+            raise Invalid("The settings can't be read as they are kept", e.errors) from e
         project_settings.save_settings(ctx.settings_path, settings, make_folder)
         leave_store(ctx.run_store())
         return
@@ -544,13 +552,25 @@ def export_settings(ctx: "AppContext") -> SettingsExport:
 
 def import_settings(ctx: "AppContext", document: Any) -> SettingsView:
     """Take over settings that :func:`export_settings` gave; those it lacks stay as they are.
-    Raises as :func:`save_settings`."""
+    A null for ``max_token_days`` lifts the limit for all settings files that share the users in a
+    database (:mod:`.token_limits`). Raises as :func:`save_settings`."""
     given = document.get("settings", document) if isinstance(document, dict) else document
     if not isinstance(given, dict):
         raise Invalid("Send the settings as a JSON object")
     if refused := [name for name in given if name in SERVER_SETTINGS]:
         raise Invalid(f"These belong to the server, not to the project: {', '.join(refused)}")
-    return _save(ctx, given, partial=True)
+    before = ctx.settings.max_token_days
+    lifts = given.get("max_token_days", 0) is None and ctx.group == DEFAULT_GROUP and sees_all()
+    try:
+        everywhere = lifts and token_limits.others_have_one(ctx)
+    except SettingsError as e:
+        raise Invalid("The settings can't be read as they are kept", e.errors) from e
+    if everywhere:
+        confirm()
+    view = _save(ctx, given, partial=True)
+    if ctx.group == DEFAULT_GROUP:
+        token_limits.after_save(ctx, before, everywhere)
+    return view
 
 
 def browse(ctx: "AppContext", path: Optional[str] = None, files: bool = False) -> Browse:
