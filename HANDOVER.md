@@ -9,8 +9,8 @@ CLAUDE.md asks for it, merge, update this file. Steps are strictly sequential.
 |---|---|---|
 | 1 Evaluation core, script, cases | #133 | merged (PR 147); real run open |
 | 2 A project's own evidence | #134 | merged (PR 148) |
-| 3 Studio page | #145 | in progress, `task/145-studio-page` |
-| 4 Improvement workflow's suggestions | #146 | drafted, `task/146-evaluate-improvements` (goes on after step 3) |
+| 3 Studio page | #145 | merged (PR 149) |
+| 4 Improvement workflow's suggestions | #146 | in progress, `task/146-evaluate-improvements` |
 
 ## What the next step needs to know
 
@@ -37,7 +37,19 @@ CLAUDE.md asks for it, merge, update this file. Steps are strictly sequential.
   `test_client_local.py`, route count in `test_api.py`, a call in `test_api_models.py`,
   `generate_docs`.
 
+### From step 3 (#145)
+
+- `application/evaluations.py` runs an evaluation as a job of the worker, in `PartOfStore`
+  (`<evaluation_id>/…`). Every write of the worker checks that the evaluation is still this job's.
+- `_active` and `_stop` stand for it where runs are stopped (token revoked, group deleted).
+- Page: `studio/static/learning.js`; its tables share the page's grid (`gridColumns`).
+
 ### Lessons learned
+
+- Run all `test_studio*.py`, `test_resume_runs.py` before the full CI: a new page or script is listed
+  in `test_studio.py` and `test_studio_ui.py`, and tests call `execute_job` directly.
+- A browser test that logs in waits for `?group=` before it reads the page.
+- What changes the form of a stored record or report reads the earlier form too, with a test.
 
 - Read `.ci_local.md`, not only the exit code of a wrapper, before calling a run green.
 - Tests with `-n` need `--dist loadgroup` where they count routes; don't load the machine while CI runs.
