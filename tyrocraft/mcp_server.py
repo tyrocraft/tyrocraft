@@ -426,7 +426,7 @@ async def _explained(client: AsyncClient, error: ApplicationError) -> Applicatio
 
     Every role may list the workflows, so if that is refused, too, ``error`` isn't about what the
     request named."""
-    if not isinstance(error, (NotFound, Forbidden)):
+    if not isinstance(error, (NotFound, Forbidden)) or error.message == DELETED:
         return error
     try:
         await client.list_workflows()
@@ -541,9 +541,9 @@ class _Server(MCPServer):
         for file in offer.workflows:
             try:
                 workflow = dump(await self._client.get_workflow(file))
-            except Unauthorized:
-                raise
             except Exception as e:  # deleted since, or unusual: the other tools stay
+                if isinstance(e, Unauthorized) or str(e) == DELETED:
+                    raise
                 if isinstance(e, (NotFound, Forbidden)) and not may_read:
                     if (reason := await _explained(self._client, e)) is not e:
                         raise reason from e
