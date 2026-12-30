@@ -1,5 +1,6 @@
 """Tests for whether lessons help: the interval, the four answers, and why there is none."""
 
+import random
 from typing import Any, Dict, List
 
 import pytest
@@ -74,6 +75,35 @@ class TestInterval:
         parts = lessons_effect([(40, 50, 10, 20)] * 4, 0.1, 10, 0.95)
         assert parts["interval"] == pytest.approx(whole["interval"])
 
+    @pytest.mark.parametrize("strata", [[(11, 11, 18, 18), (18, 18, 19, 19)], [(0, 9, 0, 7)] * 3])
+    def test_several_strata_that_were_all_valid_or_all_invalid(self, strata: Any) -> None:
+        found = lessons_effect(strata, 0.1, 10, 0.95)
+        assert found["difference"] == 0
+        assert found["interval"][0] < 0 < found["interval"][1]
+
+    @pytest.mark.parametrize(
+        "groups",  # (with lessons, without, rate of both)
+        [
+            [(9, 1, 0.5)] * 5 + [(720, 80, 0.99)],
+            [(720, 80, 0.02), (9, 1, 0.99)],
+            [(9, 9, 0.8)] * 5 + [(720, 80, 0.99)],
+            [(9, 1, 0.98)] * 40,
+        ],
+    )
+    def test_chance_is_rarely_an_effect(self, groups: List[Any]) -> None:
+        """Also with small strata whose rate is far from the others'."""
+        rng = random.Random(1)
+
+        def passed(size: int, rate: float) -> int:
+            return sum(rng.random() < rate for _ in range(size))
+
+        wrong = 0
+        for _ in range(400):
+            strata = [(passed(n, rate), n, passed(m, rate), m) for n, m, rate in groups]
+            low, high = lessons_effect(strata, 0.1, 1, 0.95)["interval"]
+            wrong += low > 0 or high < 0
+        assert wrong / 400 < 0.075
+
     def test_differences_between_strata_are_no_uncertainty(self) -> None:
         """Lessons add 10 points to an easy and to a hard step."""
         found = lessons_effect([(706, 720, 70, 80), (86, 720, 2, 80)], 0.1, 10, 0.95)
@@ -118,13 +148,16 @@ class TestAnswers:
         assert _node(rec, delta=0.02)["answer"] == "not_enough"  # a stricter margin
 
     def test_the_estimate_is_enough(self) -> None:
-        for strata in [(160, 200, 14, 20)], [(90, 100, 9, 10)], [(4, 5, 1, 1)]:
+        uneven = [(175, 180, 19, 20), (4, 9, 1, 1), (5, 9, 0, 1)]
+        for strata in [(160, 200, 14, 20)], [(90, 100, 9, 10)], [(4, 5, 1, 1)], uneven:
             found = lessons_effect(strata, 0.1, 10, 0.95)  # type: ignore[arg-type]
             assert found["answer"] == "not_enough"
-            total = sum(strata[0][1::2])
+            total = sum(sum(s[1::2]) for s in strata)
             for share, enough in ((1.05, True), (0.8, False)):
                 growth = 1 + share * found["more_executions"] / total
-                grown = lessons_effect([tuple(n * growth for n in strata[0])], 0.1, 10, 0.95)  # type: ignore[arg-type, list-item]
+                grown = lessons_effect(
+                    [tuple(n * growth for n in s) for s in strata], 0.1, 10, 0.95
+                )  # type: ignore[arg-type, list-item]
                 assert (grown["answer"] != "not_enough") is enough
 
     def test_too_small_a_group_gives_no_answer_yet(self, rec: Recorder) -> None:

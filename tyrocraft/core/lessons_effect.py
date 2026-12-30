@@ -44,10 +44,9 @@ VALID_NOT_GOOD = (
 )
 
 _EPSILON = 1e-9
-#: Executions at the group's whole rate that are added to each stratum to estimate its spread.
-#: Simulated, the 95% interval then covers the true difference in 95% or more of the cases,
-#: also with 40 strata that have one execution without lessons each
-_PRIOR = 4
+#: Valid and invalid executions that are added to each stratum to estimate its spread, or a few
+#: that all passed would seem certain. Towards 50%, so never less spread than there is
+_ADDED = 2
 #: Steps that the text names at most
 _NAMED = 5
 #: More executions than this times those there are aren't worth an estimate
@@ -82,7 +81,9 @@ def newcombe_interval(
     )
 
 
-def _combined(strata: Sequence[Stratum]) -> Tuple[float, float, float, float]:
+def _combined(
+    strata: Sequence[Tuple[float, float, float, float]],
+) -> Tuple[float, float, float, float]:
     """The weighted rate and the effective size of the executions with lessons, and of those
     without: of a single stratum its own."""
     weights = [n * m / (n + m) for _, n, _, m in strata]
@@ -93,19 +94,20 @@ def _combined(strata: Sequence[Stratum]) -> Tuple[float, float, float, float]:
     )
 
 
-def _group(shares: List[float], counts: List[Tuple[int, int]]) -> Tuple[float, float]:
+def _group(shares: List[float], counts: List[Tuple[float, float]]) -> Tuple[float, float]:
     """The weighted rate of one group over the strata, and how many executions of a single
     stratum would tell it as precisely: differences between the strata are no uncertainty."""
     parts = list(zip(shares, counts, strict=True))
-    # Rounding must not push a rate of 100% above it
-    rate = min(1.0, sum(share * passed / n for share, (passed, n) in parts))
     size = 1 / sum(share * share / n for share, (_, n) in parts)
-    if not 0 < rate < 1:
-        return rate, size
+    # By the counts: rounding could miss 0% and 100%
+    if all(passed == 0 for passed, _ in counts):
+        return 0.0, size
+    if all(passed == n for passed, n in counts):
+        return 1.0, size
+    rate = min(1.0, sum(share * passed / n for share, (passed, n) in parts))
     variance = 0.0
     for share, (passed, n) in parts:
-        # A few executions that all passed don't mean that all would: closer to the whole rate
-        own = (passed + _PRIOR * rate) / (n + _PRIOR)
+        own = (passed + _ADDED) / (n + 2 * _ADDED)
         variance += share * share * own * (1 - own) / n
     return rate, max(size, rate * (1 - rate) / variance)
 
@@ -148,8 +150,8 @@ def lessons_effect(
     def judged(growth: float) -> str:
         if smaller * growth < min_executions - _EPSILON:
             return NOT_ENOUGH
-        sizes = taught_size * growth, control_size * growth
-        return _verdict(*newcombe_interval(taught, sizes[0], control, sizes[1], z), margin)
+        grown = [(a * growth, n * growth, b * growth, m * growth) for a, n, b, m in strata]
+        return _verdict(*newcombe_interval(*_combined(grown), z), margin)
 
     answer = judged(1)
     more = _missing(judged, with_lessons + without) if answer == NOT_ENOUGH else None
@@ -236,6 +238,8 @@ def _text(found: Dict[str, Any], limited: bool, needed: int) -> str:
         parts.append(f"Taken alone, lessons help in: {_names(steps[HELP])}.")
     if steps.get(HARM):
         parts.append(f"Taken alone, lessons do harm in: {_names(steps[HARM])}.")
+    if steps.get(HELP) or steps.get(HARM):
+        parts.append("Of many steps, some are named by chance.")
     if found["answer"] == NO_DIFFERENCE:
         parts.append(f"More than {found['margin'] * 100:g} points either way is unlikely.")
     if found["answer"] == NOT_ENOUGH:
