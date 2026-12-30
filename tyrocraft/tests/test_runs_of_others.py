@@ -142,6 +142,8 @@ def test_hidden_runs_are_like_runs_that_do_not_exist(ctx: AppContext, name: str)
         r'"(at|heartbeat_at|created_at|last_used_at|token_id|expires_at)": ?"[^"]*"|"seq":\d+'
         # Asking is counted itself, whatever it was about (GET /api/logins)
         r'|"(first_at|last_at|until)":"[^"]*"|"refused":\d+|tried \d+ times'
+        # When the learning report was made, also in its text
+        r'|"reported_at":"[^"]*"|, reported [\d:.T-]+\+00:00'
     )
     for route, (status, text) in others.items():
         assert SECRET not in text, route
