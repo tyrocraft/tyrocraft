@@ -395,10 +395,13 @@ def test_a_move_to_files_isnt_undone_for_a_bad_value(in_store: Path, bad: Any) -
 
 
 def test_a_path_of_nobody_is_named(ctx: AppContext) -> None:
-    for name in ("workflows", "mcp", "model_registry"):
-        with pytest.raises(Invalid) as refused:
-            settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: "~nosuchuser/x"})
-        assert list(refused.value.errors or {}) == [name]
+    before = sorted(ctx.root.rglob("*"))
+    for name in ("workflows", "mcp", "model_registry", "store"):
+        for value in ("~nosuchuser/x", "~nosuchuser", "~typo.sqlite", "sqlcipher:///~nosuchuser"):
+            with pytest.raises(Invalid) as refused:
+                settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), name: value})
+            assert list(refused.value.errors or {}) == [name]
+    assert sorted(ctx.root.rglob("*")) == before  # nothing is made at such a path
 
 
 OLD, NEW, FLAG = "http://old.example/v1", "http://new.example/v1", "http://flag.example/v1"
@@ -493,7 +496,8 @@ def test_a_save_that_fails_confirms_no_server(
     _edit(path, base_url=NEW)
     settings_uc.import_settings(ctx, {"max_jobs": 3})
     assert not clients and ctx.settings.base_url == NEW
-    settings_uc.import_settings(ctx, {"base_url": NEW})  # named by who runs this process
+    both = {"base_url": NEW, "api_key_env": "OPENAI_API_KEY"}
+    settings_uc.import_settings(ctx, both)  # named by who runs this process
     assert clients == [(NEW, "OPENAI_API_KEY")]
 
 
@@ -522,9 +526,11 @@ def test_what_no_client_or_path_takes_is_named(ctx: AppContext, name: str, value
 
 @pytest.mark.parametrize("given", [{"base_url": OLD}, {"api_key_env": "OTHER_KEY"}])
 @pytest.mark.parametrize("in_the_store", [True, False])
+@pytest.mark.parametrize("in_effect", [True, False])
 def test_half_of_a_changed_server_and_key_is_refused(
-    ctx: AppContext, path: Path, clients: Any, given: Any, in_the_store: bool
+    ctx: AppContext, path: Path, clients: Any, given: Any, in_the_store: bool, in_effect: bool
 ) -> None:
+    """``in_effect``: the change is already, as every request takes it over, or another's save."""
     start = {"base_url": OLD, "model": "m", "assets": "store" if in_the_store else "files"}
     settings_uc.save_settings(ctx, {**ctx.settings.to_dict(), **start})
     new = {"base_url": NEW, "api_key_env": "NEW_KEY"}
@@ -533,6 +539,9 @@ def test_half_of_a_changed_server_and_key_is_refused(
     else:
         _edit(path, **new)
     clients.clear()
+    if in_effect:
+        ctx.refresh_settings(at_once=True)
+        settings_uc.import_settings(ctx, {"max_jobs": 2})
     with pytest.raises(Conflict, match="save both"):
         settings_uc.import_settings(ctx, {**given, "max_jobs": 3})
     assert not clients
@@ -565,6 +574,8 @@ def test_a_path_of_another_machine_stops_nobody(in_store: Path, name: str) -> No
         ctx.refresh_settings(at_once=True)
         assert list(settings_uc.get_settings(ctx).problems) == [name]
         assert ctx.settings.max_jobs == 7
+        settings_uc.list_models(ctx)
+        assert not list(in_store.parent.glob("~*"))
         AppContext.from_settings(settings_path=in_store).close()  # another one starts, too
         settings_uc.import_settings(ctx, {name: None})
     finally:
@@ -603,3 +614,10 @@ def test_a_client_that_was_given_stays(path: Path, base_url: Any, in_the_store: 
         assert ctx.settings.api_key_env == "NEW_KEY" and ctx.llm_client is mine
     finally:
         ctx.close()
+
+
+def test_a_store_of_nobody_isnt_created(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError):
+        AppContext.from_store("~typo.sqlite")
+    assert not list(tmp_path.iterdir())

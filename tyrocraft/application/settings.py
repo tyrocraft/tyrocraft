@@ -278,7 +278,7 @@ def _save(
         settings_lock(ctx.settings_path, make_folder=ctx.group == DEFAULT_GROUP),
         ctx.run_store().transaction() if ctx.settings.assets == "store" else nullcontext(),
     ):
-        base, mine = None, ctx.settings
+        base = None
         try:
             ctx.refresh_settings(at_once=True)
             # First, as it changes nothing if they can't be read
@@ -299,7 +299,7 @@ def _save(
             if ctx.key_env_withheld:  # as in the store, which this would replace
                 hidden, ctx.key_env_withheld = [*hidden, "api_key_env"], False
             if partial:
-                _check_server(document, changed, mine, ctx.settings)
+                _check_server(ctx, document, changed)
             if hidden or (changed and not partial and replaces is None):
                 raise Conflict(
                     f"The settings file changed meanwhile ({', '.join(hidden or changed)}): "
@@ -310,20 +310,24 @@ def _save(
                     )
                 )
         if not partial:
-            return _save_settings(ctx, document, send_key, replaces)
+            view = _save_settings(ctx, document, send_key, replaces)
+            ctx.server_changed = False
+            return view
         base, names_server = base or ctx.settings, "base_url" in document
+        names_both = names_server and "api_key_env" in document
         document = {**base.to_dict(), **document}
-        return _save_settings(ctx, document, send_key, replaces, base, names_server)
+        view = _save_settings(ctx, document, send_key, replaces, base, names_server)
+        ctx.server_changed = ctx.server_changed and not names_both
+        return view
 
 
-def _check_server(
-    document: Dict[str, Any], changed: List[str], mine: StudioSettings, now: StudioSettings
-) -> None:
-    """Raise ``Conflict`` if some settings are saved with only one of the server and its API key,
-    and another process has just changed them: the two needn't belong together."""
+def _check_server(ctx: "AppContext", document: Dict[str, Any], changed: List[str]) -> None:
+    """Raise ``Conflict``, once, if some settings are saved with only one of the server and its API
+    key, and one of them was changed elsewhere: the two needn't belong together."""
     pair = ("base_url", "api_key_env")
-    meanwhile = any(name in changed or getattr(mine, name) != getattr(now, name) for name in pair)
+    meanwhile = ctx.server_changed or any(name in changed for name in pair)
     if meanwhile and len([name for name in pair if name in document]) == 1:
+        ctx.server_changed = False
         raise Conflict(
             "base_url or api_key_env changed meanwhile: load the settings again, and save both, "
             "so that no server gets the key of another"

@@ -571,11 +571,9 @@ class StudioSettings:
 
     def resolve_store(self, root: Path, value: Optional[str]) -> Optional[str]:
         """A store location (``store``, ``model_registry``) with its path resolved against
-        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes."""
-        try:
-            return resolve_store(root, value)
-        except (RuntimeError, ValueError):  # as in resolve()
-            return str(root / (value or ""))
+        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes. Raises for one that
+        can't be expanded: taken as it is, a store would be created there."""
+        return resolve_store(root, value)
 
     def with_asset_folders(self, root: Path) -> "StudioSettings":
         """These settings with ``workflows``, ``schemas`` and ``prompts`` folders beside the
@@ -607,8 +605,8 @@ class StudioSettings:
             try:
                 location = self.resolve_store(root, getattr(self, name))
                 problem = location and store_problem(location, name == "store")
-            except (OSError, ValueError):  # a null byte
-                problem = "not a path that can be used"
+            except (OSError, RuntimeError, ValueError):  # no such user, a null byte
+                problem = "not a path that can be used: is there such a user?"
             if problem:
                 errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]

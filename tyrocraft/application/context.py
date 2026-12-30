@@ -204,6 +204,9 @@ class AppContext:
         self.client_given = llm_client is not None
         #: Whether the store has another ``api_key_env``, which isn't for the server of a flag
         self.key_env_withheld = False
+        #: Whether the server or its key was changed elsewhere, and nobody here was told or
+        #: has saved both since
+        self.server_changed = False
         self.settings = StudioSettings()
         #: What the settings file had when this process last read or wrote it, without the flags
         self.settings_seen_in_file = settings
@@ -375,7 +378,11 @@ class AppContext:
         self.mcp_servers: Optional[Union[Path, Dict[str, Any]]] = (
             document or path(settings.mcp)
         ) or self._inline_mcp
-        self.model_registry_path = settings.resolve_store(self.root, settings.model_registry)
+        try:
+            registry = settings.resolve_store(self.root, settings.model_registry)
+        except (RuntimeError, ValueError):  # of a user that only another machine has
+            registry = None
+        self.model_registry_path = registry
         self.default_model = settings.model
         self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
         self.settings = settings
@@ -392,6 +399,8 @@ class AppContext:
         same = settings.base_url == mine.base_url and (
             settings.api_key_env == mine.api_key_env or self.client_given or not mine.base_url
         )
+        if (settings.base_url, settings.api_key_env) != (mine.base_url, mine.api_key_env):
+            self.server_changed = True
         newly = confirmed and _server(settings.base_url) not in self.key_servers
         keep = self.llm_client is not None and same and not newly
         self.apply(settings, keep_client=keep, trusted=confirmed)
