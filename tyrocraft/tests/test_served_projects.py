@@ -152,7 +152,6 @@ class _Keychain(KeyringBackend):
 
 def _another_process() -> None:
     sqlcipher_engine._read.clear()
-    sqlcipher_engine._from_file.clear()
 
 
 @pytest.fixture
@@ -255,12 +254,35 @@ def test_a_running_studio_goes_on_when_the_key_is_moved(
 ) -> None:
     http = _studio(monkeypatch, "--no-login")
     assert http.get("/api/runs").status_code == 200
-    code = "import sys; from tyrocraft.core.sqlcipher_engine import key_file, write_private\n"
-    code += "write_private(key_file(), 'keychain:' + '0' * 16)"  # as a command that moved it
-    subprocess.run([sys.executable, "-c", code], check=True)
+    fingerprint = sqlcipher_engine._fingerprint(key_file().read_text().strip())
+    key_file().write_text(f"keychain:{'0' * 16}:{fingerprint}\n")  # as a command that moved it
     keychain.broken = "get"  # it runs where the keychain is locked
     assert http.get("/api/runs").status_code == 200
     _ctx(http).close()
+
+
+def test_a_process_doesnt_take_an_earlier_key_for_the_one_in_the_keychain(
+    home: Path, monkeypatch: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()  # this process has read a key
+    other = "ab" * 32
+    keychain.kept["tyrocraft", "0" * 16] = other
+    fingerprint = sqlcipher_engine._fingerprint(other)
+    key_file().write_text(f"keychain:{'0' * 16}:{fingerprint}\n")
+    assert sqlcipher_engine.store_key() == other
+    assert sqlcipher_engine.move_to_file() and key_file().read_text().strip() == other
+
+
+def test_a_failed_write_leaves_no_copy_of_the_key(
+    home: Path, monkeypatch: Any, keychain: _Keychain
+) -> None:
+    _ctx(_studio(monkeypatch)).close()
+    cli.main(["store", "key", "--to-keychain"])
+    with monkeypatch.context() as patched:
+        patched.setattr("os.fsync", Mock(side_effect=OSError(28, "full")))
+        with pytest.raises(SystemExit):
+            cli.main(["store", "key", "--to-file"])
+    assert keychain.kept and not list(key_file().parent.glob(".store.key.[0-9]*"))
 
 
 def test_the_file_behind_a_link_is_changed(

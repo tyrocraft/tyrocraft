@@ -8,6 +8,7 @@ The key can be in the keychain of the operating system instead (:func:`move_to_k
 key's file then stays and names the entry: so nobody takes the key for missing, and makes another.
 """
 
+import hmac
 import importlib
 import logging
 import os
@@ -27,14 +28,13 @@ KEY_VARIABLE = "TYROCRAFT_STORE_KEY"
 
 _KEY = re.compile(r"[0-9a-fA-F]{64}")
 #: What the key's file has instead of the key while that is in the keychain: the entry's name
-_IN_KEYCHAIN = re.compile(r"keychain:([0-9a-f]{16})")
+#: and the key's fingerprint
+_IN_KEYCHAIN = re.compile(r"keychain:([0-9a-f]{16}):([0-9a-f]{16})")
 #: The service that the entries belong to
 KEYCHAIN_SERVICE = "tyrocraft"
-#: Keys that this process read from the keychain, by entry: asking takes long, or asks the user
+#: Keys that this process read, by fingerprint. Asking the keychain takes long, or asks the user;
+#: and a process goes on when its key is moved there, as it may run where there is no keychain
 _read: Dict[str, str] = {}
-#: The key that this process read last from each file: it goes on with it when the key is moved,
-#: as it may run where there is no keychain
-_from_file: Dict[Path, str] = {}
 _PLAIN_HEADER = b"SQLite format 3\x00"
 
 
@@ -80,12 +80,17 @@ def store_key() -> str:
             reason = e.strerror if isinstance(e, OSError) else "it isn't text"
             raise StoreKeyError(f"{source} can't be read: {reason}. {_HOW}") from None
         if named := _IN_KEYCHAIN.fullmatch(given):
-            return _from_file.get(path) or _from_keychain(named[1], path)
+            return _read.get(named[2]) or _from_keychain(named[1], named[2], path)
         if _KEY.fullmatch(given):
-            _from_file[path] = given
+            _read[_fingerprint(given)] = given
     if not _KEY.fullmatch(given):
         raise StoreKeyError(f"{source} has no valid key: it has 64 hexadecimal digits (0-9, a-f)")
     return given
+
+
+def _fingerprint(key: str) -> str:
+    """Tells keys apart. It gives nothing away: they are random."""
+    return hmac.digest(key.encode(), b"tyrocraft store key", "sha256").hex()[:16]
 
 
 def _entry(path: Path) -> Optional[str]:
@@ -119,30 +124,23 @@ def _keychain() -> Any:
     return keyring
 
 
-def _from_keychain(entry: str, path: Path) -> str:
-    if entry not in _read:
-        name = f"{KEYCHAIN_SERVICE} {entry}"
-        try:
-            key = _keychain().get_password(KEYCHAIN_SERVICE, entry)
-        except StoreKeyError as e:
-            raise StoreKeyError(f"The key is in the system's keychain, as {name}. {e}") from None
-        except Exception as e:  # locked, refused; each backend has its own
-            raise StoreKeyError(
-                f"The system's keychain didn't give the key, {name}: {type(e).__name__}"
-            ) from None
-        if not key or not _KEY.fullmatch(key):
-            raise StoreKeyError(
-                f"The system's keychain has no key as {name}, which {path} names. If you "
-                f"have a copy of the key, put it into this file, or set {KEY_VARIABLE} to it"
-            )
-        _read[entry] = key
-    return _read[entry]
-
-
-def _movable_key() -> str:
-    if not kept_for_user():
-        raise StoreKeyError(f"The key comes from {KEY_VARIABLE}: unset it to move the account's")
-    return store_key()
+def _from_keychain(entry: str, fingerprint: str, path: Path) -> str:
+    name = f"{KEYCHAIN_SERVICE} {entry}"
+    try:
+        key: Optional[str] = _keychain().get_password(KEYCHAIN_SERVICE, entry)
+    except StoreKeyError as e:
+        raise StoreKeyError(f"The key is in the system's keychain, as {name}. {e}") from None
+    except Exception as e:  # locked, refused; each backend has its own
+        raise StoreKeyError(
+            f"The system's keychain didn't give the key, {name}: {type(e).__name__}"
+        ) from None
+    if not key or not _KEY.fullmatch(key) or _fingerprint(key) != fingerprint:
+        raise StoreKeyError(
+            f"The system's keychain doesn't have the key as {name}, which {path} names. If you "
+            f"have a copy of the key, put it into this file, or set {KEY_VARIABLE} to it"
+        )
+    _read[fingerprint] = key
+    return key
 
 
 def move_to_keychain() -> bool:
@@ -154,7 +152,7 @@ def move_to_keychain() -> bool:
         OSError: The file can't be written; the key stays in it
     """
     with _moving() as path:
-        key = _movable_key()
+        key = store_key()
         if _entry(path):
             return False
         keyring, entry = _keychain(), secrets.token_hex(8)
@@ -171,7 +169,7 @@ def move_to_keychain() -> bool:
                 raise StoreKeyError(
                     "The system's keychain didn't keep the key: it stays in its file"
                 )
-            write_private(path, f"keychain:{entry}\n")
+            write_private(path, f"keychain:{entry}:{_fingerprint(key)}\n")
         except BaseException:
             if _entry(path) != entry:
                 _delete_entry(keyring, entry)
@@ -187,7 +185,7 @@ def move_to_file() -> bool:
         OSError: The file can't be written; the key stays in the keychain
     """
     with _moving() as path:
-        key, entry = _movable_key(), _entry(path)
+        key, entry = store_key(), _entry(path)
         if not entry:
             return False
         write_private(path, f"{key}\n")
@@ -202,6 +200,8 @@ def move_to_file() -> bool:
 @contextmanager
 def _moving() -> Iterator[Path]:
     """The key's file, itself if it is a link to one, while no other process moves the key."""
+    if not kept_for_user():
+        raise StoreKeyError(f"The key comes from {KEY_VARIABLE}: unset it to move the account's")
     path = key_file().resolve()
     if not path.is_file():
         store_key()  # says what is missing
