@@ -22,6 +22,7 @@ from .project_settings import (
     load_settings,
     stored_settings,
 )
+from .roles import DEFAULT_GROUP
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -187,14 +188,19 @@ def before_joining_store(ctx: "AppContext", days: Optional[int]) -> None:
     didn't show, by a higher one or none. Raises ``SettingsError``."""
     if ctx.settings_seen_in_file.assets == "store":
         return
-    copies = [c["days"] for c in _copies(ctx.access.store()) if c["file"] == _NOBODY["file"]]
-    refuse_higher(days, [_limit_in_store(ctx), *copies])
+    # That of the server's store, not of a group's
+    noted = _copies(ctx.access.store()) if ctx.group == DEFAULT_GROUP else []
+    copies = [copy["days"] for copy in noted if copy["file"] == _NOBODY["file"]]
+    refuse_higher(ctx, days, [_limit_in_store(ctx), *copies])
 
 
-def refuse_higher(days: Optional[int], there: List[Optional[int]]) -> None:
+def refuse_higher(ctx: "AppContext", days: Optional[int], there: List[Optional[int]]) -> None:
     """Raise ``SettingsError`` if ``days`` would lift one of the limits that a store has."""
     kept = min(filter(None, there), default=None)
     if kept is not None and (days is None or days > kept):
+        if ctx.group != DEFAULT_GROUP:  # it can't have a limit, so none to save either
+            why = f"it has another project's max_token_days ({kept}): choose another store for this group"
+            raise SettingsError({"store": why})
         why = f"the settings in the store have {kept}: save that, or less, and change it afterwards"
         raise SettingsError({"max_token_days": why})
 

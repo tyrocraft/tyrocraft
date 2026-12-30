@@ -680,6 +680,23 @@ def test_moving_into_the_store_doesnt_lift_a_limit_that_was_there(
             one.close()
 
 
+def test_a_group_may_use_its_own_store_whatever_the_servers_limit(
+    project: AppContext, tmp_path: Path
+) -> None:
+    sales = project.groups.open(groups.create_group(project, "sales").group_id)
+    other = _with_file(tmp_path / "other", project.store)
+    (folder := tmp_path / "flows").mkdir()
+    try:
+        settings_uc.import_settings(project, {"max_token_days": 5})
+        settings_uc.import_settings(other, {"max_jobs": 3})  # the limit is only a copy now
+        document = {**sales.settings.to_dict(), "assets": "files", "workflows": str(folder)}
+        settings_uc.save_settings(sales, document)
+        document = {**sales.settings.to_dict(), "assets": "store", "workflows": None}
+        assert settings_uc.save_settings(sales, document).settings.assets == "store"
+    finally:
+        other.close()
+
+
 def test_another_projects_store_keeps_its_limit(
     project: AppContext, tmp_path: Path, new: Callable[..., str]
 ) -> None:

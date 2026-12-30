@@ -507,7 +507,7 @@ def keep_settings(ctx: "AppContext", settings: StudioSettings) -> None:
             try:  # other projects may use it already
                 if settings.store != ctx.settings_seen_in_file.store:  # else an earlier save moved
                     there = token_limits.limit_of(stored_settings(new))
-                    token_limits.refuse_higher(settings.max_token_days, [there])
+                    token_limits.refuse_higher(ctx, settings.max_token_days, [there])
             except SettingsError as e:
                 raise Invalid(str(e), e.errors) from e
             store_settings(new, settings, ctx.key_confirmed())

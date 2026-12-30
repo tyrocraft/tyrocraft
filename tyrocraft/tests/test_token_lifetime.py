@@ -1154,6 +1154,22 @@ def test_the_limit_can_be_changed_after_a_move_before_the_restart(prod: AppConte
         assert again.settings.max_token_days is None
 
 
+def test_a_group_is_told_to_choose_another_store(ctx: AppContext, tmp_path: Path) -> None:
+    """It can't save a limit, so that is no advice."""
+    path = tmp_path / "elsewhere.json"
+    path.write_text(json.dumps({"store": "sqlcipher:///elsewhere.sqlite", "assets": "store"}))
+    with _opened(path) as other:
+        _limit(other, 5)
+        taken = other.store
+    sales = ctx.groups.open(ctx.groups.find("sales"))
+    with pytest.raises(Invalid) as refused:
+        settings_uc.save_settings(sales, {**sales.settings.to_dict(), "store": taken})
+    assert list(refused.value.errors) == ["store"]
+    assert "another store" in refused.value.errors["store"]
+    with _opened(path) as other:
+        assert other.settings.max_token_days == 5
+
+
 def test_a_file_that_has_other_users_now_doesnt_count(prod: AppContext) -> None:
     assert prod.settings_path is not None
     file = prod.settings_path.with_name("third.json")
