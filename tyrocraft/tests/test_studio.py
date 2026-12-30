@@ -1222,7 +1222,8 @@ def test_real_runs_learn_and_get_lessons_from_the_run_store(
         node = next(n for n in nodes if n["node_id"] == "first")
         detail = client.get(f"/api/runs/{second_run['run_id']}/nodes/{node['node_run_id']}")
 
-    assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons"}
+    assert len(node["memory"].pop("fingerprint")) == 64
+    assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons", "share": 0}
     assert detail.json()["lessons"] == {
         "used": [{"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}],
         "learned": [LESSON],
@@ -2673,7 +2674,7 @@ def test_memory_settings_are_written_into_global_config(edit_client: TestClient)
         "max_injected": 5,
         "workflow_scope": False,
         "retire_after": 30,
-        "control_share": 0.1,
+        "control_share": None,  # the engine chooses it
         "learn_from_people": False,
         "improve": True,
     }
@@ -2690,7 +2691,8 @@ def test_a_memory_setting_that_is_off_keeps_its_last_value(edit_client: TestClie
         _new_workflow(),
         ["setMemory", {"retire_after": 9}],
         ["switchMemory", "retire_after", False],
-        ["switchMemory", "control_share", False],  # its default
+        ["setMemory", {"control_share": 0.1}],
+        ["switchMemory", "control_share", False],
         ["switchMemory", "control_share", False],
     )
     memory = off["global_config"]["memory"]
@@ -2702,6 +2704,14 @@ def test_a_memory_setting_that_is_off_keeps_its_last_value(edit_client: TestClie
         off, ["switchMemory", "retire_after", True], ["switchMemory", "control_share", True]
     )
     assert on["global_config"]["memory"] == last
+    # The default of control_share is no value; back to it from one with an empty field
+    new = [["switchMemory", "control_share", on] for on in (False, True)]
+    automatic, _ = _edit(_new_workflow(), new[0])
+    assert automatic["global_config"]["memory"] == {"control_share": 0}
+    automatic, _ = _edit(_new_workflow(), *new)
+    assert automatic["global_config"]["memory"] == {}
+    automatic, _ = _edit(on, ["switchMemory", "control_share", True, True])
+    assert automatic["global_config"]["memory"] == {"retire_after": 9}
     # Off since before there was a switch: the default
     old = {**_new_workflow(), "global_config": {"memory": {"max_injected": 0}}}
     on, _ = _edit(old, ["switchMemory", "max_injected", True])

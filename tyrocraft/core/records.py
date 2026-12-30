@@ -399,4 +399,6 @@ class NodeMemory(Record):
     learned: List[str] = Field(default_factory=list)
     attempts: int = 0
     group: Optional[str] = None
+    share: Optional[float] = None
+    fingerprint: Optional[str] = None
     recorded_at: Optional[str] = None

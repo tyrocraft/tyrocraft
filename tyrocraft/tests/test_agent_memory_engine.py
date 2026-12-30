@@ -237,7 +237,9 @@ class TestNodeExecutionMemory:
         assert (recorded["used"], recorded["learned"]) == ([], [LESSON])
 
         node, recorded = _node_memory(status, second.metadata["run_id"], "first")
-        assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons"}
+        assert recorded is not None
+        drawn = {"group": "lessons", "share": 0, "fingerprint": recorded["fingerprint"]}
+        assert node["memory"] == {"used": 1, "learned": 1, **drawn}
         assert recorded is not None
         assert recorded["used"] == [
             {"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}
@@ -295,8 +297,9 @@ class TestNodeExecutionMemory:
         llm.prompts.clear()
         result = _run(llm, memory, workflow, status_logger=status)
         node, recorded = _node_memory(status, result.metadata["run_id"], "first")
-        assert node["memory"] == {"used": 0, "learned": 1, "group": "control"}
         assert recorded is not None and recorded["group"] == "control"
+        drawn = {"group": "control", "share": 0.5, "fingerprint": recorded["fingerprint"]}
+        assert node["memory"] == {"used": 0, "learned": 1, **drawn}
         assert not any(HEADER in p for p in llm.prompts)
         (lesson,) = memory.recall("two_steps", "first")
         assert (lesson["count"], lesson["injected"]) == (2, 0)
@@ -313,6 +316,56 @@ class TestNodeExecutionMemory:
         result = _run(llm, memory, workflow, status_logger=status)
         node, _ = _node_memory(status, result.metadata["run_id"], "first")
         assert node["memory"] == {"used": 1, "learned": 1}  # nothing to compare
+
+    def _share(self, memory: NodeMemory, settings: Dict[str, Any]) -> Any:
+        """The share that the next execution of the first node is drawn with."""
+        workflow, status = _two_step_workflow(), WorkflowStatusLogger()
+        workflow["global_config"] = {"memory": settings}
+        llm = FlakyClient().client
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm, memory=memory, status_logger=status
+        )
+        result = engine.execute(workflow, {})
+        _, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert recorded is not None
+        return recorded["share"]
+
+    def test_share_of_the_control_group(self) -> None:
+        memory = NodeMemory()
+        assert self._share(memory, {}) == 0.5
+        assert [self._share(memory, {"control_share": s}) for s in (0, 0.1, 0.3)] == [0, 0.1, 0.3]
+        # The first execution had no lessons to compare, and only those with 0.5 count
+        [first] = [s for s in memory.nodes() if s["node_id"] == "first"]
+        assert "trial" not in first
+        self._share(memory, {})
+        [first] = [s for s in memory.nodes() if s["node_id"] == "first"]
+        assert sorted(first["trial"]) == [0, 0, 0, 1]  # FlakyClient's first answer is invalid
+        memory.store.update(memory.nodes_collection, {}, {"trial": [200, 250, 200, 250]})
+        assert self._share(memory, {}) == 0.1
+
+    def test_a_retry_stays_in_its_group_when_the_share_changes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shares: List[float] = []
+        monkeypatch.setattr(
+            task_nodes, "in_control_group", lambda _, share: shares.append(share) or share == 0.5
+        )
+        llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["max_retries"] = 1  # one LLM call per attempt
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm.client, memory=memory, status_logger=status
+        )
+        engine.execute(workflow, {})
+        shares.clear()
+        llm.new_run()
+        llm.prompts.clear()
+        # The trial ends while the first attempt runs
+        drawn = iter([0.5])
+        monkeypatch.setattr(memory, "control_share", lambda *_: next(drawn, 0.1))
+        engine.execute(workflow, {})
+        assert shares == [0.5, 0.5]
+        assert not any(HEADER in p for p in llm.prompts)
 
     def test_workflow_scope_names_the_node_a_lesson_came_from(self) -> None:
         llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()

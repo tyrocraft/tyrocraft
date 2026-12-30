@@ -2610,6 +2610,21 @@ const [url, shots] = process.argv.slice(1);
   await retire.fill("0");
   await retire.blur();
   await memory();
+  // Empty: the engine chooses the share of the control group
+  const control = page.getByRole("spinbutton", { name: /control_share/ });
+  const controls = page.getByRole("switch", { name: /control_share/ });
+  out.control = [];
+  const shown = async () => out.control.push([await controls.isChecked(), await control.isEnabled(), await control.inputValue()]);
+  await shown();
+  for (const value of ["20", ""]) {
+    await control.fill(value);
+    await control.blur();
+    await shown();
+  }
+  await controls.uncheck();
+  await shown();
+  await controls.check();
+  await shown();
   await browser.close();
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
@@ -2659,6 +2674,10 @@ def test_the_settings_say_how_many_more_questions_to_expect(tmp_path: Path) -> N
     assert out["memory"] == [
         *([True, True, "30"], [False, False, "9"], [False, False, "9"]),
         *([True, True, "9"], [True, True, "9"]),  # 0 isn't taken
+    ]
+    assert out["control"] == [
+        *([True, True, ""], [True, True, "20"], [True, True, ""]),
+        *([False, False, ""], [True, True, ""]),
     ]
     assert out["locked"]
     assert out["errors"] == []

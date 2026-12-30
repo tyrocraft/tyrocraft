@@ -55,7 +55,7 @@ This works [without a model](running-workflows.md#without-a-model) too.
 
 ## How it knows whether it helped
 
-- **Lessons**: a random 10% of the executions run without them, the [control group](running-workflows.md#agent-memory). [Do lessons help?](analytics.md#do-lessons-help) gives one answer from both groups, for a step and for the workflow, and says when it is too early to tell. If the step does better without, the recommendation is to switch them off.
+- **Lessons**: a random share of the executions runs without them, the [control group](running-workflows.md#agent-memory). [Do lessons help?](analytics.md#do-lessons-help) gives one answer from both groups, for a step and for the workflow, and says when it is too early to tell. If the step does better without, the recommendation is to switch them off.
 - **Models and prompts** are compared under otherwise equal settings, versions as a whole. A difference has to be [more than chance](analytics.md#chance).
 - **Applied recommendations** show the numbers [before and after](analytics.md#recommendations).
 - **Limits and categories** keep sending a share of the cases to a person.

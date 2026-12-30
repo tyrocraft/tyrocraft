@@ -11,9 +11,11 @@ from tyrocraft.core.lessons_effect import (
     VALID_NOT_GOOD,
     lessons_effect,
     newcombe_interval,
+    repeated_z,
     wilson_interval,
     z_score,
 )
+from tyrocraft.scripts import simulate_lessons
 from tyrocraft.tests.test_analytics import Recorder, _task
 
 Z = z_score(0.95)
@@ -262,3 +264,37 @@ class TestNoAnswer:
 
     def test_without_runs(self, rec: Recorder) -> None:
         assert _workflow(rec)["reason"] == "no_model"
+
+
+def test_z_for_repeated_looks_counts_most_after_500_executions() -> None:
+    _, whole = repeated_z([(175, 250, 200, 250)])
+    assert whole == pytest.approx(-2.582, abs=1e-3)  # as of a single look
+    difference, early = repeated_z([(35, 50, 40, 50)])
+    assert difference == pytest.approx(-0.1)
+    assert early == pytest.approx(whole / 5)  # 1/sqrt(5) for the evidence, the same for the look
+    _, late = repeated_z([(700, 1000, 800, 1000)])
+    assert late == pytest.approx(whole)  # more evidence, but later looks need more too
+    halves = repeated_z([(90, 125, 100, 125), (85, 125, 100, 125)])
+    assert halves[0] == pytest.approx(-0.1)
+    assert repeated_z([]) == repeated_z([(5, 5, 7, 7)]) == repeated_z([(1, 9, 0, 0)]) == (0, 0)
+
+
+@pytest.mark.parametrize("share", ["Now", "Now, `control_share: 0.1`"])
+def test_simulated_false_alarms(share: str) -> None:
+    alarms = simulate_lessons.noticed(share, (0.8, 0.8), 300, simulate_lessons.SOON)
+    assert len(alarms) / 300 < 0.08  # 5%, and what 300 may differ by
+
+
+def test_simulated_harm_is_noticed() -> None:
+    found = simulate_lessons.noticed("Now", (0.8, 0.7), 300, simulate_lessons.SOON)
+    assert len(found) / 300 > 0.75  # 80%, the same
+
+
+def test_simulation_prints_its_table(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(simulate_lessons, "LATE", 30)
+        patch.setattr(simulate_lessons, "CASES", ((0.9, 0.7),))
+        assert simulate_lessons.main(["--nodes", "2"]) == 0
+    assert "| | Drop from 90% to 70% |" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        simulate_lessons.main(["--nodes", "0"])

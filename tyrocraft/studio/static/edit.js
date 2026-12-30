@@ -338,9 +338,10 @@
     return Array.isArray(dependencies) && dependencies.includes(from) ? { from, to } : null;
   }
 
-  // global_config.memory with the schema's defaults filled in
+  // global_config.memory with the schema's defaults filled in. control_share has none: null, as
+  // the engine chooses it then
   const MEMORY_DEFAULTS = {
-    enabled: true, max_injected: 5, workflow_scope: false, retire_after: 30, control_share: 0.1, learn_from_people: false, improve: true,
+    enabled: true, max_injected: 5, workflow_scope: false, retire_after: 30, control_share: null, learn_from_people: false, improve: true,
   };
   const memoryOf = (definition) => ({ ...MEMORY_DEFAULTS, ...definition.global_config?.memory });
 
@@ -352,13 +353,15 @@
   }
 
   // Switches a memory setting for which 0 means off (max_injected, retire_after, control_share).
-  // Its value stays in switched_off meanwhile; without one, on takes the default
-  function switchMemory(definition, key, on) {
+  // Its value stays in switched_off meanwhile; without one, on takes the default (null: no entry),
+  // as it does if fresh
+  function switchMemory(definition, key, on, fresh = false) {
     const memory = memoryOf(definition);
     const { [key]: last, ...others } = memory.switched_off ?? {};
     if (!on && (memory[key] || last)) others[key] = memory[key] || last;
-    const written = setMemory(definition, { [key]: on ? memory[key] || last || MEMORY_DEFAULTS[key] : 0, switched_off: others });
+    const written = setMemory(definition, { [key]: on ? (!fresh && (memory[key] || last)) || MEMORY_DEFAULTS[key] : 0, switched_off: others });
     if (!Object.keys(others).length) delete written.switched_off;
+    if (written[key] === null) delete written[key];
     return written;
   }
 

@@ -3,11 +3,14 @@
 :func:`lessons_effect` compares the first-pass rates of the two groups. Executions are only
 compared with those that had equal settings (a :data:`Stratum`); the differences within the
 strata are combined, weighted by their size (Mantel-Haenszel), so that a node or model with
-better answers and more lessons doesn't look like an effect of the lessons.
+better answers and more lessons doesn't look like an effect of the lessons. The share of the
+control group is one of these settings: it changes over time, as other things may.
 
 The confidence interval is Newcombe's for the difference of two proportions (his method 10,
 from Wilson's intervals), which also works for small groups and rates near 0% or 100%. With
 several strata it uses the weighted rates and the effective size of each group.
+
+:func:`repeated_z` is for a test that looks again after every execution.
 """
 
 import math
@@ -51,6 +54,13 @@ _ADDED = 2
 _NAMED = 5
 #: More executions than this times those there are aren't worth an estimate
 _MAX_GROWTH = 2**20
+
+#: A node's first executions with a prompt and output schema, of which :data:`TRIAL_SHARE` run
+#: without lessons, to tell soon whether they help
+TRIAL_EXECUTIONS = 500
+TRIAL_SHARE = 0.5
+#: What they tell, as the sum of n * m / (n + m) over the strata
+_TRIAL_EVIDENCE = TRIAL_EXECUTIONS * TRIAL_SHARE * (1 - TRIAL_SHARE)
 
 #: Of executions with equal settings: valid at the first attempt and all, with and without lessons
 Stratum = Tuple[int, int, int, int]
@@ -110,6 +120,36 @@ def _group(shares: List[float], counts: List[Tuple[float, float]]) -> Tuple[floa
         own = (passed + _ADDED) / (n + 2 * _ADDED)
         variance += share * share * own * (1 - own) / n
     return rate, max(size, rate * (1 - rate) / variance)
+
+
+def weighted_rates(strata: Sequence[Tuple[float, float, float, float]]) -> Tuple[float, float]:
+    """The rates of the two groups over the strata, weighted by their size."""
+    rate, _, other, _ = _combined(strata)
+    return rate, other
+
+
+def repeated_z(strata: Sequence[Tuple[float, float, float, float]]) -> Tuple[float, float]:
+    """The difference of the rates (first group minus second), and how many standard errors it
+    is from 0, for a test that looks after every execution (both 0 without evidence).
+
+    The standard errors are lowered the more, the further the evidence is from that of
+    :data:`TRIAL_EXECUTIONS` (O'Brien and Fleming's bound up to there, its mirror image after).
+    So with ``abs(z) > z_score(certainty)``, all looks up to there together give a false alarm in
+    either direction with a probability of at most about ``1 - certainty``, and all later ones,
+    however many, with no more than that again.
+    ``tyrocraft/scripts/simulate_lessons.py`` measures it."""
+    evidence = total = variance = 0.0
+    for passed, n, other, m in strata:
+        if not (n and m):
+            continue
+        weight, pooled = n * m / (n + m), (passed + other) / (n + m)
+        evidence += weight
+        total += weight * (passed / n - other / m)
+        variance += weight * pooled * (1 - pooled)
+    if variance <= _EPSILON:  # all passed, or none
+        return 0.0, 0.0
+    progress = math.sqrt(evidence / _TRIAL_EVIDENCE)
+    return total / evidence, total / math.sqrt(variance) * min(progress, 1 / progress)
 
 
 def _verdict(low: float, high: float, margin: float) -> str:

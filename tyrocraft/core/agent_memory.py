@@ -30,7 +30,8 @@ run, its most relevant lessons are appended to the system prompt.
 - **Effect**: a lesson knows how many executions had it in their prompt
   (``injected``) and how many of those made the mistake again (``recurred``).
   A random share of the executions runs without its lessons, so analytics can
-  tell whether lessons help (:func:`in_control_group`).
+  tell whether lessons help (:func:`in_control_group`): half of the first ones with a
+  prompt and output schema, then fewer (:meth:`NodeMemory.control_share`).
 - **Decisions**: what people decide on proposed lessons and lesson changes goes to
   the decision log (:mod:`.decisions`).
 
@@ -49,14 +50,19 @@ from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
 from .decisions import record_decision, source_of
+from .lessons_effect import TRIAL_EXECUTIONS, TRIAL_SHARE, repeated_z, z_score
 from .mappings import copied_path, mapping_paths
 from .nosql_engine import NoSQLEngine, open_store
 
 DEFAULT_MAX_INJECTED = 5
-#: Share of the node executions with lessons that run without them, to compare
+#: Share of the node executions with lessons that run without them, to compare, once the
+#: first ones have told whether lessons help (:meth:`NodeMemory.control_share`)
 DEFAULT_CONTROL_SHARE = 0.1
 #: The groups compared: executions that got their lessons, and those that did not
 LESSONS_GROUP, CONTROL_GROUP = "lessons", "control"
+#: What it takes to say before the end of the trial that lessons help: executions in each group,
+#: and how sure it must be
+_TRIAL_MIN_EXECUTIONS, _TRIAL_CERTAINTY = 10, 0.95
 #: Runs in a row without the mistake after which a lesson is no longer used
 DEFAULT_RETIRE_AFTER = 30
 #: Runs after which a mistake counts half as much for the ranking
@@ -327,6 +333,17 @@ def in_control_group(node_run_id: str, share: float) -> bool:
     return int(content_hash(node_run_id)[:8], 16) < share * 16**8
 
 
+def trial_over(trial: Sequence[int]) -> bool:
+    """Whether a node's first executions, as a stratum of :mod:`.lessons_effect`, are enough:
+    all there should be, or lessons clearly help. If they do harm, it goes on: the control
+    group is better off."""
+    passed, taught, other, control = trial
+    if taught + control >= TRIAL_EXECUTIONS:
+        return True
+    _, z = repeated_z([(passed, taught, other, control)])
+    return min(taught, control) >= _TRIAL_MIN_EXECUTIONS and z > z_score(_TRIAL_CERTAINTY)
+
+
 def _score(lesson: Dict[str, Any], runs: int) -> float:
     """How often the mistake was made, earlier runs counting less, as of the node's
     ``runs``-th run."""
@@ -359,7 +376,8 @@ class NodeMemory:
     mistake), ``injected`` (executions with the lesson in their first prompt or a
     retry's), ``recurred`` (those that made the mistake all the same) and
     ``pinned``. ``<collection>_nodes`` counts each node's ``runs``, by which
-    lessons age, ``<collection>_edits`` the runs in which people edited its output.
+    lessons age, and what its first executions with and without lessons told (``trial``),
+    ``<collection>_edits`` the runs in which people edited its output.
 
     Args:
         store: NoSQL engine for the lessons (default: in-memory TinyDB); any
@@ -839,6 +857,32 @@ class NodeMemory:
         update = {"runs": runs, "last_run_id": run_id, "last_run_at": now}
         self.store.update_one(self.nodes_collection, node, update)
         return runs
+
+    def control_share(self, workflow_id: str, node_id: str, fingerprint: str) -> float:
+        """The share of the node's executions to run without lessons, where the workflow sets
+        none: :data:`~.lessons_effect.TRIAL_SHARE` for its first
+        :data:`~.lessons_effect.TRIAL_EXECUTIONS` with this prompt and output schema, or until
+        lessons clearly help, then :data:`DEFAULT_CONTROL_SHARE`."""
+        node = {"workflow_id": workflow_id, "node_id": node_id, "fingerprint": fingerprint}
+        trial = (self.store.find_one(self.nodes_collection, node) or {}).get("trial")
+        return DEFAULT_CONTROL_SHARE if trial and trial_over(trial) else TRIAL_SHARE
+
+    def count_trial(
+        self, workflow_id: str, node_id: str, fingerprint: str, group: str, first_pass: bool
+    ) -> None:
+        """Count an execution that was drawn with :data:`~.lessons_effect.TRIAL_SHARE`, after
+        :meth:`record`: its group, and whether its first answer was valid. Late ones, drawn
+        before the trial was over, don't count."""
+        node = {"workflow_id": workflow_id, "node_id": node_id, "fingerprint": fingerprint}
+        with self.store.transaction():
+            state = self.store.find_one(self.nodes_collection, node)
+            trial = list((state or {}).get("trial") or (0, 0, 0, 0))
+            if state is None or trial_over(trial):
+                return
+            first = 0 if group == LESSONS_GROUP else 2
+            trial[first] += first_pass
+            trial[first + 1] += 1
+            self.store.update_one(self.nodes_collection, node, {"trial": trial})
 
     def recall(
         self,

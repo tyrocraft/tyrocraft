@@ -13,8 +13,11 @@ last runs (see :func:`~tyrocraft.core.analytics.node_analysis`):
   than chance.
 - ``capping``: executions whose ``max_tokens`` the token budget lowered do worse
   by ``delta`` than the others: raise the budget.
-- ``lessons``: executions with lessons in their prompt do worse by ``delta``
-  than the control group without: none for the node.
+- ``lessons``: executions with lessons in their prompt do worse by half of ``delta``
+  than the control group without: none for the node. It looks at the executions with the
+  node's newest settings among its last :data:`LESSONS_RANGE`, whatever the number of runs,
+  and its test allows for looking after every run
+  (:func:`~tyrocraft.core.lessons_effect.repeated_z`).
 - ``change``: the node's newest system prompt, workflow version or tool
   definitions do worse by ``delta`` than the ones before: review or revert it.
 - ``tool`` (only with the ``definition``): a tool node often gets the same kind of error,
@@ -91,6 +94,7 @@ from .analytics import (
     analyze_node,
     execution_kpis,
     last_runs,
+    lessons_group,
     node_durations,
 )
 from .assets import content_hash
@@ -107,7 +111,7 @@ from .decision_limits import (
 )
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
-from .lessons_effect import z_score
+from .lessons_effect import repeated_z, weighted_rates, z_score
 from .records import Decision, Recommendation, RecommendationItem
 from .rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE, reason_findings
 from .status_logger import REDACTED, SUCCEEDED, WorkflowStatusLogger
@@ -117,6 +121,13 @@ logger = logging.getLogger(__name__)
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
+#: The newest executions of a node that the ``lessons`` rule looks at
+LESSONS_RANGE = 2000
+#: The part of ``delta`` that is enough for it: of real differences of ``delta``, half are
+#: measured as less
+LESSONS_DELTA = 0.5
+#: The part of the false alarms that the failure rate may add to those of the first-pass rate
+FAILURE_CHANCE = 0.2
 DEFAULT_ERROR_SHARE = 0.20
 #: Runs before and after an applied recommendation that :func:`applied_effect` compares
 EFFECT_RUNS = 50
@@ -155,7 +166,7 @@ OUTCOMES = (("first_pass_rate", 1), ("failure_rate", -1))
 PEOPLE = (("corrected_rate", -1),)
 
 
-def _gap(
+def rate_gap(
     worse: Record,
     better: Record,
     delta: float,
@@ -364,9 +375,9 @@ def _model_rule(
             liked, new = people[current["value"]], people[candidate["value"]]
             # Who asks for more certainty wants fewer recommendations, not fewer objections
             veto_z = min(min_z, z_score(DEFAULT_CERTAINTY))
-            if _gap(new, liked, delta, min_executions, veto_z, PEOPLE):
+            if rate_gap(new, liked, delta, min_executions, veto_z, PEOPLE):
                 continue  # valid more often perhaps, but people like it less
-            gap = _gap(current, candidate, delta, min_executions, min_z)
+            gap = rate_gap(current, candidate, delta, min_executions, min_z)
             if gap and (best is None or gap["value"] > best[1]["value"]):
                 best = (candidate, gap)
         if best is None:
@@ -428,7 +439,7 @@ def _capping_rule(
     for comparison in comparisons:
         segments = {s["value"]: s for s in comparison["segments"]}
         capped, free = segments.get("capped"), segments.get("not capped")
-        gap = capped and free and _gap(capped, free, delta, min_executions, min_z)
+        gap = capped and free and rate_gap(capped, free, delta, min_executions, min_z)
         if gap:
             assert capped is not None and free is not None
             metric = gap["metric"]
@@ -455,40 +466,126 @@ def _capping_rule(
     return []
 
 
-def _lessons_rule(
-    node_id: str, comparisons: List[Record], delta: float, min_executions: int, min_z: float
-) -> List[Dict[str, Any]]:
-    for comparison in comparisons:
-        groups = {s["value"]: s for s in comparison["segments"]}
-        taught, control = groups[LESSONS_GROUP], groups[CONTROL_GROUP]
-        gap = _gap(taught, control, delta, min_executions, min_z)
-        if not gap:
+#: Of a rate, per share of the control group: matching and all, with and without lessons
+_Counts = Tuple[float, float, float, float]
+
+
+def lessons_gap(
+    strata: Dict[str, List[_Counts]], delta: float, min_executions: int, certainty: float
+) -> Optional[Dict[str, Any]]:
+    """By how much executions do worse with lessons (as :func:`rate_gap`), if by enough and by
+    more than chance, all looks together. ``strata``: of each rate of :data:`OUTCOMES`."""
+    found: Optional[Dict[str, Any]] = None
+    for metric, sign in OUTCOMES:
+        counts = strata[metric]
+        if min(sum(c[1] for c in counts), sum(c[3] for c in counts)) < max(1, min_executions):
             continue
-        metric = gap["metric"]
-        return [
-            _rec(
-                "lessons",
-                node_id,
-                "",
-                f"Switch agent memory off for {node_id}",
-                f"With lessons in its prompt, {node_id}'s {_metric_text(metric)} was "
-                f"{_percent(taught[metric])} against {_percent(control[metric])} in the control "
-                "group, which ran without them. Switch memory off for the node, or delete the "
-                "lessons that mislead it.",
-                gap["value"],
-                {
-                    "metric": metric,
-                    "segments": {k: _kpis(s) for k, s in groups.items()},
-                },
-                {
-                    "label": "Switch memory off for the node",
-                    "changes": [
-                        {"node_id": node_id, "path": "agent_component.memory", "value": False}
-                    ],
-                },
-            )
+        # The failure rate is a second try for chance, so it must be surer
+        chance = (1 - certainty) * (1 if metric == "first_pass_rate" else FAILURE_CHANCE)
+        difference, z = repeated_z(counts)
+        worse = -difference * sign
+        if worse < delta * LESSONS_DELTA - _EPSILON:
+            continue
+        if -z * sign <= (z_score(1 - chance) if certainty else 0):
+            continue
+        if found is None or worse > found["value"]:
+            found = {"metric": metric, "value": worse}
+    return found
+
+
+def _lessons_executions(
+    status: WorkflowStatusLogger, workflow_id: str, node_id: str, since: str
+) -> List[Record]:
+    """The node's executions with and without lessons that have the model, prompt, output schema,
+    parameters and tools of its newest one: of its last :data:`LESSONS_RANGE` executions, those in
+    counted runs ``since`` a time."""
+    query = {"workflow_id": workflow_id, "node_id": node_id}
+    latest = status.store.find_latest(status.nodes_collection, query, "started_at", LESSONS_RANGE)
+    grouped = [
+        n
+        for n in _finished(latest)
+        if isinstance(n.get("llm_parameters"), dict)
+        and lessons_group(n) in (LESSONS_GROUP, CONTROL_GROUP)
+    ]
+    in_runs = {"run_id": {"$in": list({n["run_id"] for n in grouped})}}
+    counted = {
+        r["run_id"]
+        for r in status.store.find(
+            status.runs_collection, {**_counted_runs(workflow_id), **in_runs}
+        )
+        if r["started_at"] >= since
+    }
+    grouped = [n for n in grouped if n["run_id"] in counted]
+
+    def compared_by(node: Record) -> Any:
+        settings = _settings(node)
+        del settings["control_share"]  # compared within each, see _lessons_rule
+        return settings, node["memory"].get("fingerprint")
+
+    newest = compared_by(grouped[0]) if grouped else None
+    return [n for n in grouped if compared_by(n) == newest]
+
+
+def _lessons_rule(
+    node_id: str,
+    executions: List[Record],
+    delta: float,
+    min_executions: int,
+    certainty: float,
+) -> List[Dict[str, Any]]:
+    """Whether ``executions`` (:func:`_lessons_executions`) do worse with lessons. Compared
+    within periods with the same share of the control group, and by a test that allows for
+    looking after every run."""
+    by_share: Dict[Any, Dict[str, List[Record]]] = defaultdict(
+        lambda: {LESSONS_GROUP: [], CONTROL_GROUP: []}
+    )
+    for node in executions:
+        by_share[node["memory"].get("share")][lessons_group(node) or ""].append(node)
+    periods = [p for p in by_share.values() if p[LESSONS_GROUP] and p[CONTROL_GROUP]]
+    kpis = [{group: _segment(records) for group, records in p.items()} for p in periods]
+    segments: Dict[str, Record] = {
+        group: {size: sum(k[group][size] for k in kpis) for size in ("executions", "answered")}
+        for group in (LESSONS_GROUP, CONTROL_GROUP)
+    }
+    strata: Dict[str, List[_Counts]] = {}
+    for metric, _ in OUTCOMES:
+        sizes = [[_size(metric, k[g]) for g in (LESSONS_GROUP, CONTROL_GROUP)] for k in kpis]
+        strata[metric] = [
+            (k[LESSONS_GROUP][metric] * n, n, k[CONTROL_GROUP][metric] * m, m)
+            for k, (n, m) in zip(kpis, sizes, strict=True)
+            if n and m
         ]
-    return []
+        rates = weighted_rates(strata[metric]) if strata[metric] else (None, None)
+        segments[LESSONS_GROUP][metric], segments[CONTROL_GROUP][metric] = rates
+    gap = lessons_gap(strata, delta, min_executions, certainty)
+    if gap is None:
+        return []
+    metric = gap["metric"]
+    taught, control = (_percent(segments[g][metric]) for g in (LESSONS_GROUP, CONTROL_GROUP))
+    return [
+        _rec(
+            "lessons",
+            node_id,
+            "",
+            f"Switch agent memory off for {node_id}",
+            f"With lessons in its prompt, {node_id}'s {_metric_text(metric)} was "
+            f"{taught} against {control} in the control "
+            "group, which ran without them. Switch memory off for the node, or delete the "
+            "lessons that mislead it.",
+            gap["value"],
+            {"metric": metric, "segments": {k: _kpis(s) for k, s in segments.items()}},
+            {
+                "label": "Switch memory off for the node",
+                "changes": [{"node_id": node_id, "path": "agent_component.memory", "value": False}],
+            },
+        )
+    ]
+
+
+def _segment(records: List[Record]) -> Record:
+    """The KPIs of some executions, with how many were ``answered``."""
+    answered = sum(n.get("llm_attempts") is not None for n in records)
+    return {**execution_kpis(records, [], 1), "answered": answered}
 
 
 def _significant(metric: str, a: Record, b: Record, min_z: float) -> bool:
@@ -513,7 +610,7 @@ def _change_rule(
         before, newest = segments[-2], segments[-1]
         if newest["value"] != comparison["latest"]:
             continue  # the newest value is no longer in use
-        gap = _gap(newest, before, delta, min_executions, min_z)
+        gap = rate_gap(newest, before, delta, min_executions, min_z)
         if not gap:
             return []
         metric = gap["metric"]
@@ -926,7 +1023,8 @@ def recommendations(
 
     ``certainty`` (from 0, no test, to below 1) is how sure ``model``, ``capping``, ``lessons`` and
     ``change`` must be that a difference isn't chance, at each look: they look after every run, so chance has
-    more tries than one.
+    more tries than one. For ``lessons`` it is about all looks together, and ``last`` only says
+    which nodes to look at: it takes the last :data:`LESSONS_RANGE` executions of each.
 
     ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
     new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
@@ -959,7 +1057,9 @@ def recommendations(
         models = segments["model"]["comparisons"]
         found += _model_rule(node_id, models, *compared_by, executions, corrections)
         found += _capping_rule(node_id, segments["capped"]["comparisons"], *compared_by)
-        found += _lessons_rule(node_id, segments["lessons"]["comparisons"], *compared_by)
+        if any(lessons_group(n) for n in executions):
+            measured = _lessons_executions(status, workflow_id, node_id, since)
+            found += _lessons_rule(node_id, measured, delta, min_executions, certainty)
         found += _change_rule(
             node_id,
             "system_prompt",
@@ -1000,7 +1100,8 @@ def recommendations(
         beyond_chance += f", by more than chance ({certainty * 100:g}% certain)"
     same_error = f"{min_executions} executions with the error and {error_share * 100:g}% of all"
     needs = {
-        **dict.fromkeys(("model", "capping", "lessons", "change"), beyond_chance),
+        **dict.fromkeys(("model", "capping", "change"), beyond_chance),
+        "lessons": beyond_chance.replace(_points(delta), _points(delta * LESSONS_DELTA)),
         "error": same_error,
         "tool": same_error,
         "speed": f"{min_executions} executions of each step, and {delta * 100:g}% and "
