@@ -1,0 +1,126 @@
+{
+  "training": [
+    {
+      "name": "office-move",
+      "input": {
+        "notes": "The team discussed the move to the new office. The lease begins on 1 June, but the network won't be ready before 10 June. Everybody can work from home in between. Anna asks the landlord whether the old office can be kept for two more weeks. The furniture is already ordered. Parking is limited to twelve spaces."
+      }
+    },
+    {
+      "name": "website-launch",
+      "input": {
+        "notes": "The new website goes live on 15 March. The shop is tested, the blog still lacks pictures. Tom found that pages load slowly on phones and will compress the images this week. Marketing wants to announce the launch in the newsletter. The old addresses are redirected."
+      }
+    },
+    {
+      "name": "budget-cut",
+      "input": {
+        "notes": "The budget for next year is ten percent smaller. Travel is reduced first, training stays as it is. Two vacant positions won't be filled before summer. Maria prepares a list of contracts that can be cancelled. The board decides at the end of the month."
+      }
+    },
+    {
+      "name": "customer-survey",
+      "input": {
+        "notes": "412 customers answered the survey. Most are happy with the quality, but 38 percent find the delivery too slow. Many ask for a tracking link. Ben talks to the delivery company about faster delivery. A second survey is planned for autumn."
+      }
+    },
+    {
+      "name": "security-training",
+      "input": {
+        "notes": "After last month's phishing mails all employees take a security training. It takes an hour and is online. Managers check that their teams finish it by 30 April. Lisa sends the invitations tomorrow. Whoever clicked on a test mail gets a second lesson."
+      }
+    },
+    {
+      "name": "product-name",
+      "input": {
+        "notes": "Three names for the new product were discussed. 'Lumo' is short but already used by a lamp maker. 'Brightly' was liked most. The lawyers have to check whether it is free. Paul asks them today and reports on Friday. The packaging can't be printed before that."
+      }
+    },
+    {
+      "name": "warehouse-stock",
+      "input": {
+        "notes": "The stock count showed 240 missing parts. Half of them were booked twice, the rest can't be explained. From now on two people sign each delivery. Karim checks the camera at the loading ramp. The next count is in May instead of in December."
+      }
+    },
+    {
+      "name": "summer-party",
+      "input": {
+        "notes": "The summer party takes place on 4 July in the park. If it rains, the canteen is used. Families are invited this year. The budget is 3,000 euros. Eva orders food for 120 people, with vegetarian dishes. Volunteers for the music are still wanted."
+      }
+    }
+  ],
+  "test": [
+    {
+      "name": "support-hours",
+      "input": {
+        "notes": "Support will be available until eight in the evening from May on. Four employees volunteered for the late shift, two more are needed. Calls after six went up by a third this year. Nina writes the new shift plan by Monday. The late shift is paid 15 percent more. After three months the team looks at the numbers again."
+      }
+    },
+    {
+      "name": "data-migration",
+      "input": {
+        "notes": "The customer data moves to the new system on the weekend of 20 April. A test last week took nine hours and left 130 records with wrong dates. The error is fixed, but another test is needed. Omar runs it on Thursday. Sales can't change any data from Friday evening to Sunday."
+      }
+    },
+    {
+      "name": "price-increase",
+      "input": {
+        "notes": "Prices rise by four percent in September because energy and transport cost more. Existing contracts stay unchanged until they end. Sales fears that small customers will leave and wants to offer them a longer contract. Julia writes the letter to customers. It has to be sent six weeks before."
+      }
+    },
+    {
+      "name": "apprentices",
+      "input": {
+        "notes": "Eleven people applied for the three apprenticeships. Six are invited to an interview in the second week of March. The workshop wants somebody with experience in welding. Peter plans the interviews. Last year's apprentices will show the applicants around. The decision is made before Easter."
+      }
+    },
+    {
+      "name": "cafeteria",
+      "input": {
+        "notes": "The cafeteria loses 900 euros a month. Fewer people come on Mondays and Fridays since many work from home. It could close on Fridays or offer only cold meals. Employees don't want higher prices. Sofia asks all employees about it next week. The contract with the cook ends in October."
+      }
+    },
+    {
+      "name": "accident-report",
+      "input": {
+        "notes": "On Tuesday an employee slipped on the wet floor in hall 2 and broke a wrist. The warning sign was missing. The roof has been leaking there since January. Until it is repaired, the area is closed. Martin gets an offer from a roofer this week. All managers check their areas for similar dangers."
+      }
+    },
+    {
+      "name": "app-feedback",
+      "input": {
+        "notes": "The new version of the app has 2.9 stars, the old one had 4.3. Users miss the dark mode and complain about the new menu. Crashes are rare. The team brings the dark mode back in the next update. Lena tests two variants of the menu with users. The update is planned for the end of the month."
+      }
+    },
+    {
+      "name": "trade-fair",
+      "input": {
+        "notes": "The booth at the trade fair brought 85 contacts, twelve of them serious. The booth cost 14,000 euros. The presentation of the robot attracted most visitors, the brochures were hardly taken. Next year the booth should be smaller, but with two robots. David calls the twelve contacts by Wednesday."
+      }
+    },
+    {
+      "name": "supplier-change",
+      "input": {
+        "notes": "The supplier of screws has delivered late five times in a row. Another one is six percent more expensive but delivers within two days. Its samples passed the quality check. Purchasing wants to split the orders between both for half a year. Yusuf negotiates a discount with the new one by the end of the week."
+      }
+    },
+    {
+      "name": "library-software",
+      "input": {
+        "notes": "The library's software isn't supported after December. Two products were compared: one is cheap but only in English, the other costs twice as much and can import the old data. The employees prefer the second one. Clara asks the city for the money. Without an answer by June the switch isn't possible this year."
+      }
+    },
+    {
+      "name": "water-damage",
+      "input": {
+        "notes": "A pipe burst in the archive and 60 boxes got wet. Contracts of the last ten years also exist as scans, older ones don't. A company dries the paper for about 5,000 euros. The insurance probably pays. Helen sends the photos to the insurance today. New shelves will stand ten centimetres above the floor."
+      }
+    },
+    {
+      "name": "bike-leasing",
+      "input": {
+        "notes": "Employees can lease a bicycle through the company from April on. The rate is taken from the salary before tax. 47 people are interested. The bicycles are insured, but not against wear. There are too few places to lock them. Felix asks what a bicycle shed for 40 bicycles costs."
+      }
+    }
+  ]
+}

@@ -108,7 +108,7 @@ def _first_pass(node: Record) -> bool:
     )
 
 
-def _run_first_pass(nodes: List[Record]) -> Optional[bool]:
+def run_first_pass(nodes: List[Record]) -> Optional[bool]:
     """Whether every task node of a run passed first time (None: it ran none)."""
     tasks = [n for n in nodes if n.get("llm_attempts") is not None]
     return all(_first_pass(n) for n in tasks) if tasks else None
@@ -116,7 +116,7 @@ def _run_first_pass(nodes: List[Record]) -> Optional[bool]:
 
 def _first_passes(runs: List[Record], by_run: Dict[str, List[Record]]) -> List[bool]:
     """Of the runs with task nodes, whether each passed first time."""
-    passes = (_run_first_pass(by_run.get(r["run_id"], [])) for r in runs)
+    passes = (run_first_pass(by_run.get(r["run_id"], [])) for r in runs)
     return [p for p in passes if p is not None]
 
 

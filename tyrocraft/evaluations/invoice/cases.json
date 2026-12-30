@@ -1,0 +1,246 @@
+{
+  "training": [
+    {
+      "name": "office-chairs",
+      "input": {
+        "text": "Nordlicht Office Supplies GmbH\nInvoice RE-1041, 14 February 2026\n4 office chairs at EUR 150.00: EUR 600.00\nVAT 19%: EUR 114.00\nAmount to pay: EUR 714.00"
+      },
+      "expected": {
+        "number": "RE-1041",
+        "date": "2026-02-14",
+        "total": 714.0,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "web-hosting",
+      "input": {
+        "text": "Bluebird Hosting Inc.\nInvoice no. H-2026-77\nDate: March 1, 2026\nWeb hosting, 12 months at 4.00 US dollars each\nTotal due: 48.00 US dollars"
+      },
+      "expected": {
+        "number": "H-2026-77",
+        "date": "2026-03-01",
+        "total": 48.0,
+        "currency": "USD"
+      }
+    },
+    {
+      "name": "garden-work",
+      "input": {
+        "text": "Hartley Garden Services\nInvoice 55-301 of 9 May 2026\nCutting hedges and trees, two days\nTotal including VAT: 1,260.50 pounds sterling"
+      },
+      "expected": {
+        "number": "55-301",
+        "date": "2026-05-09",
+        "total": 1260.5,
+        "currency": "GBP"
+      }
+    },
+    {
+      "name": "coffee-beans",
+      "input": {
+        "text": "Rösterei Kaffeeblick\nRechnung KB0098 vom 22.06.2026\n6 kg Espresso, je 15,65 EUR\nGesamtbetrag: 93,90 EUR"
+      },
+      "expected": {
+        "number": "KB0098",
+        "date": "2026-06-22",
+        "total": 93.9,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "translation",
+      "input": {
+        "text": "Lingua Alpina AG, Zurich\nInvoice TR/2026/12\n30 January 2026\nTranslation of a manual, 8 hours at 40 Swiss francs\nTo pay within 30 days: 320.00 Swiss francs"
+      },
+      "expected": {
+        "number": "TR/2026/12",
+        "date": "2026-01-30",
+        "total": 320.0,
+        "currency": "CHF"
+      }
+    },
+    {
+      "name": "bicycle-repair",
+      "input": {
+        "text": "Radwerk Schneider\nInvoice B-808, April 17, 2026\nNew brakes 54.40 EUR, labour 32.00 EUR\nTotal: 86.40 EUR"
+      },
+      "expected": {
+        "number": "B-808",
+        "date": "2026-04-17",
+        "total": 86.4,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "conference",
+      "input": {
+        "text": "Summit Events LLC\nInvoice C2026-019 dated September 5, 2026\nTwo conference tickets at $445.00\nBalance due: $890.00 (US dollars)"
+      },
+      "expected": {
+        "number": "C2026-019",
+        "date": "2026-09-05",
+        "total": 890.0,
+        "currency": "USD"
+      }
+    },
+    {
+      "name": "printer-paper",
+      "input": {
+        "text": "Paper & Co. Ltd, London\nInvoice PP-3312 / 11 July 2026\n10 boxes of printer paper at £5.95\nTotal: £59.50"
+      },
+      "expected": {
+        "number": "PP-3312",
+        "date": "2026-07-11",
+        "total": 59.5,
+        "currency": "GBP"
+      }
+    }
+  ],
+  "test": [
+    {
+      "name": "laptops",
+      "input": {
+        "text": "Technikhaus Lindner GmbH\nInvoice LX-2207, 3 February 2026\n3 laptops at EUR 1,000.00: EUR 3,000.00\nVAT 19%: EUR 570.00\nAmount to pay: EUR 3,570.00"
+      },
+      "expected": {
+        "number": "LX-2207",
+        "date": "2026-02-03",
+        "total": 3570.0,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "window-cleaning",
+      "input": {
+        "text": "Clearview Window Cleaning\nInvoice WC-19\n28 March 2026\nCleaning of 29 windows at £5.00 each\nTotal: £145.00"
+      },
+      "expected": {
+        "number": "WC-19",
+        "date": "2026-03-28",
+        "total": 145.0,
+        "currency": "GBP"
+      }
+    },
+    {
+      "name": "legal-advice",
+      "input": {
+        "text": "Kanzlei Berger & Partner, Bern\nInvoice 2026-L-044 of 12 May 2026\nLegal advice on a rental contract, 6 hours at 300 Swiss francs\nTotal: 1'800.00 Swiss francs"
+      },
+      "expected": {
+        "number": "2026-L-044",
+        "date": "2026-05-12",
+        "total": 1800.0,
+        "currency": "CHF"
+      }
+    },
+    {
+      "name": "flowers",
+      "input": {
+        "text": "Blumen Wiesental\nRechnung FL-660 vom 19.08.2026\n12 Gestecke, je 5,40 EUR\nGesamtbetrag: 64,80 EUR"
+      },
+      "expected": {
+        "number": "FL-660",
+        "date": "2026-08-19",
+        "total": 64.8,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "software-licence",
+      "input": {
+        "text": "Pinecone Software Corp.\nInvoice SW-90210\nDate: October 1, 2026\nSoftware licence for one year, 12 months at $99.99\nTotal due: $1,199.88 (US dollars)"
+      },
+      "expected": {
+        "number": "SW-90210",
+        "date": "2026-10-01",
+        "total": 1199.88,
+        "currency": "USD"
+      }
+    },
+    {
+      "name": "taxi-rides",
+      "input": {
+        "text": "Taxi Zentrale Nord\nInvoice TX-7, 8 January 2026\nThree rides to the airport at 24.40 EUR\nTotal: 73.20 EUR"
+      },
+      "expected": {
+        "number": "TX-7",
+        "date": "2026-01-08",
+        "total": 73.2,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "photo-shoot",
+      "input": {
+        "text": "Marlowe Photography\nInvoice PH-1203 dated 3 December 2026\nProduct photos, one day in the studio\nAmount to pay: 650.00 pounds sterling"
+      },
+      "expected": {
+        "number": "PH-1203",
+        "date": "2026-12-03",
+        "total": 650.0,
+        "currency": "GBP"
+      }
+    },
+    {
+      "name": "cable-drums",
+      "input": {
+        "text": "Elektro Kowalski KG\nInvoice KD-515\n25 April 2026\n4 cable drums at EUR 50.00: EUR 200.00\nVAT 19%: EUR 38.00\nTotal: EUR 238.00"
+      },
+      "expected": {
+        "number": "KD-515",
+        "date": "2026-04-25",
+        "total": 238.0,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "catering",
+      "input": {
+        "text": "Golden Spoon Catering\nInvoice CA-88-2026, June 6, 2026\nLunch for 48 guests at $19.00\nTotal due: $912.00 (US dollars)"
+      },
+      "expected": {
+        "number": "CA-88-2026",
+        "date": "2026-06-06",
+        "total": 912.0,
+        "currency": "USD"
+      }
+    },
+    {
+      "name": "furniture-transport",
+      "input": {
+        "text": "Muster Transporte AG, Basel\nInvoice MT-3001 of 30 July 2026\nTransport of furniture from Basel to Lucerne\nTo pay: 475.50 Swiss francs"
+      },
+      "expected": {
+        "number": "MT-3001",
+        "date": "2026-07-30",
+        "total": 475.5,
+        "currency": "CHF"
+      }
+    },
+    {
+      "name": "language-course",
+      "input": {
+        "text": "Sprachschule Horizont\nInvoice LC-0417, 14 September 2026\nSpanish course, 18 lessons at EUR 30.00\nAmount to pay: EUR 540.00"
+      },
+      "expected": {
+        "number": "LC-0417",
+        "date": "2026-09-14",
+        "total": 540.0,
+        "currency": "EUR"
+      }
+    },
+    {
+      "name": "server-repair",
+      "input": {
+        "text": "Rackline Services Inc.\nInvoice no. SR-62\nDate: November 21, 2026\nRepair of a server, parts and labour\nBalance due: $389.99 (US dollars)"
+      },
+      "expected": {
+        "number": "SR-62",
+        "date": "2026-11-21",
+        "total": 389.99,
+        "currency": "USD"
+      }
+    }
+  ]
+}
