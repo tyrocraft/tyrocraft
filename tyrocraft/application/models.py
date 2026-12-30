@@ -1979,20 +1979,12 @@ class Session(Model):
     claim_requests: bool = Field(
         False, description="Claim the requests of runs they start, unless they say otherwise"
     )
-    back_up_key: Optional[str] = Field(
-        None,
-        description="Where the key of the encrypted store is, for a super admin who didn't say yet "
-        "that they have a copy",
-    )
 
 
 class PreferencesRequest(_Strict):
-    """``PUT /api/session``: what the user wants by default. What is left out stays."""
+    """``PUT /api/session``: what the user wants by default."""
 
-    claim_requests: Optional[bool] = None
-    key_backed_up: Optional[bool] = Field(
-        None, description="They have a copy of the store's key: don't remind them any more"
-    )
+    claim_requests: bool
 
 
 class Group(Model):

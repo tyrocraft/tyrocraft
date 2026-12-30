@@ -15,7 +15,7 @@ docker run --rm -p 127.0.0.1:8765:8765 -v tyrocraft:/data \
   -e OPENAI_API_KEY tyrocraft
 ```
 
-**Keep a copy of `store.key`, but not with the data.** The [store is encrypted](stores.md#encrypted-stores) with it, and nobody can read the data without it. The image doesn't start without a key. To keep the data unencrypted, name the store: `docker run ... tyrocraft studio --host 0.0.0.0 --store sqlite:////data/studio.sqlite --assets store`. A volume of an earlier version keeps its unencrypted store and needs no key.
+**Keep a copy of `store.key`, but not with the data.** The [store is encrypted](stores.md#encrypted-stores) with it, and nobody can read the data without it. The image doesn't start without a key. To enter it in the browser at each start instead, leave out the file and set `-e TYROCRAFT_STORE_KEY=`: the log shows the link. To keep the data unencrypted, name the store: `docker run ... tyrocraft studio --host 0.0.0.0 --store sqlite:////data/studio.sqlite --assets store`. A volume of an earlier version keeps its unencrypted store and needs no key.
 
 The log (`docker logs`) shows a link that logs you in once, as super admin; `docker exec CONTAINER tyrocraft users link NAME --settings /data/studio.json` makes another. Then add users with `tyrocraft users add` in the same way.
 

@@ -72,7 +72,6 @@ def test_the_cookie_and_the_headers(http: TestClient) -> None:
         "by_proxy": False,
         "claim_requests": False,
         "runs_of_others": "act",
-        "back_up_key": None,
     }
     assert answer.headers["cache-control"] == "no-store"
     page = http.get("/")

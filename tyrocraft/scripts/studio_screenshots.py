@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -158,22 +159,17 @@ def _team_studio(folder: Path) -> Iterator[Tuple[str, Callable[[], str]]]:
     from fastapi.testclient import TestClient
 
     from tyrocraft.application import access, groups, runs
-    from tyrocraft.application.models import PreferencesRequest
     from tyrocraft.application.project_settings import create_served_project
-    from tyrocraft.application.roles import acting_as
     from tyrocraft.studio import create_app
 
     settings = folder / "team" / "studio.json"
     settings.parent.mkdir()
-    with _config_folder(folder / "config"):  # a key of its own, not the account's
+    with _own_key(folder / "config"):
         create_served_project(settings)
         app = create_app(settings_path=settings, login=True)
         ctx = app.state.ctx
         with TestClient(app):
             access.add_user(ctx, "alex", "super_admin")
-            with acting_as(ctx.access.person(ctx.access.user("alex")["user_id"])):
-                # Else every page has the notice about the key, with a path that changes
-                access.set_preferences(ctx, PreferencesRequest(key_backed_up=True))
             people = {"sales": ("dana", "sam", "kim"), "support": ("lee", "noor")}
             for group, names in people.items():
                 groups.create_group(ctx, group)
@@ -195,17 +191,20 @@ def _team_studio(folder: Path) -> Iterator[Tuple[str, Callable[[], str]]]:
 
 
 @contextmanager
-def _config_folder(folder: Path) -> Iterator[None]:
-    """A block in which this account's configuration is in ``folder``."""
-    before = os.environ.get("XDG_CONFIG_HOME")
-    os.environ["XDG_CONFIG_HOME"] = str(folder)
+def _own_key(folder: Path) -> Iterator[None]:
+    """A block with a key of its own for encrypted stores, and this account's configuration in
+    ``folder``."""
+    own = {"XDG_CONFIG_HOME": str(folder), "TYROCRAFT_STORE_KEY": secrets.token_hex(32)}
+    before = {name: os.environ.get(name) for name in own}
+    os.environ.update(own)
     try:
         yield
     finally:
-        if before is None:
-            del os.environ["XDG_CONFIG_HOME"]
-        else:
-            os.environ["XDG_CONFIG_HOME"] = before
+        for name, value in before.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
 
 
 @contextmanager

@@ -38,6 +38,7 @@ from ..core.nosql_engine import (
     NoSQLEngine,
     is_sqlite_store,
     open_engine,
+    open_store,
     resolve_store,
     same_store,
     store_exists,
@@ -46,7 +47,7 @@ from ..core.nosql_engine import (
 )
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
-from ..core.sqlcipher_engine import ensure_key, key_place, store_key
+from ..core.sqlcipher_engine import ensure_key, key_place
 from ..core.user_folder import folder_lock
 
 SETTINGS_FILE = "studio.json"
@@ -900,31 +901,33 @@ def create_served_project(path: Path, store: str = "studio.sqlite") -> Optional[
     """
     if load_settings(path).store is not None:
         return None
+    if not _is_earlier(path.parent / store):  # before the lock: somebody may be asked for it
+        ensure_key(path.parent / store)
     with settings_lock(path):
         return _create_served_project(path, store)
+
+
+def _is_earlier(store: Path) -> bool:
+    """Whether a version before encrypted stores made it."""
+    return store.is_file() and store.stat().st_size > 0 and is_sqlite_store(store)
 
 
 def _create_served_project(path: Path, store: str) -> Optional[str]:
     settings = load_settings(path)
     if settings.store is not None:  # another process was faster
         return None
-    file = path.parent / store
-    earlier = file.is_file() and file.stat().st_size > 0 and is_sqlite_store(file)
+    earlier = _is_earlier(path.parent / store)
     settings.store = f"{SQLITE_SCHEME if earlier else SQLCIPHER_SCHEME}{store}"
     settings.assets = settings.assets or "store"
     if earlier:
         save_settings(path, settings)
         return None
-    if (
-        file.exists() and file.stat().st_size
-    ):  # encrypted: its key is somewhere, a new one would only hide that
-        store_key()
-        made = False
-    else:
-        made = ensure_key()
+    # From now on, the file tells whether a key is the right one
+    open_store(f"{SQLCIPHER_SCHEME}{path.parent / store}").close()
     save_settings(path, settings)
+    place = key_place()
     return (
         f"Created an encrypted project in {path.parent.resolve()}. "
-        f"Its key is {'now ' if made else ''}in {key_place()}: without it, nobody can read the "
-        "data any more or restore it. Keep a copy of the key, but not with the project"
+        f"Its key is {f'in {place}' if place else 'not kept on this computer'}: without it, nobody "
+        "can read the data any more or restore it. Keep a copy, but not with the project"
     )

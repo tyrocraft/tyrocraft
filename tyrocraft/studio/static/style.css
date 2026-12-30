@@ -431,7 +431,7 @@ details.menu { position: relative; }
   position: fixed; inset: auto 0 calc(var(--tabbar-h) + var(--space-5)); margin: 0 auto; width: fit-content; max-width: 90vw; padding: var(--space-3) var(--space-5);
   border: var(--line) solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-float);
 }
-#notice > .notice, #key-notice > .notice { margin: var(--space-4) auto 0; max-width: var(--page-w); }
+#notice > .notice { margin: var(--space-4) auto 0; max-width: var(--page-w); }
 .access-form { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: end; margin: var(--space-4) 0; }
 .access-form label { max-width: 100%; display: grid; gap: var(--space-1); font-weight: var(--medium); min-width: 0; }
 .access-form :is(input, select) { width: 100%; min-width: 0; }
@@ -1584,3 +1584,5 @@ button.primary.log-jump { position: absolute; left: 50%; bottom: var(--space-5);
   /* Six sections in the tab bar */
   header nav > a, header nav details.more > summary { min-width: 0; padding: 0 var(--line); font-size: var(--text-2xs); }
 }
+.new-key { display: grid; gap: var(--space-3); justify-items: start; }
+.new-key code { overflow-wrap: anywhere; user-select: all; }
