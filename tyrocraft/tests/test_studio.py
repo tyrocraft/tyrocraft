@@ -1222,7 +1222,8 @@ def test_real_runs_learn_and_get_lessons_from_the_run_store(
         node = next(n for n in nodes if n["node_id"] == "first")
         detail = client.get(f"/api/runs/{second_run['run_id']}/nodes/{node['node_run_id']}")
 
-    assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons"}
+    assert len(node["memory"].pop("fingerprint")) == 64
+    assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons", "share": 0}
     assert detail.json()["lessons"] == {
         "used": [{"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}],
         "learned": [LESSON],
