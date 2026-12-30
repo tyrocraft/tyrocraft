@@ -78,10 +78,12 @@ function showSession() {
   restore();
 }
 
+let sending = null; // the login or logout on its way
 async function sendSession(method, body) {
-  const response = await plainFetch("api/session", {
+  sending = plainFetch("api/session", {
     method, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  const response = await sending;
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   Object.assign(session, answer);
@@ -114,7 +116,7 @@ function loginForm(done) {
   } },
   el("label", {}, "Personal token", input),
   el("p", { class: "muted", id: "login-hint" }, "It starts with ", el("code", {}, "tyro_"),
-    ". You got it when you were added as a user. Without one, ask who runs this Studio for a login link (",
+    ". You got it when you were added as a user. Without one: if you run this Studio yourself, start it again, which logs you in; else ask who does for a login link (",
     el("code", {}, "tyrocraft users link NAME"), ") and open it in another tab."),
   error,
   el("button", { type: "submit", class: "primary" }, "Log in"));
@@ -138,10 +140,27 @@ async function renderLogin(code) {
     loginForm(() => { if (location.hash.startsWith("#/login")) location.hash = "#/"; else route(); }));
 }
 
+// A login ends the browser's session before, so what was sent just then is refused although
+// somebody is logged in: here (the link that tyrocraft studio opens), or in another tab, whose
+// answer with the new cookie may take a moment
+async function loggedInAnew() {
+  await sending?.catch(() => {});
+  await loadSession();
+  if (session.name) return true;
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
+  await loadSession();
+  return Boolean(session.name);
+}
+
 // One dialog for all requests that were refused at the same time; resolves once somebody logged in
 let asking = null;
 function askForLogin() {
-  asking ??= new Promise((resolve) => {
+  asking ??= loggedInAnew().then((anew) => { if (anew) asking = null; else return loginDialog(); });
+  return asking;
+}
+
+function loginDialog() {
+  return new Promise((resolve) => {
     const done = () => { window.removeEventListener("focus", elsewhere); dialog.remove(); asking = null; resolve(); checkLimits(); };
     // Somebody may have logged in in another tab
     const elsewhere = async () => { await loadSession(); if (session.name) done(); };
@@ -155,7 +174,6 @@ function askForLogin() {
     document.body.append(dialog);
     dialog.showModal();
   });
-  return asking;
 }
 
 // A change that lets somebody in, starts programs, writes files or sends secrets needs the token again: asks for it

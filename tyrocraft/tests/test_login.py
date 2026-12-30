@@ -419,6 +419,55 @@ def test_the_login_in_a_browser(tmp_path: Path) -> None:
     assert found["elsewhere"] == 200
 
 
+@needs_browser
+@pytest.mark.parametrize("where", ["this tab", "another tab"])
+def test_a_login_link_in_a_browser_that_is_logged_in(tmp_path: Path, where: str) -> None:
+    """As when the Studio is started again: the new session ends the old one, with which other
+    requests are still on their way. Nobody is asked for a token then."""
+    app = create_app(tmp_path / "s.sqlite", login=True)
+    uc.add_user(app.state.ctx, "alex", "super_admin")
+    links = [uc.login_link(app.state.ctx, "alex").path for _ in range(2)]
+    with _serving(app) as url:
+        found = in_browser(
+            url,
+            f"""
+            const links = {json.dumps(links)}, old = page;
+            const loggedIn = (tab) => until(async () => (await tab.locator("#me").innerHTML()).includes("alex"));
+            await open(links[0]);
+            await loggedIn(old);
+            const tab = await context.newPage();
+            const refused = {{ here: 0, old: 0 }};
+            tab.on("response", (r) => {{ if (r.status() === 401) refused.here += 1; }});
+            old.on("response", (r) => {{ if (r.status() === 401) refused.old += 1; }});
+            // The old session has ended, and the answer with the new cookie is still on its way
+            const before = await context.cookies();
+            let ended, go;
+            const over = new Promise((done) => {{ ended = done; }}), wait = new Promise((done) => {{ go = done; }});
+            await tab.route("**/api/session", async (route) => {{
+                if (route.request().method() !== "POST") return route.continue();
+                const response = await route.fetch(); // takes over the cookie at once
+                const after = await context.cookies();
+                await context.addCookies(before);
+                ended();
+                await wait;
+                await context.addCookies(after);
+                await route.fulfill({{ response }});
+            }});
+            await tab.goto(`${{url}}/${{links[1]}}`);
+            await over;
+            const asked = {json.dumps(where)} === "this tab" ? tab : old;
+            const answer = asked.evaluate(() => fetch("api/runs").then((r) => r.status));
+            await until(() => asked === tab ? refused.here : refused.old);
+            await new Promise((done) => setTimeout(done, 200));
+            go();
+            const status = await Promise.race([answer, new Promise((done) => setTimeout(done, 5000, "asks"))]);
+            await loggedIn(tab);
+            return {{ status, dialogs: await asked.locator(".login-dialog").count() }};
+            """,
+        )
+    assert found == {"status": 200, "dialogs": 0}
+
+
 def test_the_studio_needs_a_place_for_users(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
     served = Mock()
     monkeypatch.setattr(cli, "_serve", served)
