@@ -1144,6 +1144,16 @@ def test_a_file_whose_store_isnt_there_yet_blocks_no_tokens(prod: AppContext) ->
             access.create_token(prod, "x", "alex", expires="never")
 
 
+def test_the_limit_can_be_changed_after_a_move_before_the_restart(prod: AppContext) -> None:
+    _limit(prod, 5)
+    settings_uc.save_settings(prod, {**prod.settings.to_dict(), "store": "new.sqlite"})
+    _limit(prod, 30)
+    _limit(prod, None)
+    assert prod.settings_path is not None
+    with _opened(prod.settings_path) as again:
+        assert again.settings.max_token_days is None
+
+
 def test_a_file_that_has_other_users_now_doesnt_count(prod: AppContext) -> None:
     assert prod.settings_path is not None
     file = prod.settings_path.with_name("third.json")

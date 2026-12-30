@@ -145,8 +145,9 @@ def share(ctx: "AppContext", users: NoSQLEngine, again: bool = False) -> None:
 def after_save(
     ctx: "AppContext", before: Optional[int], saved: Optional[int], everywhere: bool
 ) -> None:
-    """Share the limit that was just ``saved``; ``before``: the one that this save replaced. A container has another
-    name after each restart, so copies of ``before`` for a file at the same path go too.
+    """Share the limit that was just ``saved``; ``before``: the one that this save replaced. A
+    container has another name after each restart, so copies of ``before`` for a file at the same
+    path go too.
     ``everywhere``: the limit is lifted for all files, also of machines that are gone. One that is
     still in a file counts again once a process with that file looks."""
     try:
