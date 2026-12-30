@@ -6,6 +6,7 @@ the file's directory, so the file can be checked in next to the workflows.
 Personal preferences (your name, theme, refresh rate) stay in the browser.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,8 +14,10 @@ import re
 import uuid
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
+
+import httpx
 
 from .. import __version__
 from ..core.analytics import DEFAULT_DELTA, DEFAULT_MIN_EXECUTIONS
@@ -44,6 +47,7 @@ from ..core.nosql_engine import (
 from ..core.recommendations import DEFAULT_CERTAINTY, DEFAULT_ERROR_SHARE
 from ..core.rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE
 from ..core.sqlcipher_engine import ensure_key, key_place, store_key
+from ..core.user_folder import folder_lock
 
 SETTINGS_FILE = "studio.json"
 #: The folder in the home directory the studio uses when given no store or settings
@@ -556,12 +560,19 @@ class StudioSettings:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def resolve(self, root: Path, value: Optional[str]) -> Optional[Path]:
-        """A path setting as a path, relative ones relative to ``root``."""
-        return None if value is None else root / Path(value).expanduser()
+        """A path setting as a path, relative ones relative to ``root``. One of a user that this
+        machine doesn't have stays as it is: there is nothing at it."""
+        if value is None:
+            return None
+        try:
+            return root / Path(value).expanduser()
+        except (RuntimeError, ValueError):
+            return root / value
 
     def resolve_store(self, root: Path, value: Optional[str]) -> Optional[str]:
         """A store location (``store``, ``model_registry``) with its path resolved against
-        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes."""
+        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes. Raises for one that
+        can't be expanded: taken as it is, a store would be created there."""
         return resolve_store(root, value)
 
     def with_asset_folders(self, root: Path) -> "StudioSettings":
@@ -578,12 +589,25 @@ class StudioSettings:
             (root / (folder if isinstance(folder, str) else folder[0])).mkdir(exist_ok=True)
         return replace(self, **unset)
 
-    def problems(self, root: Path) -> Dict[str, str]:
-        """Each field that can't be used as it is, and why (missing paths, ...)."""
+    def cannot_apply(self, root: Path) -> Dict[str, str]:
+        """The :meth:`problems` with which no process could go on: those of files and folders that
+        are missing only on this machine aren't among them."""
+        try:
+            self.mcp_document()
+        except ValueError as e:
+            return {"mcp": f"not a valid MCP configuration: {e}"}
+        return {k: why for k, why in self.problems(root).items() if k == "base_url"}
+
+    def _path_problems(self, root: Path) -> Dict[str, str]:
+        """The part of :meth:`problems` about stores, files and folders."""
         errors: Dict[str, str] = {}
         for name in ("store", "model_registry"):
-            location = self.resolve_store(root, getattr(self, name))
-            if location is not None and (problem := store_problem(location, name == "store")):
+            try:
+                location = self.resolve_store(root, getattr(self, name))
+                problem = location and store_problem(location, name == "store")
+            except (OSError, RuntimeError, ValueError):  # no such user, a null byte
+                problem = "not a path that can be used: is there such a user?"
+            if problem:
                 errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]
         if self.mcp and self.mcp.lstrip().startswith("{"):
@@ -601,13 +625,15 @@ class StudioSettings:
             if path is not None and not _holds(exists, path):
                 errors[name] = f"no {kind} at {path}"
         for name in ("schemas", "prompts"):
-            missing = [
-                str(p)
-                for v in getattr(self, name)
-                if not _holds(Path.is_dir, p := root / Path(v).expanduser())
-            ]
+            paths = [p for v in getattr(self, name) if (p := self.resolve(root, v))]
+            missing = [str(p) for p in paths if not _holds(Path.is_dir, p)]
             if missing:
                 errors[name] = f"no directory at {', '.join(missing)}"
+        return errors
+
+    def problems(self, root: Path) -> Dict[str, str]:
+        """Each field that can't be used as it is, and why (missing paths, ...)."""
+        errors = self._path_problems(root)
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
         limit = self.max_builder_workflows or MAX_BUILDER_WORKFLOWS
@@ -631,7 +657,8 @@ class StudioSettings:
             try:
                 url = urlsplit(self.base_url)
                 valid = url.scheme in ("http", "https") and url.hostname and url.port != 0
-            except ValueError:  # e.g. brackets that aren't closed, a port that is no number
+                httpx.URL(self.base_url)  # the client is stricter
+            except (ValueError, httpx.InvalidURL):  # e.g. open brackets, a port that is no number
                 valid = False
             if not valid:
                 errors["base_url"] = "must be an address that starts with http:// or https://"
@@ -646,6 +673,38 @@ def _holds(check: Callable[[Path], bool], path: Path) -> bool:
         return False
 
 
+def usable_changes(mine: StudioSettings, values: Dict[str, Any], root: Path) -> Dict[str, Any]:
+    """Those of ``values`` that can be put into ``mine`` without a new problem, also with another
+    setting: a model needs its base URL."""
+    known = set(mine.problems(root))
+
+    def new_problems(some: Dict[str, Any]) -> Set[str]:
+        return set(replace(mine, **some).problems(root)) - (known - set(some))
+
+    if not (blamed := new_problems(values)):
+        return values
+    usable = {name: value for name, value in values.items() if name not in blamed}
+    if new_problems(usable):  # with other settings: one by one, as one may need another
+        rest, usable = usable, {}
+        while more := next(
+            (n for n in rest if n not in usable and not new_problems({**usable, n: rest[n]})), None
+        ):
+            usable[more] = rest[more]
+    return usable
+
+
+def with_server(
+    settings: StudioSettings, mine: StudioSettings, kept: StudioSettings, flags: Mapping[str, Any]
+) -> StudioSettings:
+    """``settings``, made of those in effect (``mine``) and those that are ``kept``, with a server
+    and an API key that belong together: both as they are kept, or both as in effect. Else a server
+    would get the key of another one. Where a flag gives the server, the kept model still counts."""
+    if (settings.base_url, settings.api_key_env) == (kept.base_url, kept.api_key_env):
+        return settings
+    model = settings.model if "base_url" in flags else mine.model
+    return replace(settings, base_url=mine.base_url, api_key_env=mine.api_key_env, model=model)
+
+
 def load_settings(path: Path) -> StudioSettings:
     """The settings in ``path``; defaults when there is no such file."""
     if not path.is_file():
@@ -657,25 +716,29 @@ def load_settings(path: Path) -> StudioSettings:
     return StudioSettings.from_dict(document)
 
 
-def latest_limits(
-    settings: StudioSettings,
-    path: Optional[Path],
-    location: str,
-    store: Callable[[], NoSQLEngine],
-) -> StudioSettings:
-    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as they are kept now for the project of the
-    file at ``path``: in the file, or in the store that it names. That isn't always the ``store`` of
+@contextlib.contextmanager
+def settings_lock(path: Path, make_folder: bool = True) -> Iterator[None]:
+    """A block that reads the settings file and replaces it: other processes that do so wait. Take
+    it before a transaction of the store, never inside one. ``make_folder`` as in
+    :func:`save_settings`."""
+    if make_folder:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with folder_lock(path.parent):
+        yield
+
+
+def kept_settings(
+    path: Path, location: str, store: Callable[[], NoSQLEngine]
+) -> Tuple[StudioSettings, bool]:
+    """The settings of the project of the file at ``path`` as they are kept now: in the file, or in
+    the store that it names, and whether that store has some. That isn't always the ``store`` of
     this process, at ``location``: it may have been started with another one, or before the project
-    moved. Where none are kept, those of ``settings`` count.
+    moved.
 
     Raises:
-        SettingsError: The file, or the store that it names, can't be read or is missing: nobody
-            knows them
+        SettingsError: The file, or the store that it names, can't be read or is missing
     """
-    if path is None or not path.is_file():
-        return settings
-    kept = load_settings(path)
-    found = None
+    kept, found = load_settings(path), None
     if kept.assets == "store":
         try:
             named = kept.resolve_store(path.resolve().parent, kept.store)
@@ -696,6 +759,25 @@ def latest_limits(
             # Not which one: not everybody may see its path
             why = "the one that the settings file names can't be read: put it right, or the file"
             raise SettingsError({"store": why}) from e
+    return kept, found is not None
+
+
+def latest_limits(
+    settings: StudioSettings,
+    path: Optional[Path],
+    location: str,
+    store: Callable[[], NoSQLEngine],
+) -> StudioSettings:
+    """``settings`` with the :data:`SERVER_WIDE_SETTINGS` as they are kept now for the project of the
+    file at ``path`` (:func:`kept_settings`). Where none are kept, those of ``settings`` count.
+
+    Raises:
+        SettingsError: The file, or the store that it names, can't be read or is missing: nobody
+            knows them
+    """
+    if path is None or not path.is_file():
+        return settings
+    kept, found = kept_settings(path, location, store)
     limits = {name: getattr(kept, name) for name in SERVER_WIDE_SETTINGS}
     if kept.assets == "store" and not found:
         limits = {name: limit for name, limit in limits.items() if limit is not None}
@@ -773,8 +855,15 @@ def create_served_project(path: Path, store: str = "studio.sqlite") -> Optional[
         SettingsError: The file can't be read
         OSError: The folder can't be written
     """
+    if load_settings(path).store is not None:
+        return None
+    with settings_lock(path):
+        return _create_served_project(path, store)
+
+
+def _create_served_project(path: Path, store: str) -> Optional[str]:
     settings = load_settings(path)
-    if settings.store is not None:
+    if settings.store is not None:  # another process was faster
         return None
     file = path.parent / store
     earlier = file.is_file() and file.stat().st_size > 0 and is_sqlite_store(file)
