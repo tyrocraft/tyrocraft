@@ -311,10 +311,10 @@ def _save(
                 )
         if not partial:
             view = _save_settings(ctx, document, send_key, replaces)
-            ctx.server_changed = False
+            ctx.server_changed = ctx.server_changed and not sees_all()
             return view
         base, names_server = base or ctx.settings, "base_url" in document
-        names_both = names_server and "api_key_env" in document
+        names_both = names_server and "api_key_env" in document and sees_all()
         document = {**base.to_dict(), **document}
         view = _save_settings(ctx, document, send_key, replaces, base, names_server)
         ctx.server_changed = ctx.server_changed and not names_both
@@ -327,7 +327,7 @@ def _check_server(ctx: "AppContext", document: Dict[str, Any], changed: List[str
     pair = ("base_url", "api_key_env")
     meanwhile = ctx.server_changed or any(name in changed for name in pair)
     if meanwhile and len([name for name in pair if name in document]) == 1:
-        ctx.server_changed = False
+        ctx.server_changed = not sees_all()  # others can't save a server: it isn't theirs to know
         raise Conflict(
             "base_url or api_key_env changed meanwhile: load the settings again, and save both, "
             "so that no server gets the key of another"

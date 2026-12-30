@@ -133,7 +133,10 @@ def _settings_in_store(
     """The settings of a project with ``assets: store``: those in its store, with the server's
     of the file. If there are none yet, those of the ``file`` move there, if it names that store:
     to another one, they would be lost for the project."""
-    location = initial.resolve_store(root, initial.store)
+    try:
+        location = initial.resolve_store(root, initial.store)
+    except (RuntimeError, ValueError):  # StudioSettings.problems names it
+        return None
     if location is None or store_file(location) == ":memory:":
         return None
     moves = (

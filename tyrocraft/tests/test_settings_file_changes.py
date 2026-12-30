@@ -12,15 +12,18 @@ import pytest
 from tyrocraft import cli
 from tyrocraft.application import context
 from tyrocraft.application import settings as settings_uc
+from tyrocraft.application.access import add_user
 from tyrocraft.application.context import AppContext
 from tyrocraft.application.errors import Conflict, Invalid
 from tyrocraft.application.project_settings import (
+    SettingsError,
     StudioSettings,
     load_settings,
     settings_lock,
     store_settings,
     stored_settings,
 )
+from tyrocraft.application.roles import acting_as
 
 
 @pytest.fixture
@@ -621,3 +624,34 @@ def test_a_store_of_nobody_isnt_created(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(RuntimeError):
         AppContext.from_store("~typo.sqlite")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("half", [True, False])
+def test_only_who_sees_the_server_is_told_of_its_change(in_store: Path, half: bool) -> None:
+    """What a group admin saves doesn't use up the warning for a super admin."""
+    ctx = AppContext.from_settings(settings_path=in_store)
+    try:
+        new = replace(ctx.settings, base_url=NEW, api_key_env="NEW_KEY")
+        store_settings(ctx.run_store(), new, False)
+        ctx.refresh_settings(at_once=True)
+        add_user(ctx, "ann", "admin")
+        with acting_as(ctx.access.person(ctx.access.user("ann")["user_id"])):
+            if half:
+                with pytest.raises(Conflict, match="save both"):
+                    settings_uc.import_settings(ctx, {"base_url": NEW})
+                settings_uc.import_settings(ctx, {"base_url": NEW, "api_key_env": "NEW_KEY"})
+            else:
+                version = settings_uc.get_settings(ctx).version
+                settings_uc.save_settings(ctx, {"max_jobs": 3}, replaces=version)
+        with pytest.raises(Conflict, match="save both"):
+            settings_uc.import_settings(ctx, {"base_url": OLD})
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("assets", ["store", "files"])
+def test_a_store_of_nobody_in_the_file_is_named_at_the_start(path: Path, assets: str) -> None:
+    _edit(path, store="~nosuchuser/x", assets=assets)
+    with pytest.raises(SettingsError) as refused:
+        AppContext.from_settings(settings_path=path)
+    assert list(refused.value.errors) == ["store"]
