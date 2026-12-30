@@ -72,8 +72,8 @@ from . import analytics as analytics_uc
 from . import run_tokens
 from .access import claims_by_default
 from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
-from .logs import current_project
 from .evaluations import JOB_KIND, execute_evaluation
+from .logs import current_project
 from .models import (
     LastDay,
     Lessons,

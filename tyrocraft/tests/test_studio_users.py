@@ -72,6 +72,7 @@ def _pages(ctx: AppContext) -> Any:
         time.sleep(0.05)
     return [
         "/",
+        "/learning",
         f"/runs/{done}",
         f"/runs/{asked}",
         "/workflows",

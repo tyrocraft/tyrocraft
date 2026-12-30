@@ -66,6 +66,23 @@ Once a week, the Studio reviews the workflows that have new errors or new lesson
 - **Schedules** lists it as *Improve workflows*. *Improve shared nodes* does the same for steps that several workflows have in common. Change their time there, or switch them off.
 - To leave out one workflow, open a copy on the **Create** page and clear *Review this workflow on a schedule* in its **Memory** card.
 
+## See whether learning works
+
+Admins open **Learning** in the menu **More**. The page has two parts, which are never added up:
+
+- **Your real workflows**: whether lessons help, whether improvements that you applied help, and whether people accept suggestions, from your own runs. For improvements it compares before with after, so something else that changed at the same time counts too. **Download to share** saves a report without names, prompts or data.
+- **Evaluation**: runs test cases that come with the Studio, with and without lessons, on your model. It says nothing about your own workflows, but it doesn't need weeks of work for an answer.
+
+To evaluate:
+
+1. Choose the cases and the model. The page says how many runs that takes at most. Each asks the model at least once, which can cost money.
+2. Click **Start evaluation** and confirm. One evaluation runs at a time, and you can leave the page.
+3. Read the report once it has ended. **No clear difference** is an answer too. **Compare with** shows it next to another evaluation, and **Download** saves it.
+
+**Cancel** stops after the run in progress. **Continue** goes on where a cancelled or failed evaluation stopped, unless the Studio was updated or its model server changed since.
+
+Evaluations never show up in your runs, numbers, lessons or Inbox.
+
 ## Why some executions run without lessons
 
 Some executions run without their lessons on purpose, so that the Studio can tell whether lessons help: about half of a step's first 500, later one in ten. Their page says *control group*. If lessons do harm, the Inbox recommends switching memory off for the step. To choose another share for a workflow, open a copy on the **Create** page and change it in the **Memory** card.

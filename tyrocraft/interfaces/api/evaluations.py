@@ -7,6 +7,8 @@ from starlette.concurrency import run_in_threadpool
 
 from ...application import evaluations as evaluations_uc
 from ...application.models import (
+    CancelEvaluationRequest,
+    ContinueEvaluationRequest,
     Deleted,
     EvaluationDetail,
     EvaluationItem,
@@ -43,15 +45,25 @@ async def get_evaluation(
     return await run_in_threadpool(evaluations_uc.get_evaluation, ctx, evaluation_id, compare)
 
 
-@router.post("/{evaluation_id}/continue", **returns(EvaluationItem))
-async def continue_evaluation(evaluation_id: str, ctx: Ctx) -> EvaluationItem:
-    """Queue what is missing of a failed or cancelled evaluation."""
-    return await run_in_threadpool(evaluations_uc.continue_evaluation, ctx, evaluation_id)
+@router.post(
+    "/{evaluation_id}/continue",
+    **returns(EvaluationItem),
+    openapi_extra=body(ContinueEvaluationRequest),
+)
+async def continue_evaluation(evaluation_id: str, request: Request, ctx: Ctx) -> EvaluationItem:
+    """Queue what is missing of a failed or cancelled evaluation; ``runs`` confirms how many."""
+    new = await request_model(request, ContinueEvaluationRequest)
+    return await run_in_threadpool(evaluations_uc.continue_evaluation, ctx, evaluation_id, new.runs)
 
 
-@router.post("/{evaluation_id}/cancel", **returns(EvaluationItem))
-async def cancel_evaluation(evaluation_id: str, ctx: Ctx) -> EvaluationItem:
+@router.post(
+    "/{evaluation_id}/cancel",
+    **returns(EvaluationItem),
+    openapi_extra=body(CancelEvaluationRequest),
+)
+async def cancel_evaluation(evaluation_id: str, request: Request, ctx: Ctx) -> EvaluationItem:
     """Stop an evaluation after the run in progress."""
+    await request_model(request, CancelEvaluationRequest)
     return await run_in_threadpool(evaluations_uc.cancel_evaluation, ctx, evaluation_id)
 
 

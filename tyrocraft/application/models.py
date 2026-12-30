@@ -1003,6 +1003,20 @@ class StartEvaluationRequest(Model):
     repeat: int = Field(3, description="How often each test case runs with and without lessons")
 
 
+class ContinueEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/continue``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    runs: int = Field(description="Confirms the most runs that are left (total - done)")
+
+
+class CancelEvaluationRequest(Model):
+    """``POST /api/analytics/evaluations/{evaluation_id}/cancel``: an empty object."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class EvaluationItem(Model):
     """An evaluation and how far it is."""
 

@@ -1049,20 +1049,21 @@ class Operations:
             models.EvaluationItem,
             "POST",
             "/api/analytics/evaluations",
-            json={"runs": runs, "cases": cases, "model": model, "repeat": repeat},
+            body={"runs": runs, "cases": cases, "model": model, "repeat": repeat},
         )
 
     @operation
     @staticmethod
-    def continue_evaluation(evaluation_id: str) -> Call[models.EvaluationItem]:
+    def continue_evaluation(evaluation_id: str, runs: int) -> Call[models.EvaluationItem]:
         """``POST /api/analytics/evaluations/{id}/continue``: what is missing of a failed or
-        cancelled one.
-        Raises ``NotFound``, ``Conflict``."""
+        cancelled one; ``runs`` confirms how many are left at most.
+        Raises ``NotFound``, ``Invalid``, ``Unavailable``, ``Conflict``."""
         return Call(
-            lambda ctx: evaluations_uc.continue_evaluation(ctx, evaluation_id),
+            lambda ctx: evaluations_uc.continue_evaluation(ctx, evaluation_id, runs),
             models.EvaluationItem,
             "POST",
             f"/api/analytics/evaluations/{_segment(evaluation_id)}/continue",
+            body={"runs": runs},
         )
 
     @operation
@@ -1076,6 +1077,7 @@ class Operations:
             models.EvaluationItem,
             "POST",
             f"/api/analytics/evaluations/{_segment(evaluation_id)}/cancel",
+            body={},
         )
 
     @operation

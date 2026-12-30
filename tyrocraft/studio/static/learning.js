@@ -69,7 +69,7 @@ function realLearning(report) {
       ? `Weeks with learning: ${usage.weeks}. Steps that ran with it: ${usage.executions}, in ${usage.runs} runs of ${usage.workflows} workflows. Dry runs and evaluations don't count.`
       : "No step has run with learning yet. Switch on agent memory in a workflow, and run it."),
     el("h3", {}, "Do lessons help?"),
-    el("p", {}, el("strong", {}, lessons.title), " ", lessons.text),
+    el("p", {}, el("strong", {}, `${lessons.title}.`), " ", lessons.text),
     el("h3", {}, "Do applied improvements help?"),
     improvements.applied
       ? [el("p", {}, `Of ${improvements.applied} applied improvements, first answers were valid more often after ${improvements.better}, less often after ${improvements.worse}, and about as often after ${improvements.similar}. ` +
@@ -149,11 +149,11 @@ function startForm(data, message) {
     } catch (error) { fill(message, el("p", { class: "error" }, error.message)); }
     button.disabled = false;
   };
-  return el("form", { class: "evaluation-form", onsubmit: start, oninput: count },
-    el("fieldset", {}, el("legend", {}, "Cases"), data.cases.map((c, i) =>
-      el("label", {}, boxes[i], ` ${c.title} `, el("span", { class: "muted" }, `(${c.training} to learn from, ${c.test} to compare)`)))),
-    el("label", {}, "Model ", model),
-    el("label", {}, "Times that each case is compared ", repeat),
+  return el("form", { class: "value-form", onsubmit: start, oninput: count },
+    el("fieldset", { class: "schema-object" }, el("legend", {}, "Cases"), data.cases.map((c, i) =>
+      el("div", {}, el("label", { class: "check" }, boxes[i], ` ${c.title} `, el("span", { class: "muted" }, `(${c.training} to learn from, ${c.test} to compare)`))))),
+    el("div", { class: "field" }, el("label", {}, "Model ", model)),
+    el("div", { class: "field" }, el("label", {}, "Times that each case is compared ", repeat)),
     el("p", {}, total, el("span", { class: "muted" }, ". The model is asked at least once in each.")),
     el("button", { type: "submit", class: "primary" }, icon("play"), "Start evaluation"));
 }
@@ -162,9 +162,9 @@ function startForm(data, message) {
 function renderEvaluation({ evaluation: e, all }, compare) {
   const message = el("div", { role: "status" });
   const path = `api/analytics/evaluations/${encodeURIComponent(e.evaluation_id)}`;
-  const act = async (method, url, done = route) => {
+  const act = async (method, url, sent, done = route) => {
     try {
-      const { response, body } = await sendJson(method, url);
+      const { response, body } = await sendJson(method, url, sent);
       if (response.ok) done(); else fill(message, ...problems(body));
     } catch (error) { fill(message, el("p", { class: "error" }, error.message)); }
   };
@@ -175,13 +175,13 @@ function renderEvaluation({ evaluation: e, all }, compare) {
   show(
     crumbs(["#/learning", "Does learning work?"], "Evaluation"),
     pageHead(e.title ?? "Evaluation", `Started ${time(e.created_at)} by ${e.started_by}, with the model ${e.model}`,
-      active && !e.cancelling ? button("Cancel", "stop", () => act("POST", `${path}/cancel`)) : null,
+      active && !e.cancelling ? button("Cancel", "stop", () => act("POST", `${path}/cancel`, {})) : null,
       ["failed", "cancelled"].includes(e.status) ? button("Continue", "play", () => {
-        if (confirm(`Go on with up to ${left} runs with the model ${e.model}?`)) act("POST", `${path}/continue`);
+        if (confirm(`Go on with up to ${left} runs with the model ${e.model}?`)) act("POST", `${path}/continue`, { runs: left });
       }) : null,
       e.markdown ? button("Download", "download", () => saveFile(new Blob([e.markdown], { type: "text/markdown" }), `${e.evaluation_id}.md`)) : null,
       active ? null : button("Delete", "bin", () => {
-        if (confirm("Delete this evaluation with its report?")) act("DELETE", path, () => { location.hash = "#/learning"; });
+        if (confirm("Delete this evaluation with its report?")) act("DELETE", path, undefined, () => { location.hash = "#/learning"; });
       })),
     el("p", {}, evaluationBadge(e), ` ${e.done} of up to ${e.total} runs`, e.doing ? ` · ${e.doing}` : null),
     active ? el("progress", { max: String(e.total), value: String(e.done), "aria-label": "Runs done" }) : null,

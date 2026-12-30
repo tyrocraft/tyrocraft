@@ -59,8 +59,10 @@ class PartOfStore(NoSQLEngine):
     def insert(self, collection: str, document: Record) -> str:
         return self.whole.insert(self._of(collection), document)
 
-    def insert_many(self, collection: str, documents: List[Record]) -> List[str]:
-        return self.whole.insert_many(self._of(collection), documents)
+    def insert_many(
+        self, collection: str, documents: List[Record], keep_metadata: bool = False
+    ) -> List[str]:
+        return self.whole.insert_many(self._of(collection), documents, keep_metadata)
 
     def find(
         self,
@@ -202,11 +204,13 @@ def start_evaluation(
     return _item(record)
 
 
-def continue_evaluation(ctx: "AppContext", evaluation_id: str) -> EvaluationItem:
-    """Queue what is missing of an evaluation that was cancelled or failed.
+def continue_evaluation(ctx: "AppContext", evaluation_id: str, runs: int) -> EvaluationItem:
+    """Queue what is missing of an evaluation that was cancelled or failed; ``runs`` confirms
+    the most runs that are left.
 
     Raises:
         NotFound: No such evaluation
+        Invalid: Another number of ``runs`` than are left
         Unavailable: No model is configured
         Conflict: It is not one of these, another one hasn't ended, or its model's server, its
             cases or the version are no longer the same
@@ -218,6 +222,9 @@ def continue_evaluation(ctx: "AppContext", evaluation_id: str) -> EvaluationItem
         if found["status"] not in (FAILED, CANCELLED):
             raise Conflict(f"Only a failed or cancelled evaluation goes on: {found['status']}")
         _check_none_active(store)
+        left = found["total"] - found["done"]
+        if runs != left:
+            raise Invalid(f"Up to {left} runs are left: confirm that with runs={left}")
         _open(ctx, store, found)
         changes = {"status": QUEUED, "error": None, "cancelled": None, "finished_at": None}
         store.update_one(EVALUATIONS_COLLECTION, {"evaluation_id": evaluation_id}, changes)
@@ -346,16 +353,11 @@ def _work_on(ctx: "AppContext", evaluation_id: str) -> None:
 
 
 def _item(found: Record) -> EvaluationItem:
-    report = found.get("report") or {}
-    return EvaluationItem(
-        **{name: found[name] for name in ("evaluation_id", "status", "created_at", "started_by")},
-        **{name: found[name] for name in ("model", "cases", "repeat", "done", "total")},
-        **{name: found.get(name) for name in ("finished_at", "doing", "error")},
-        cancelling=bool(found.get("cancelled")) and found["status"] in ACTIVE,
-        title=report.get("title"),
-    )
+    fields = {name: found.get(name) for name in EvaluationItem.model_fields}
+    cancelling = bool(found.get("cancelled")) and found["status"] in ACTIVE
+    title = (found.get("report") or {}).get("title")
+    return EvaluationItem.model_validate({**fields, "cancelling": cancelling, "title": title})
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-

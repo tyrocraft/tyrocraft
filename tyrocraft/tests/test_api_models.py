@@ -21,6 +21,7 @@ from tyrocraft.interfaces.api import ROUTERS  # noqa: E402
 from tyrocraft.interfaces.client import Client, HttpClient  # noqa: E402
 from tyrocraft.studio import create_app  # noqa: E402
 from tyrocraft.tests.client_contract import ClientContract, Project  # noqa: E402
+from tyrocraft.tests.test_evaluation import Model
 
 #: Routes that answer with something else than a JSON model: event streams and a download
 STREAMS = {"/api/events", "/api/runs/{run_id}/events", "/api/workflows/{file:path}/export"}
@@ -161,6 +162,25 @@ class TestResponsesMatchTheirModels(ClientContract):
         http.post("/api/session", json={"code": code})
         [login] = http.get("/api/logins").json()["logins"]
         assert http.delete(f"/api/logins/{login['login_id']}").json()["deleted"]
+
+    def test_an_evaluation_is_started_and_deleted(self, tmp_path: Path) -> None:
+        app = create_app(
+            tmp_path / "s.sqlite", llm_client=Model(), default_model="m", run_worker=False
+        )
+        http, path = TestClient(checking(app)), "/api/analytics/evaluations"
+        asked = {"runs": 32, "cases": ["support_ticket"], "repeat": 1}
+        refused = http.post(path, json={**asked, "dry_run": True})
+        assert refused.status_code == 400
+        made = http.post(path, json=asked)
+        assert made.status_code == 201
+        one = f"{path}/{made.json()['evaluation_id']}"
+        assert http.post(f"{one}/cancel", json={}).json()["status"] == "cancelled"
+        assert http.get(one).json()["report"] is None
+        assert http.post(f"{one}/continue", json={}).status_code == 400
+        assert http.post(f"{one}/continue", json={"runs": 32}).json()["status"] == "queued"
+        assert http.post(f"{one}/cancel", json={}).json()["status"] == "cancelled"
+        assert http.delete(one).json() == {"deleted": True}
+        assert http.get(path).json()["evaluations"] == []
 
     def test_groups_are_made_and_deleted(self, tmp_path: Path) -> None:
         pytest.importorskip("sqlcipher3")
