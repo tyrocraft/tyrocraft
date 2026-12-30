@@ -135,7 +135,7 @@ def test_nothing_learned_ends_it_before_the_comparison() -> None:
     model.chat.completions.create = lambda **_: answer
     report = _finished(model)
     assert report["runs"] == {"done": 2, "expected": 2}
-    assert report["nothing_learned"] == ["support_ticket"]
+    assert report["nothing_to_compare"] == ["support_ticket"]
     assert "Nothing was learned" in as_markdown(report)
 
 
@@ -292,6 +292,11 @@ def test_an_answer_that_stays_invalid_counts_as_one() -> None:
 
 def test_a_report_from_before_can_still_be_compared_with() -> None:
     report = _finished(Model())
-    before = {k: v for k, v in report.items() if k != "left_out"}
+    before = {k: v for k, v in report.items() if k not in ("left_out", "nothing_to_compare")}
+    before["nothing_learned"] = []
+    before["sets"] = {
+        name: {**{k: v for k, v in found.items() if k != "changes"}, "lessons": found["changes"]}
+        for name, found in report["sets"].items()
+    }
     assert as_markdown(before, before)
     assert as_markdown(report, before)

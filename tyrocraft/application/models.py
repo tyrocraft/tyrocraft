@@ -1000,7 +1000,8 @@ class StartEvaluationRequest(Model):
     runs: int = Field(description="Confirms the most runs that it takes: another number is refused")
     cases: Optional[List[str]] = Field(None, description="Names of bundled cases; default: all")
     model: Optional[str] = Field(None, description="Default: the project's")
-    repeat: int = Field(3, description="How often each test case runs with and without lessons")
+    repeat: int = Field(3, description="How often each test case runs on both sides")
+    kind: str = Field("lessons", description="What to evaluate: lessons or improvements")
 
 
 class ContinueEvaluationRequest(Model):
@@ -1026,6 +1027,7 @@ class EvaluationItem(Model):
     created_at: str
     finished_at: Optional[str]
     started_by: str
+    kind: str = Field(description="What it evaluates: lessons or improvements")
     model: str
     cases: List[str]
     repeat: int

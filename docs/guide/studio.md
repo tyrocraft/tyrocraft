@@ -252,7 +252,7 @@ The page **Learning** (`#/learning`, for admins) shows the project's [learning r
 | | |
 |---|---|
 | `GET /api/analytics/evaluations` | The evaluations, and the cases to choose from |
-| `POST /api/analytics/evaluations` | Starts one. `runs` has to be the most runs that it takes, as a confirmation of the cost: another number is refused, with the right one in the error |
+| `POST /api/analytics/evaluations` | Starts one. `runs` has to be the most runs that it takes, as a confirmation of the cost: another number is refused, with the right one in the error. `kind`: `lessons` or `improvements` |
 | `GET /api/analytics/evaluations/{id}` | How far it is, then its report; `?compare=` another one |
 | `POST …/{id}/cancel`, `POST …/{id}/continue` | Stops it after the run in progress; goes on with what is missing, once `runs` confirms how many runs are left at most (`total` - `done`) |
 | `DELETE /api/analytics/evaluations/{id}` | Deletes it, once it has ended |

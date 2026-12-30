@@ -26,6 +26,7 @@ from tyrocraft.runtime.worker import JobQueue
 from tyrocraft.studio import create_app
 from tyrocraft.tests.helpers import in_browser, needs_browser
 from tyrocraft.tests.test_evaluation import Model
+from tyrocraft.tests.test_evaluation_improvements import Improver, _recommend
 from tyrocraft.tests.test_studio_ui import _serving
 
 TICKETS = ["support_ticket"]
@@ -102,6 +103,28 @@ def test_an_evaluation_runs_and_leaves_the_project_as_it_was(ctx: AppContext) ->
     assert _project(ctx) == before
     [listed] = evaluations.list_evaluations(ctx).evaluations
     assert (listed.title, listed.cases) == ("Lessons help", TICKETS)
+
+
+def test_the_improvement_workflows_suggestions_are_evaluated_too(tmp_path: Path) -> None:
+    ctx = _context(tmp_path, Improver(recommendations=[_recommend()]))
+    try:
+        before = _project(ctx)
+        with pytest.raises(Invalid, match=f"up to {RUNS + 1} runs"):
+            _start(ctx, kind="improvements")
+        with pytest.raises(Invalid, match="kind must be"):
+            _start(ctx, kind="other")
+        asked = evaluations.start_evaluation(
+            ctx, RUNS + 1, TICKETS, repeat=1, kind="improvements"
+        ).evaluation_id
+        found = _until(ctx, asked, *ENDED)
+        assert (found.status, found.title, found.kind) == (
+            "succeeded",
+            "Suggestions help",
+            "improvements",
+        )
+        assert _project(ctx) == before  # nothing in the Inbox
+    finally:
+        ctx.close()
 
 
 def test_nothing_is_sent_to_a_model_before_the_number_of_runs_is_confirmed(ctx: AppContext) -> None:
@@ -303,6 +326,20 @@ def test_a_login_that_ends_meanwhile_starts_nothing(ctx: AppContext) -> None:
         _start(ctx)
     [left] = evaluations.list_evaluations(ctx).evaluations
     assert left.status == "cancelled"
+
+
+def test_one_from_before_there_were_kinds_is_about_lessons(ctx: AppContext) -> None:
+    ctx.run_worker = False
+    evaluation_id = _start(ctx)
+    store = ctx.run_store()
+    [old] = store.find("evaluations", {})
+    store.delete("evaluations", {})
+    store.insert("evaluations", {k: v for k, v in old.items() if k != "kind" and k[0] != "_"})
+    [listed] = evaluations.list_evaluations(ctx).evaluations
+    assert (listed.evaluation_id, listed.kind) == (evaluation_id, "lessons")
+    ctx.run_worker = True
+    ctx.worker().wake()
+    assert _until(ctx, evaluation_id, *ENDED).title == "Lessons help"
 
 
 def test_one_that_no_worker_works_on_can_be_cancelled(ctx: AppContext) -> None:

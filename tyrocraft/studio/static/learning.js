@@ -42,7 +42,7 @@ function evaluationNews(old, now) {
 
 function renderLearning(data) {
   show(
-    pageHead("Does learning work?", "Two separate answers: what your own workflows show, and what the same test cases show with and without lessons. They are never added up."),
+    pageHead("Does learning work?", "Two separate answers: what your own workflows show, and what the same test cases show with and without learning. They are never added up."),
     realLearning(data.real),
     evaluationPart(data));
 }
@@ -99,14 +99,14 @@ function evaluationPart(data) {
   const message = el("div", { role: "status" });
   return el("section", { "aria-labelledby": "evaluations" },
     el("h2", { id: "evaluations" }, "Evaluation"),
-    el("p", {}, "Runs the test cases that come with the Studio, with and without lessons, on your model. The lessons are learned from other cases. " +
+    el("p", {}, "Runs the test cases that come with the Studio, on your model, with and without what was learned from other cases: lessons, or the improvements that the scheduled improvement suggests. " +
       "Its runs and lessons are kept apart: they show up in no list, in no numbers and not in the Inbox."),
     el("p", { class: "muted" }, "The answer holds for these cases and this model. It says how often answers are valid and match the expected values, not how good a free text is, and nothing about your own workflows."),
     running ? el("p", {}, "Another one can start once ", el("a", { href: evaluationHref(running) }, "the one in progress"), " has ended.") : startForm(data, message),
     message,
     data.evaluations.length
-      ? [el("h3", {}, "Evaluations so far"), learningTable(["Started", "Answer", "Model", "Cases", "Runs", "State"], gridColumns([0.5, 1, 0.5, 1], 2), data.evaluations.map((e) => [
-        el("a", { href: evaluationHref(e) }, time(e.created_at)), e.title ?? "–", e.model, e.cases.join(", "), `${e.done} of ${e.total}`, evaluationBadge(e)]))]
+      ? [el("h3", {}, "Evaluations so far"), learningTable(["Started", "Question", "Answer", "Model", "Cases", "Runs", "State"], gridColumns([0.5, 1, 0.5, 0.5, 0.5], 2), data.evaluations.map((e) => [
+        el("a", { href: evaluationHref(e) }, time(e.created_at)), EVALUATION_KINDS[e.kind], e.title ?? "–", e.model, e.cases.join(", "), `${e.done} of ${e.total}`, evaluationBadge(e)]))]
       : el("p", { class: "muted" }, "No evaluation yet."));
 }
 
@@ -118,9 +118,11 @@ function evaluationBadge(evaluation) {
   return evaluation.cancelling ? badge("cancelled", "stopping") : badge(evaluation.status);
 }
 
+const EVALUATION_KINDS = { lessons: "Do lessons help?", improvements: "Do the suggestions of the scheduled improvement help?" };
+
 // The most runs of a choice: what the server asks to confirm
-function evaluationRuns(cases, repeat) {
-  return cases.reduce((sum, c) => sum + c.training + 2 * repeat * c.test, 0);
+function evaluationRuns(cases, repeat, kind = "lessons") {
+  return cases.reduce((sum, c) => sum + c.training + (kind === "improvements" ? 1 : 0) + 2 * repeat * c.test, 0);
 }
 
 function startForm(data, message) {
@@ -130,9 +132,10 @@ function startForm(data, message) {
   const boxes = data.cases.map((c) => el("input", { type: "checkbox", name: c.name, checked: "" }));
   const model = el("input", { type: "text", name: "model", value: data.model, required: "" });
   const repeat = el("input", { type: "number", name: "repeat", min: "1", max: String(data.max_repeat), value: String(data.repeat), required: "" });
+  const kind = el("select", { name: "kind" }, Object.entries(EVALUATION_KINDS).map(([value, label]) => el("option", { value }, label)));
   const total = el("strong", {});
   const chosen = () => data.cases.filter((_, i) => boxes[i].checked);
-  const runs = () => evaluationRuns(chosen(), Number(repeat.value));
+  const runs = () => evaluationRuns(chosen(), Number(repeat.value), kind.value);
   const count = () => { total.textContent = `Up to ${runs()} runs`; };
   count();
   const start = async (event) => {
@@ -144,13 +147,14 @@ function startForm(data, message) {
     button.disabled = true;
     try {
       const { response, body } = await postJson("api/analytics/evaluations",
-        { runs: most, cases: chosen().map((c) => c.name), model: model.value, repeat: Number(repeat.value) });
+        { runs: most, cases: chosen().map((c) => c.name), model: model.value, repeat: Number(repeat.value), kind: kind.value });
       if (response.ok) { location.hash = evaluationHref(body); return; }
       fill(message, ...problems(body));
     } catch (error) { fill(message, el("p", { class: "error" }, error.message)); }
     button.disabled = false;
   };
   return el("form", { class: "value-form", onsubmit: start, oninput: count },
+    el("div", { class: "field" }, el("label", {}, "Question ", kind)),
     el("fieldset", { class: "schema-object" }, el("legend", {}, "Cases"), data.cases.map((c, i) =>
       el("div", {}, el("label", { class: "check" }, boxes[i], ` ${c.title} `, el("span", { class: "muted" }, `(${c.training} to learn from, ${c.test} to compare)`))))),
     el("div", { class: "field" }, el("label", {}, "Model ", model)),
@@ -175,7 +179,7 @@ function renderEvaluation({ evaluation: e, all }, compare) {
   const others = all.filter((o) => o.title && o.evaluation_id !== e.evaluation_id);
   show(
     crumbs(["#/learning", "Does learning work?"], "Evaluation"),
-    pageHead(e.title ?? "Evaluation", `Started ${time(e.created_at)} by ${e.started_by}, with the model ${e.model}`,
+    pageHead(e.title ?? "Evaluation", `${EVALUATION_KINDS[e.kind]} Started ${time(e.created_at)} by ${e.started_by}, with the model ${e.model}`,
       active && !e.cancelling ? button("Cancel", "stop", () => act("POST", `${path}/cancel`, {})) : null,
       ["failed", "cancelled"].includes(e.status) ? button("Continue", "play", () => {
         if (confirm(`Go on with up to ${left} runs with the model ${e.model}?`)) act("POST", `${path}/continue`, { runs: left });

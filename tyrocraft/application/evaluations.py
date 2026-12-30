@@ -11,7 +11,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..core.nosql_engine import NoSQLEngine
 from ..runtime.leases import HOLDER, TOKEN
@@ -20,12 +20,16 @@ from .errors import ApplicationError, Conflict, Invalid, NotFound, Unavailable
 from .evaluation import (
     BUNDLED_CASES,
     DEFAULT_REPEAT,
+    IMPROVEMENTS,
+    LESSONS,
     CaseSet,
     Evaluation,
+    PartOfStore,
     as_markdown,
     load_case_sets,
     most_runs,
 )
+from .evaluation_improvements import ImprovementEvaluation
 from .logs import current_project
 from .models import (
     Deleted,
@@ -48,90 +52,6 @@ MAX_REPEAT = 20
 QUEUED, RUNNING, SUCCEEDED = "queued", "running", "succeeded"
 FAILED, CANCELLED = "failed", "cancelled"
 ACTIVE = (QUEUED, RUNNING)
-
-
-class PartOfStore(NoSQLEngine):
-    """Collections of a store that only this part of it sees: their names have a prefix.
-
-    ``check`` is called in the transaction of every write; what it raises refuses the write.
-    """
-
-    def __init__(self, whole: NoSQLEngine, prefix: str, check: Callable[[], None] = lambda: None):
-        self.whole, self.prefix, self.check = whole, prefix, check
-
-    def _of(self, collection: str) -> str:
-        return f"{self.prefix}{collection}"
-
-    def insert(self, collection: str, document: Record) -> str:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.insert(self._of(collection), document)
-
-    def insert_many(
-        self, collection: str, documents: List[Record], keep_metadata: bool = False
-    ) -> List[str]:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.insert_many(self._of(collection), documents, keep_metadata)
-
-    def find(
-        self,
-        collection: str,
-        query: Optional[Record] = None,
-        limit: Optional[int] = None,
-        skip: Optional[int] = None,
-    ) -> List[Record]:
-        return self.whole.find(self._of(collection), query, limit, skip)
-
-    def find_one(self, collection: str, query: Record) -> Optional[Record]:
-        return self.whole.find_one(self._of(collection), query)
-
-    def update(self, collection: str, query: Record, update_data: Record) -> int:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.update(self._of(collection), query, update_data)
-
-    def update_one(self, collection: str, query: Record, update_data: Record) -> bool:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.update_one(self._of(collection), query, update_data)
-
-    def delete(self, collection: str, query: Record) -> int:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.delete(self._of(collection), query)
-
-    def delete_one(self, collection: str, query: Record) -> bool:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.delete_one(self._of(collection), query)
-
-    def count(self, collection: str, query: Optional[Record] = None) -> int:
-        return self.whole.count(self._of(collection), query)
-
-    def drop_collection(self, collection: str) -> bool:
-        with self.whole.transaction():
-            self.check()
-            return self.whole.drop_collection(self._of(collection))
-
-    def list_collections(self) -> List[str]:
-        own = (c for c in self.whole.list_collections() if c.startswith(self.prefix))
-        return [name[len(self.prefix) :] for name in own]
-
-    def transaction(self) -> ContextManager[Any]:
-        return self.whole.transaction()
-
-    def snapshot(self) -> Optional[ContextManager[Any]]:
-        return self.whole.snapshot()
-
-    def undone(self, error: BaseException) -> bool:
-        return self.whole.undone(error)
-
-    def refresh(self) -> None:
-        self.whole.refresh()
-
-    def close(self) -> None:
-        """The whole store stays open: others use it."""
 
 
 def list_evaluations(ctx: "AppContext") -> EvaluationList:
@@ -181,6 +101,7 @@ def start_evaluation(
     cases: Optional[List[str]] = None,
     model: Optional[str] = None,
     repeat: int = DEFAULT_REPEAT,
+    kind: str = LESSONS,
 ) -> EvaluationItem:
     """Queue an evaluation of the bundled ``cases`` (default: all). ``runs`` confirms the most
     runs that it takes, as each costs answers of the model.
@@ -196,10 +117,12 @@ def start_evaluation(
         raise Unavailable("No model is configured: set the base URL and the model in the settings")
     if not 1 <= repeat <= MAX_REPEAT:
         raise Invalid(f"repeat must be from 1 to {MAX_REPEAT}")
+    if kind not in (LESSONS, IMPROVEMENTS):
+        raise Invalid(f"kind must be {LESSONS} or {IMPROVEMENTS}")
     if cases is not None and not cases:
         raise Invalid("Choose at least one of the cases")
     chosen = load_case_sets(BUNDLED_CASES, cases or ())
-    total = most_runs(chosen, repeat)
+    total = most_runs(chosen, repeat, kind)
     if runs != total:
         raise Invalid(f"This evaluation takes up to {total} runs: confirm that with runs={total}")
     evaluation_id = f"evaluation-{uuid.uuid4().hex}"
@@ -213,6 +136,7 @@ def start_evaluation(
             "status": QUEUED,
             "created_at": _now(),
             "started_by": caller().name,
+            "kind": kind,
             "token_id": caller().token_id,
             "model": model,
             "cases": [each.name for each in chosen],
@@ -412,7 +336,8 @@ def _open(
     chosen: List[CaseSet] = load_case_sets(BUNDLED_CASES, found["cases"])
     part = _part(store, found["evaluation_id"], check)
     server = ctx.settings.base_url
-    return Evaluation(part, chosen, ctx.llm_client, found["model"], found["repeat"], server)
+    evaluation = ImprovementEvaluation if found.get("kind") == IMPROVEMENTS else Evaluation
+    return evaluation(part, chosen, ctx.llm_client, found["model"], found["repeat"], server)
 
 
 def _part(
@@ -454,6 +379,7 @@ def _started(ctx: "AppContext", evaluation_id: str) -> None:
 
 def _item(found: Record) -> EvaluationItem:
     fields = {name: found.get(name) for name in EvaluationItem.model_fields}
+    fields["kind"] = found.get("kind", LESSONS)  # the only kind at first, so not recorded
     cancelling = bool(found.get("cancelled")) and found["status"] in ACTIVE
     title = (found.get("report") or {}).get("title")
     return EvaluationItem.model_validate({**fields, "cancelling": cancelling, "title": title})
